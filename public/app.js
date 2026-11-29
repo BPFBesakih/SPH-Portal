@@ -240,14 +240,15 @@ document.querySelector('.skip-link').addEventListener('click',event=>{event.prev
 // itu dilepas lagi bila tabel sudah muat (misalnya setelah jendela diperlebar).
 const tableLabel=wrap=>wrap.closest('section,.card')?.querySelector('h2,h3')?.textContent.trim()||'Tabel';
 function markScrollableTables(){
-  for(const wrap of document.querySelectorAll('#main .table-wrap')){
+  for(const wrap of document.querySelectorAll('#main .table-wrap, dialog[open] .table-wrap')){
     const overflowing=wrap.scrollWidth>wrap.clientWidth+1;
     if(overflowing&&!wrap.hasAttribute('tabindex')){wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label',`${tableLabel(wrap)}, geser ke samping untuk melihat semua kolom`);wrap.dataset.autoRegion='1';}
     else if(!overflowing&&wrap.dataset.autoRegion){wrap.removeAttribute('tabindex');wrap.removeAttribute('role');wrap.removeAttribute('aria-label');delete wrap.dataset.autoRegion;}
   }
 }
 let tableCheck;const scheduleTableCheck=()=>{clearTimeout(tableCheck);tableCheck=setTimeout(markScrollableTables,150);};
-new MutationObserver(scheduleTableCheck).observe(app,{childList:true,subtree:true});
+// Dialog (mis. detail PR di HP) ditambahkan ke body, bukan ke #app.
+new MutationObserver(scheduleTableCheck).observe(document.body,{childList:true,subtree:true});
 window.addEventListener('resize',scheduleTableCheck);
 registerServiceWorker();
 try{state.me=await api('auth/me');state.permissions=state.me.permissions;watchSession(state.me);await navigate();}catch{await loginPage();}
