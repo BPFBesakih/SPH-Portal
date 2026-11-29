@@ -28,12 +28,12 @@ export const visitTitles={
 export const visitRoutes=Object.keys(visitTitles);
 export const visitNav=[
  ['visits','Dashboard','dashboard','visits.dashboard.read'],
- ['visits-guides','Data Guide','people','visits.guides.read'],
- ['visits-records','Penilaian','log','visits.records.read'],
- ['visits-flags','Verifikasi','check','visits.dashboard.read'],
- ['visits-links','Tautan Pos','key','visits.forms.read'],
- ['visits-scoring','Aturan Nilai','settings','visits.dashboard.read'],
- ['visits-reports','Laporan & Ekspor','document','visits.reports.read']
+ ['visits-guides','Data Guide','idcard','visits.guides.read'],
+ ['visits-records','Penilaian','star','visits.records.read'],
+ ['visits-flags','Verifikasi','flag','visits.dashboard.read'],
+ ['visits-links','Tautan Pos','link','visits.forms.read'],
+ ['visits-scoring','Aturan Nilai','sliders','visits.dashboard.read'],
+ ['visits-reports','Laporan & Ekspor','chart','visits.reports.read']
 ];
 const firstOfMonth=()=>localToday().slice(0,8)+'01';
 const shiftDay=(day,days)=>new Date(Date.parse(day+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);

@@ -15,8 +15,8 @@ export const archiveTitles={archives:'E-Arsip','archive-list':'Daftar Arsip','ar
 export const archiveRoutes=Object.keys(archiveTitles);
 const routeTab={archives:'summary','archive-list':'list','archive-new':'new','archive-reports':'reports','archive-requests':'requests','archive-types':'types','archive-deleted':'deleted','archive-officers':'officers'};
 export const archiveNav=[['archives','Ringkasan','dashboard','archives:home'],['archive-list','Daftar Arsip','folder','archives:home'],['archive-new','Tambah Arsip','plus','archives:officer'],
- ['archive-reports','Laporan','document','archives:home'],['archive-requests','Pengajuan Hapus','trash','archives:requests'],['archive-types','Jenis Dokumen','key','archives:humas'],['archive-deleted','Arsip Dihapus','trash','archives:humas'],
- ['archive-officers','Petugas Arsip','people','archives:officers']];
+ ['archive-reports','Laporan','chart','archives:home'],['archive-requests','Pengajuan Hapus','filex','archives:requests'],['archive-types','Jenis Dokumen','category','archives:humas'],['archive-deleted','Arsip Dihapus','trash','archives:humas'],
+ ['archive-officers','Petugas Arsip','usercheck','archives:officers']];
 const freshFilters=()=>({q:'',from:'',to:'',unit:'',type:'',direction:'',classification:'',letter_from:'',letter_to:'',shared:false});
 const R={owner:null,overview:null,tab:'summary',id:null,detail:null,missing:false,section:'documents',dashboard:null,notifications:null,filters:freshFilters(),list:null,
  types:null,deleted:null,requests:null,requestStatus:'PENDING',officers:null,history:null,access:null,report:null,uploads:new Map(),keys:new Map()};

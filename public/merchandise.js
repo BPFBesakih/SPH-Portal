@@ -13,11 +13,11 @@ export const merchandiseTitles={
 export const merchandiseRoutes=Object.keys(merchandiseTitles);
 export const merchandiseNav=[
   ['merchandise','Beranda','dashboard','merchandise.catalog.read'],
-  ['merchandise-products','Daftar Barang','folder','merchandise.catalog.read'],
-  ['merchandise-umkm','Barang UMKM','people','merchandise.umkm.read'],
-  ['merchandise-sales','Penjualan','building','merchandise.sales.read'],
-  ['merchandise-stock','Stok Barang','log','merchandise.stock.read'],
-  ['merchandise-reports','Laporan','filter','merchandise.reports.read']
+  ['merchandise-products','Daftar Barang','tag','merchandise.catalog.read'],
+  ['merchandise-umkm','Barang UMKM','store','merchandise.umkm.read'],
+  ['merchandise-sales','Penjualan','receipt','merchandise.sales.read'],
+  ['merchandise-stock','Stok Barang','package','merchandise.stock.read'],
+  ['merchandise-reports','Laporan','chart','merchandise.reports.read']
 ];
 const M={products:[],sales:[],movements:[],overview:null,today:null,report:null,query:'',owner:'ALL',umkm:{partners:[],docs:[]},from:localToday().slice(0,7)+'-01',to:localToday(),salesArtwork:null,salesTemplateName:''};
 const allowed=code=>state.permissions.includes(code);
