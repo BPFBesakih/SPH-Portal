@@ -445,6 +445,14 @@ try{
   assert.equal(one(db,"SELECT decision FROM attendance_reviews").decision,'SESUAI');
   assert.equal(one(db,"SELECT count(*) n FROM audit_events WHERE action='VIEW_PHOTO'").n,2);
  });
+ await check('portal: pressing the active menu again reloads that section',async()=>{
+  await tab('Hari ini');
+  const reload=portal.waitForResponse(r=>new URL(r.url()).pathname==='/api/attendance/today'&&r.request().method()==='GET');
+  await menu.getByRole('link',{name:'Hari ini',exact:true}).click();
+  await reload;
+  assert.equal(new URL(portal.url()).hash,'#attendance?tab=today');
+  await menu.getByRole('link',{name:'Hari ini',exact:true}).and(menu.locator('[aria-current=page]')).waitFor();
+ });
  await check('portal: Rekap opens the daily detail and exports Excel with an audit entry',async()=>{
   await tab('Rekap');
   await portal.locator('#attendance-content [data-att=detail]',{hasText:'Pekerja Harian Uji'}).click();

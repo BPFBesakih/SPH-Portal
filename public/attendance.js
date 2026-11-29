@@ -522,6 +522,15 @@ export function bindAttendancePage(){
   finally{if(submit)submit.disabled=false;}
  });
  root.addEventListener('click',async event=>{
+  // Menekan menu yang sedang aktif tidak mengubah alamat, jadi muat ulang bagian itu di sini.
+  // Klik dengan tombol pengubah tetap dibiarkan (misalnya membuka tab baru).
+  const current=event.target.closest('.attendance-nav-links a[aria-current="page"]');
+  if(current&&state.route==='attendance'){
+   if(event.button||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+   event.preventDefault();
+   try{await rerender();}catch(error){toast(error.message,true);}
+   return;
+  }
   const el=event.target.closest('[data-att]');if(!el||state.route!=='attendance'||el.closest('dialog'))return;
   const action=el.dataset.att;el.disabled=true;
   try{
