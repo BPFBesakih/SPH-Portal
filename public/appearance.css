@@ -440,6 +440,9 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
 /* Dashboard Kunjungan: tabel Per pos dan Per regu baru berdampingan bila masing-masing muat ±720 px. */
 .visit-grid-wide { grid-template-columns: repeat(auto-fit, minmax(min(100%, 720px), 1fr)); }
 .visit-grid-wide th, .visit-wrap-heads th { white-space: normal; }
+/* Teks tersembunyi "Aksi" di judul kolom (position: absolute) tetap di dalam tabel yang digeser,
+   sehingga tidak melebarkan halaman di HP. */
+th:has(> .sr-only) { position: relative; }
 /* Kartu angka yang tersisa sendirian di baris terakhir dibuat selebar baris. */
 .stats-grid.balance-last > :last-child:nth-child(4n+1) { grid-column: 1 / -1; }
 @media (max-width: 599px) {
