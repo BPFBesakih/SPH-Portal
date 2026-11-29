@@ -83,6 +83,9 @@ function navigate(){return navigation.run(async isCurrent=>{
   if(!isCurrent()||!state.me)return;
   if(!hasModule(state.module))state.module=hasModule('security')?'security':hasHrDashboard()?'hr':hasModule('purchasing')?'purchasing':hasModule('merchandise')?'merchandise':hasModule('visits')?'visits':'hr';
   const route=currentRoute();
+  // Halaman yang dikenal tetapi tidak tersedia untuk akun ini (misalnya dari penanda atau tautan lama)
+  // tetap dialihkan, kini dengan keterangan supaya pengguna tahu sebabnya.
+  if(requested&&requested!==route&&pageTitles[requested])toast(`Halaman ${pageTitles[requested]} tidak tersedia untuk akun Anda. Ditampilkan ${pageTitles[route]}.`);
   if(location.hash&&location.hash.split('?')[0]!==`#${route}`)history.replaceState(null,'',`#${route}`);
   if(['security','roster','roster-settings','logbook','incidents','sop'].includes(route))state.module='security';else if(['dashboard','employees','organization','imports','documents','training','coaching'].includes(route))state.module='hr';else if(purchasingRoutes.includes(route)&&route!=='pr-verify')state.module='purchasing';else if(merchandiseRoutes.includes(route))state.module='merchandise';else if(visitRoutes.includes(route))state.module='visits';else if(archiveRoutes.includes(route))state.module='humas';
   state.route=route;shell();document.title=`${pageTitles[route]} — SPH-Portal`;
