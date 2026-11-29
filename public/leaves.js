@@ -8,7 +8,7 @@ const statusNames={PENDING:'Menunggu atasan',APPROVED:'Disetujui',REJECTED:'Dito
 const eventNames={OPENING:'Saldo awal',ANNUAL_GRANT:'Hak Januari',EXPIRY:'Kedaluwarsa',CONSUMPTION:'Pemakaian disetujui',REVERSAL:'Pengembalian pembatalan'};
 const status=r=>`<span class="leave-status leave-status-${r.status.toLowerCase()}">${esc(statusNames[r.status]||r.status)}${['PENDING','CANCELLATION_PENDING'].includes(r.status)&&r.current_step?' · tahap '+r.current_step+'/'+r.total_steps:''}</span>`;
 const number=n=>new Intl.NumberFormat('id-ID').format(n||0);
-const table=(headers,rows,note='Belum ada catatan.')=>rows.length?`<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:empty(note,'Data akan tampil setelah tersedia.','calendar');
+const table=(headers,rows,note='Belum ada catatan.')=>rows.length?`<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th scope="col">${h?esc(h):'<span class="sr-only">Aksi</span>'}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:empty(note,'Data akan tampil setelah tersedia.','calendar');
 const card=(title,body)=>`<section class="card leave-section"><header class="card-header"><h2>${esc(title)}</h2></header><div class="card-body">${body}</div></section>`;
 export function resetLeaves(){data=null;owner=null;tab='dashboard';filters={search:'',unit:'',eligible:true};}
 const filteredBalances=()=>data.balances.filter(r=>(!filters.eligible||r.eligible)&&(!filters.unit||r.unit_id===filters.unit)&&(!filters.search||`${r.name} ${r.employee_no}`.toLowerCase().includes(filters.search)));

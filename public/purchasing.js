@@ -26,7 +26,7 @@ export function resetPurchasingState(){overviewSummary.reset();state.purchasing=
 const P={items:[],detail:null,lookups:null,view:'',year:null,status:'',budget:null,vendors:null,settings:null,delegations:[]};
 const rp=v=>v===null||v===undefined?'—':`Rp${number(v)}`;
 const heading=(title,description,actions='')=>`<div class="page-heading"><div><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="actions">${actions}</div></div>`;
-const table=(headers,rows,emptyText='Belum ada data')=>rows.length?`<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:empty(emptyText,'Data akan tampil di sini setelah ada pengajuan.');
+const table=(headers,rows,emptyText='Belum ada data')=>rows.length?`<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th scope="col">${h?esc(h):'<span class="sr-only">Aksi</span>'}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`:empty(emptyText,'Data akan tampil di sini setelah ada pengajuan.');
 const card=(title,sub,body,actions='')=>`<section class="card"><header class="card-header"><div><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>${actions?`<div class="actions">${actions}</div>`:''}</header>${body}</section>`;
 const value=(label,val)=>`<div><p class="detail-label">${esc(label)}</p><p class="detail-value">${esc(val===null||val===undefined||val===''?'—':val)}</p></div>`;
 const stat=(name,val,note,ico,route)=>`<a class="stat-card" href="#${route}"><div class="stat-top"><span>${esc(name)}</span><span class="stat-icon">${icon(ico)}</span></div><div class="stat-value">${number(val)}</div><div class="stat-bottom">${icon('arrow')}<span>${esc(note)}</span></div></a>`;

@@ -13,7 +13,7 @@
 }
 
 body { font-weight: 400; line-height: 1.6; }
-h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
+h1, h2, h3, .page-heading h1, .hero h2 { font-weight: 700; }
 .page-heading > div:first-child { min-width: 0; }
 .page-heading h1, .record-info strong { overflow-wrap: anywhere; }
 /* Penjelasan judul halaman memakai lebar yang tersedia, supaya sisi kanannya tidak kosong di desktop.
@@ -39,7 +39,7 @@ h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
 .help-box > span { flex: 1; min-width: 0; font-size: .6875rem; font-weight: 600; line-height: 1.3; }
 .help-box > .icon { width: 13px; height: 13px; flex-shrink: 0; }
 .sidebar-footnote { padding-inline: 12px; font-size: .625rem; line-height: 1.3; }
-.sidebar-footnote span { font-size: .625rem; }
+.sidebar-footnote span { font-size: .625rem; opacity: 1; }
 /* Di layar sentuh area ketuk sedikit lebih tinggi tanpa membesarkan tulisan. */
 @media (pointer: coarse) { .help-box { min-height: 32px; } }
 
@@ -107,9 +107,9 @@ h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
 }
 .hero-photo::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--besakih-hero-scrim); }
 .hero-photo .hero-content { width: 100%; max-width: 640px; padding: 36px 40px; }
-.hero-photo h1 { font-size: clamp(1.875rem, 2.7vw, 2.5rem); line-height: 1.2; letter-spacing: -.8px; margin: 12px 0 16px; }
+.hero-photo h2 { font-size: clamp(1.875rem, 2.7vw, 2.5rem); line-height: 1.2; letter-spacing: -.8px; margin: 12px 0 16px; }
 .hero-photo p { max-width: 42ch; font-size: 1rem; line-height: 1.75; margin-bottom: 24px; }
-.hero-photo h1, .hero-photo .eyebrow { color: var(--besakih-color-on-photo); }
+.hero-photo h2, .hero-photo .eyebrow { color: var(--besakih-color-on-photo); }
 .hero-photo p { color: var(--besakih-color-photo-muted); }
 .hero-photo .eyebrow { font-size: .8125rem; font-weight: 700; letter-spacing: 1.2px; }
 .hero-photo .button { font-size: .9375rem; min-height: 48px; padding: 12px 20px; }
@@ -165,7 +165,7 @@ h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
   .hero.hero-photo { min-height: 320px; --besakih-hero-scrim: linear-gradient(180deg, #171415b3 0%, #171415cc 50%, #171415e6 100%); }
   .hero-photo .hero-art { object-position: 60% center; }
   .hero-photo .hero-content { max-width: 100%; padding: 28px 24px; }
-  .hero-photo h1 { max-width: none; font-size: 1.875rem; }
+  .hero-photo h2 { max-width: none; font-size: 1.875rem; }
   .hero-photo p { max-width: none; }
   .stat-card { padding: 16px; }
   .stat-top { font-size: .875rem; }

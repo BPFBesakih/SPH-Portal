@@ -27,7 +27,7 @@ const day=d=>formatDate(d,{weekday:'short',day:'numeric',month:'short',year:'num
 const head=(title,note,actions='')=>`<div class="page-heading"><div><h1>${esc(title)}</h1><p>${esc(note)}</p></div><div class="actions">${actions}</div></div>`;
 const btn=(label,action,ico='plus',kind='primary',extra='')=>`<button type="button" class="button ${kind}" data-att="${action}" ${extra}>${icon(ico)}<span>${esc(label)}</span></button>`;
 const card=(title,sub,body,actions='')=>`<section class="card"><header class="card-header"><div><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>${actions?`<div class="actions">${actions}</div>`:''}</header>${body}</section>`;
-const table=(heads,rows,empty='Belum ada data.')=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+const table=(heads,rows,empty='Belum ada data.')=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th scope="col">${h?esc(h):'<span class="sr-only">Aksi</span>'}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 const stat=(label,value)=>`<section class="stat-card"><div class="stat-top"><span>${esc(label)}</span></div><div class="stat-value">${esc(String(value))}</div></section>`;
 const person=e=>`<strong>${esc(e.name)}</strong><br><span class="muted text-small">${esc([e.position,e.unit].filter(Boolean).join(' · '))}</span>`;
 const where=e=>!e?'—':e.point_name?`${esc(e.point_name)} · ${number(e.distance_m)} m${e.within_point?'':' (di luar)'}`:'Titik belum diatur';
