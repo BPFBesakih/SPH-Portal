@@ -26,12 +26,18 @@ async function readBody(req){
  assert(b&&typeof b==='object'&&!Array.isArray(b),'Permintaan tidak valid.',400);return b;
 }
 function adapter(sql,identity,storage,readOnly=false){return {authorizationCache:readOnly?new Map():undefined,inTransaction:true,query:(statement,values=[])=>sql.unsafe(statement,values),identity,storage};}
-async function transaction(client,identity,storage,work,mutating=true){
+async function transaction(client,identity,storage,work,mutating=true,quota=false){
  return client.begin(async sql=>{
   await sql.unsafe("SET LOCAL search_path=portal,pg_catalog; SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='40s';");
   // Serialize writes before reading authorization or scheduling state. Every
   // domain mutation and its audit record commit on the same connection.
-  if(mutating)await sql.unsafe('SELECT pg_advisory_xact_lock(734829610160009)');
+  if(mutating){
+   const started=performance.now();
+   // Quota transactions touch only quick_report_rate_limits. Domain writes keep their shared ordering.
+   await sql.unsafe(quota?'SELECT pg_advisory_xact_lock(734829610160010)':'SELECT pg_advisory_xact_lock(734829610160009)');
+   const waitMs=Math.round(performance.now()-started);
+   if(waitMs>=250)console.info(JSON.stringify({event:'portal_lock_wait',scope:quota?'quick_report_quota':'domain',wait_ms:waitMs}));
+  }
   return work(adapter(sql,identity,storage,!mutating));
  });
 }
@@ -70,9 +76,9 @@ export default {
    const client=database(env);
    if(b.action==='quick-report'){
     assert(['context','submit'].includes(b.operation)&&b.body&&typeof b.body==='object'&&!Array.isArray(b.body),'Permintaan tidak valid.',400);
-    const allowed=await transaction(client,identity,storage,db=>takeQuickReportSlot(db,b.client_ip,b.operation));
+    const allowed=await transaction(client,identity,storage,db=>takeQuickReportSlot(db,b.client_ip,b.operation),true,true);
     assert(allowed,'Terlalu banyak percobaan. Coba lagi beberapa menit kemudian.',429);
-    const result=await transaction(client,identity,storage,async db=>{const result=await publicQuickReport(db,b.operation,b.body,undefined,requestId);await storage.finalize();workCompleted=true;return result;});
+    const result=await transaction(client,identity,storage,async db=>{const result=await publicQuickReport(db,b.operation,b.body,undefined,requestId);await storage.finalize();workCompleted=true;return result;},b.operation!=='context');
     return Response.json({ok:true,result},{headers:{'Cache-Control':'no-store'}});
    }
    if(b.action==='health'){
@@ -104,7 +110,7 @@ export default {
    const code=error?.code;
    const status=error instanceof AppError?error.status:['23505','40001','40P01','55P03'].includes(code)?409:['23502','23503','23514','22P02'].includes(code)?422:503;
    const message=error instanceof AppError?error.message:status===409?'Data atau proses sudah berubah. Muat ulang sebelum mencoba kembali.':status===422?'Relasi atau nilai data tidak valid.':'Modul portal belum dapat diakses.';
-   return Response.json({ok:false,error:message,request_id:requestId},{status,headers:{'Cache-Control':'no-store'}});
+   return Response.json({ok:false,error:message,request_id:requestId,...(error instanceof AppError && error.details?.checkout_rejected===true ? {details:{checkout_rejected:true}} : {})},{status,headers:{'Cache-Control':'no-store'}});
   }
  }),
 };

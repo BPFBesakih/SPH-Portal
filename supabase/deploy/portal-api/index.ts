@@ -4047,6 +4047,97 @@ async function configPayload(db, user, key, b, old) {
   }
   return r;
 }
+const logbookJoin = ' FROM logbook_entries l LEFT JOIN security_posts p ON p.id=l.post_id';
+const logbookDetails = 'SELECT l.*, p.name post_name, e.full_name employee_name';
+const employeeJoin = ' JOIN employees e ON e.id=l.employee_id';
+const logbookOrder = ' ORDER BY l.occurred_at DESC, l.id DESC';
+async function logbookScope(db, user) {
+  const permissions = (await grants(db, user)).filter(g => g.code === 'security.logbook.read');
+  if (permissions.some(g => g.scope_kind === 'ALL')) return {
+    cte: '',
+    where: '1=1',
+    unitArgs: [],
+    args: [],
+    allowed: true
+  };
+  const ids = kind => permissions.filter(g => g.scope_kind === kind).map(g => g.id);
+  const marks = values => values.map(() => '?').join(',');
+  const units = ids('ASSIGNED_UNITS'), posts = ids('ASSIGNED_POSTS');
+  const predicates = [], args = [];
+  let cte = '';
+  if (units.length) {
+    cte = `WITH RECURSIVE visible_units(id, expand_children) AS (
+      SELECT org_unit_id, include_descendants FROM user_role_units WHERE user_role_id IN (${marks(units)})
+      UNION SELECT u.id, v.expand_children FROM org_units u JOIN visible_units v ON u.parent_id=v.id
+      WHERE v.expand_children=1
+    ) `;
+    predicates.push('coalesce(p.org_unit_id,l.reporting_org_unit_id) IN (SELECT id FROM visible_units)');
+  }
+  if (posts.length) {
+    predicates.push(`l.post_id IN (SELECT post_id FROM user_role_posts WHERE user_role_id IN (${marks(posts)}))`);
+    args.push(...posts);
+  }
+  if (user.employee_id && permissions.some(g => g.scope_kind === 'SELF')) {
+    predicates.push('l.employee_id=?');
+    args.push(user.employee_id);
+  }
+  return {
+    cte,
+    unitArgs: units,
+    where: predicates.length ? '(' + predicates.join(' OR ') + ')' : '1=0',
+    args,
+    allowed: permissions.length > 0
+  };
+}
+function witaBounds(day) {
+  const start = Date.parse(day + 'T00:00:00+08:00');
+  return [new Date(start).toISOString(), new Date(start + 86400000).toISOString()];
+}
+async function logbookSummary(db, user, asOf, currentDay = today()) {
+  const scope = await logbookScope(db, user);
+  if (!scope.allowed) return {
+    patrols: 0,
+    patrol_counts: null,
+    logs: []
+  };
+  const totals = await one(db, scope.cte + `SELECT count(*) AS total,
+    count(CASE WHEN l.occurred_at >= ? AND l.occurred_at < ? THEN 1 END) AS today,
+    count(CASE WHEN l.occurred_at >= ? AND l.occurred_at < ? THEN 1 END) AS selected` + logbookJoin + ' WHERE ' + scope.where + " AND l.activity_type='PATROLI'", ...scope.unitArgs, ...witaBounds(currentDay), ...witaBounds(asOf), ...scope.args);
+  const logs = await all(db, scope.cte + logbookDetails + logbookJoin + employeeJoin + ' WHERE ' + scope.where + logbookOrder + ' LIMIT 5', ...scope.unitArgs, ...scope.args);
+  return {
+    patrols: Number(totals.selected),
+    patrol_counts: {
+      today: Number(totals.today),
+      total: Number(totals.total)
+    },
+    logs
+  };
+}
+async function listLogbook(db, user, params) {
+  const scope = await logbookScope(db, user);
+  assert(scope.allowed, 'Akses ditolak.', 403);
+  let from = logbookJoin + employeeJoin + ' WHERE ' + scope.where;
+  const args = [...scope.unitArgs, ...scope.args];
+  const search = (params.get('q') || '').toLowerCase();
+  assert(search.length <= 200, 'Pencarian terlalu panjang.');
+  if (search) {
+    from += " AND lower(coalesce(l.activity_notes,'') || ' ' || e.full_name || ' ' || coalesce(p.name,'') || ' ' || coalesce(l.location_name,'')) LIKE ? ESCAPE '!'";
+    args.push('%' + search.replace(/[!%_]/g, char => '!' + char) + '%');
+  }
+  const select = scope.cte + logbookDetails + from + logbookOrder;
+  if (!params.has('page')) return {
+    items: await all(db, select, ...args)
+  };
+  const page = Number(params.get('page'));
+  assert(Number.isSafeInteger(page) && page > 0, 'Halaman tidak valid.');
+  const total = Number((await one(db, scope.cte + 'SELECT count(*) AS n' + from, ...args)).n);
+  const current = Math.min(page, Math.max(1, Math.ceil(total / 20)));
+  return {
+    items: await all(db, select + ' LIMIT 20 OFFSET ?', ...args, (current - 1) * 20),
+    total,
+    page: current
+  };
+}
 async function securityRoutes(c) {
   const { db, user, p, method: m, body: b, url } = c;
   const id = p[1], action = p[2];
@@ -4088,12 +4179,7 @@ async function securityRoutes(c) {
     });
   }
   if (p[0] === "logbook") {
-    if (m === "GET" && !id) {
-      assert(await has(db, user, "security.logbook.read"), "Akses ditolak.", 403);
-      return {
-        items: await asyncFilter(await all(db, "SELECT l.*,e.full_name employee_name,p.name post_name FROM logbook_entries l JOIN employees e ON e.id=l.employee_id LEFT JOIN security_posts p ON p.id=l.post_id ORDER BY occurred_at DESC"), async (l) => await can(db, user, "security.logbook.read", await reportContext(db, l)))
-      };
-    }
+    if (m === "GET" && !id) return await listLogbook(db,user,url.searchParams);
     if (m === "POST" && !id) return await tx(db, async () => {
       const { payload, photos, key, fingerprint } = await fieldReportPayload(db, user, b);
       enumValue(payload.activity_type, ["JAGA", "PATROLI", "LAINNYA"]);
@@ -5143,7 +5229,7 @@ async function dashboard(db, user, module = "hr", asOf = today()) {
   }));
   const gaps = await asyncFilter(await all(db, "SELECT g.*,p.name post_name,s.name shift_name FROM roster_gaps g JOIN roster_revisions r ON r.id=g.roster_revision_id JOIN security_posts p ON p.id=g.post_id JOIN shift_definitions s ON s.id=g.shift_id WHERE r.status='PUBLISHED' AND g.service_date=?", asOf), async (g) => await can(db, user, "security.roster.read", await postContext(db, g.post_id)));
   const incidents = await asyncFilter(await all(db, "SELECT i.*,p.name post_name FROM incidents i LEFT JOIN security_posts p ON p.id=i.post_id WHERE i.status<>'RESOLVED' ORDER BY occurred_at DESC"), async (i) => await can(db, user, "security.incidents.read", await reportContext(db, i)));
-  const logs = await asyncFilter(await all(db, "SELECT l.*,p.name post_name,e.full_name employee_name FROM logbook_entries l LEFT JOIN security_posts p ON p.id=l.post_id JOIN employees e ON e.id=l.employee_id ORDER BY l.occurred_at DESC"), async (l) => await can(db, user, "security.logbook.read", await reportContext(db, l)));
+  const logbook = await logbookSummary(db,user,asOf);
   return {
     as_of: asOf,
     scheduled: assignments.length,
@@ -5151,8 +5237,7 @@ async function dashboard(db, user, module = "hr", asOf = today()) {
     gap_count: gaps.reduce((s, g) => s + g.required_count - g.assigned_count, 0),
     open_incidents: incidents.length,
     incidents: incidents.slice(0, 5),
-    patrols: logs.filter((l) => localDate(l.occurred_at) === asOf && l.activity_type === "PATROLI").length,
-    logs: logs.slice(0, 5),
+    ...logbook,
     assignments: assignments.map((a) => ({
       ...a,
       display: JSON.parse(a.display_snapshot)
@@ -5697,14 +5782,33 @@ var merchandiseRoutes = /* @__PURE__ */ (() => {
   async function saleList(db, user, from, to) {
     const costs = await canCosts(db, user);
     const rows = await all(db, "SELECT * FROM merchandise_sales WHERE sold_on>=? AND sold_on<=? ORDER BY created_at DESC,id DESC", from, to);
-    return await asyncMap(rows, async (r) => ({
+    const itemsBySale = new Map(rows.map((row) => [row.id, []]));
+    if (rows.length) {
+      const items = await all(db, `SELECT i.* FROM merchandise_sale_items i JOIN merchandise_sales s ON s.id=i.sale_id
+        WHERE s.sold_on>=? AND s.sold_on<=? ORDER BY i.sale_id,i.created_at,i.id`, from, to);
+      for (const item of items) itemsBySale.get(item.sale_id)?.push(withoutCost(item, costs));
+    }
+    return rows.map((r) => ({
       ...r,
       payment_method: reportedPayment(r),
       ...!costs ? {
         cost_total: void 0
       } : {},
-      items: (await saleItems(db, r.id)).map((item) => costs ? item : (({ unit_cost, ...rest }) => rest)(item))
+      items: itemsBySale.get(r.id)
     }));
+  }
+  async function salesOverview(db, from, to) {
+    const row = await one(db, `WITH sales AS (
+      SELECT id,total,cost_total FROM merchandise_sales WHERE sold_on>=? AND sold_on<=? AND status='COMPLETED'
+    ) SELECT count(*) AS transaction_count,coalesce(sum(total),0) AS revenue,coalesce(sum(cost_total),0) AS cost,
+      (SELECT coalesce(sum(i.quantity),0) FROM merchandise_sale_items i JOIN sales ON sales.id=i.sale_id) AS units_sold
+      FROM sales`, from, to);
+    return {
+      transaction_count: Number(row.transaction_count),
+      units_sold: Number(row.units_sold),
+      revenue: Number(row.revenue),
+      cost: Number(row.cost)
+    };
   }
   function dateRange(url) {
     const todayValue = today();
@@ -6053,6 +6157,100 @@ var merchandiseRoutes = /* @__PURE__ */ (() => {
     }
     return void 0;
   }
+  async function recordSale(db, user, b) {
+    assert(Array.isArray(b.items) && b.items.length > 0 && b.items.length <= 50, "Pilih 1\u201350 barang dalam transaksi.");
+    const items = b.items.map((i) => ({
+      product_id: text(i.product_id, "ID barang", 64),
+      quantity: integer(i.quantity, "Jumlah beli", 1, 1e4)
+    }));
+    assert(new Set(items.map((i) => i.product_id)).size === items.length, "Barang yang sama tidak boleh dimasukkan dua kali.");
+    const payment = enumValue(b.payment_method, PAYMENT_METHODS, "Metode pembayaran");
+    const note = b.note ? text(b.note, "Catatan", 300) : null;
+    const checkoutKey = b.idempotency_key;
+    assert(checkoutKey === void 0 || typeof checkoutKey === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(checkoutKey), "Kunci transaksi kasir tidak valid.");
+    return await tx(db, async () => {
+      const saleId = uid();
+      if (checkoutKey) {
+        const orderedItems = [...items].sort((a, b2) => a.product_id < b2.product_id ? -1 : a.product_id > b2.product_id ? 1 : 0);
+        const fingerprint = digest(JSON.stringify([payment, note, orderedItems]));
+        const key = checkoutKey.toLowerCase();
+        const claimed = await run(db, `INSERT INTO merchandise_checkouts(cashier_id,client_key,payload_hash,sale_id) VALUES(?,?,?,?)
+          ON CONFLICT(cashier_id,client_key) DO NOTHING`, user.id, key, fingerprint, saleId);
+        if (!claimed.changes) {
+          const receipt = await one(db, `SELECT c.payload_hash,s.id,s.sale_no,s.sold_on,s.total FROM merchandise_checkouts c
+            JOIN merchandise_sales s ON s.id=c.sale_id WHERE c.cashier_id=? AND c.client_key=?`, user.id, key);
+          if (receipt?.payload_hash !== fingerprint) throw new AppError(409, "Kunci transaksi sudah dipakai untuk penjualan berbeda.", {
+            checkout_conflict: true
+          });
+          return {
+            id: receipt.id,
+            sale_no: receipt.sale_no,
+            total: Number(receipt.total),
+            sold_on: receipt.sold_on
+          };
+        }
+      }
+      const snapshot = await asyncMap(items, async (item) => {
+        const product = await get(db, "merchandise_products", item.product_id);
+        assert(product.is_active === 1, "Barang tidak aktif.", 409);
+        assert(product.stock_qty !== null, "Stok awal barang belum diisi.", 409);
+        assert(product.stock_qty >= item.quantity, product.warehouse_qty > 0 ? `Stok display ${product.name} tidak mencukupi (tersisa ${product.stock_qty}). Gudang masih ${product.warehouse_qty}: catat "Pindah ke display" dulu.` : `Stok ${product.name} tidak mencukupi.`, 409);
+        const partner = product.umkm_partner_id ? await get(db, "merchandise_umkm_partners", product.umkm_partner_id) : null;
+        return {
+          ...item,
+          product,
+          partner,
+          subtotal: item.quantity * product.sell_price,
+          cost_total: item.quantity * product.buy_price
+        };
+      });
+      const total = snapshot.reduce((n, item) => n + item.subtotal, 0);
+      const costTotal = snapshot.reduce((n, item) => n + item.cost_total, 0);
+      assert(Number.isSafeInteger(total) && Number.isSafeInteger(costTotal), "Total transaksi tidak valid.");
+      const soldOn = today(), saleNo = `MR-${soldOn.replaceAll("-", "")}-${uid().slice(0, 8).toUpperCase()}`;
+      const sale = await insert(db, "merchandise_sales", {
+        id: saleId,
+        sale_no: saleNo,
+        sold_on: soldOn,
+        payment_method: payment,
+        status: "COMPLETED",
+        total,
+        cost_total: costTotal,
+        note,
+        created_by: user.id
+      });
+      for (const item of snapshot) {
+        await insert(db, "merchandise_sale_items", {
+          sale_id: sale.id,
+          product_id: item.product.id,
+          sku: item.product.sku,
+          product_name: item.product.name,
+          quantity: item.quantity,
+          unit_price: item.product.sell_price,
+          unit_cost: item.product.buy_price,
+          subtotal: item.subtotal,
+          umkm_partner_id: item.partner?.id ?? null,
+          umkm_partner_name: item.partner?.name ?? null,
+          umkm_markup_pct: item.partner ? UMKM_MARKUP_PCT : null
+        });
+        await applyStock(db, user, item.product, "SALE", [{
+          location: "DISPLAY",
+          delta: -item.quantity
+        }], `Penjualan ${saleNo}`, sale.id);
+      }
+      await audit(db, user, "SALE", "merchandise_sales", sale.id, {
+        sale_no: saleNo,
+        total,
+        item_count: items.length
+      });
+      return {
+        id: sale.id,
+        sale_no: saleNo,
+        total,
+        sold_on: soldOn
+      };
+    });
+  }
   async function merchandiseRoutes2(c) {
     const { db, user, p, method, body: b = {}, url } = c;
     if (p[0] !== "merchandise") return void 0;
@@ -6060,8 +6258,19 @@ var merchandiseRoutes = /* @__PURE__ */ (() => {
     if (part === "umkm") return await umkmRoutes(c);
     if (method === "GET" && (!part || part === "overview")) {
       await requireAccess(db, user, "merchandise.catalog.read");
-      const products = await productList(db, user), { from, to } = dateRange(url), sales = await has(db, user, "merchandise.reports.read") ? await saleList(db, user, from, to) : [];
-      const summary = totals(sales);
+      const products = await productList(db, user), { from, to } = dateRange(url);
+      const reports = await has(db, user, "merchandise.reports.read");
+      const summary = reports ? await salesOverview(db, from, to) : totals([]);
+      let todaySales;
+      if (url.searchParams.get("today") === "1" && await has(db, user, "merchandise.sales.read")) {
+        const day = today();
+        const daily = reports && from === day && to === day ? summary : await salesOverview(db, day, day);
+        todaySales = {
+          revenue: daily.revenue,
+          count: daily.transaction_count,
+          units: daily.units_sold
+        };
+      }
       return {
         products_total: products.length,
         products_uninitialized: products.filter((r) => r.stock_qty === null).length,
@@ -6069,6 +6278,7 @@ var merchandiseRoutes = /* @__PURE__ */ (() => {
         products_display_low: products.filter((r) => isActive(r) && r.stock_qty !== null && r.stock_qty <= LOW_STOCK && r.warehouse_qty > 0).length,
         products_warehouse_uncounted: products.filter((r) => isActive(r) && r.warehouse_qty === null).length,
         ...summary,
+        today_sales: todaySales,
         ...!await canCosts(db, user) ? {
           cost: void 0
         } : {},
@@ -6078,8 +6288,9 @@ var merchandiseRoutes = /* @__PURE__ */ (() => {
           stock_record: await has(db, user, "merchandise.stock.record"),
           stock_adjust: await has(db, user, "merchandise.stock.adjust"),
           sales_create: await has(db, user, "merchandise.sales.create"),
+          checkout_idempotency: true,
           sales_void: await has(db, user, "merchandise.sales.void"),
-          reports: await has(db, user, "merchandise.reports.read"),
+          reports,
           export: await has(db, user, "merchandise.reports.export"),
           umkm_read: await has(db, user, "merchandise.umkm.read"),
           umkm_receive: await has(db, user, "merchandise.umkm.receive")
@@ -6261,74 +6472,16 @@ var merchandiseRoutes = /* @__PURE__ */ (() => {
     }
     if (part === "sales" && method === "POST" && !id) {
       await requireAccess(db, user, "merchandise.sales.create");
-      assert(Array.isArray(b.items) && b.items.length > 0 && b.items.length <= 50, "Pilih 1\u201350 barang dalam transaksi.");
-      const items = b.items.map((i) => ({
-        product_id: text(i.product_id, "ID barang", 64),
-        quantity: integer(i.quantity, "Jumlah beli", 1, 1e4)
-      }));
-      assert(new Set(items.map((i) => i.product_id)).size === items.length, "Barang yang sama tidak boleh dimasukkan dua kali.");
-      const payment = enumValue(b.payment_method, PAYMENT_METHODS, "Metode pembayaran");
-      const note = b.note ? text(b.note, "Catatan", 300) : null;
-      return await tx(db, async () => {
-        const snapshot = await asyncMap(items, async (item) => {
-          const product = await get(db, "merchandise_products", item.product_id);
-          assert(product.is_active === 1, "Barang tidak aktif.", 409);
-          assert(product.stock_qty !== null, "Stok awal barang belum diisi.", 409);
-          assert(product.stock_qty >= item.quantity, product.warehouse_qty > 0 ? `Stok display ${product.name} tidak mencukupi (tersisa ${product.stock_qty}). Gudang masih ${product.warehouse_qty}: catat "Pindah ke display" dulu.` : `Stok ${product.name} tidak mencukupi.`, 409);
-          const partner = product.umkm_partner_id ? await get(db, "merchandise_umkm_partners", product.umkm_partner_id) : null;
-          return {
-            ...item,
-            product,
-            partner,
-            subtotal: item.quantity * product.sell_price,
-            cost_total: item.quantity * product.buy_price
+      try {
+        return await recordSale(db, user, b);
+      } catch (error) {
+        if (b.idempotency_key && error instanceof AppError && [404, 409, 422].includes(error.status) && !error.details?.checkout_conflict) {
+          error.details = {
+            checkout_rejected: true
           };
-        });
-        const total = snapshot.reduce((n, item) => n + item.subtotal, 0);
-        const costTotal = snapshot.reduce((n, item) => n + item.cost_total, 0);
-        assert(Number.isSafeInteger(total) && Number.isSafeInteger(costTotal), "Total transaksi tidak valid.");
-        const soldOn = today(), saleNo = `MR-${soldOn.replaceAll("-", "")}-${uid().slice(0, 8).toUpperCase()}`;
-        const sale = await insert(db, "merchandise_sales", {
-          sale_no: saleNo,
-          sold_on: soldOn,
-          payment_method: payment,
-          status: "COMPLETED",
-          total,
-          cost_total: costTotal,
-          note,
-          created_by: user.id
-        });
-        for (const item of snapshot) {
-          await insert(db, "merchandise_sale_items", {
-            sale_id: sale.id,
-            product_id: item.product.id,
-            sku: item.product.sku,
-            product_name: item.product.name,
-            quantity: item.quantity,
-            unit_price: item.product.sell_price,
-            unit_cost: item.product.buy_price,
-            subtotal: item.subtotal,
-            umkm_partner_id: item.partner?.id ?? null,
-            umkm_partner_name: item.partner?.name ?? null,
-            umkm_markup_pct: item.partner ? UMKM_MARKUP_PCT : null
-          });
-          await applyStock(db, user, item.product, "SALE", [{
-            location: "DISPLAY",
-            delta: -item.quantity
-          }], `Penjualan ${saleNo}`, sale.id);
         }
-        await audit(db, user, "SALE", "merchandise_sales", sale.id, {
-          sale_no: saleNo,
-          total,
-          item_count: items.length
-        });
-        return {
-          id: sale.id,
-          sale_no: saleNo,
-          total,
-          sold_on: soldOn
-        };
-      });
+        throw error;
+      }
     }
     if (part === "sales" && id && action === "void" && method === "POST") {
       await requireAccess(db, user, "merchandise.sales.void");
@@ -6377,9 +6530,8 @@ var merchandiseRoutes = /* @__PURE__ */ (() => {
         movements: await has(db, user, "merchandise.stock.read") ? (await all(db, `SELECT m.*,p.sku,p.name product_name,p.umkm_partner_id,mp.name umkm_partner_name
             FROM merchandise_stock_movements m JOIN merchandise_products p ON p.id=m.product_id
             LEFT JOIN merchandise_umkm_partners mp ON mp.id=p.umkm_partner_id
-            WHERE (p.umkm_partner_id IS NULL AND substr(m.created_at,1,10) BETWEEN ? AND ?)
-              OR (p.umkm_partner_id IS NOT NULL AND m.created_at>=? AND m.created_at<?)
-            ORDER BY m.created_at DESC`, from, to, start, end)).map((m) => withoutCost(m, costs)) : [],
+            WHERE m.created_at>=? AND m.created_at<?
+            ORDER BY m.created_at DESC`, start, end)).map((m) => withoutCost(m, costs)) : [],
         umkm_losses: await umkmLossesForReport(db, start, end, costs)
       };
     }
@@ -6945,9 +7097,14 @@ async function guestReportList(db, q, { pribadi = false } = {}) {
     where.push("r.jenis=?");
     args.push(q.jenis);
   }
-  const items = (await all(db, `${guestReportSelect} WHERE ${where.join(" AND ")} ORDER BY CASE WHEN r.status='menunggu' THEN 0 ELSE 1 END,r.wita_date DESC,r.recorded_at DESC LIMIT ?`, ...args, guestReportRules.listLimit)).map((r) => guestReportView(r, pribadi));
+  const limit = q.limit ?? guestReportRules.listLimit, offset = q.offset ?? 0;
+  const items = (await all(db, `${guestReportSelect} WHERE ${where.join(" AND ")} ORDER BY CASE WHEN r.status='menunggu' THEN 0 ELSE 1 END,r.wita_date DESC,r.recorded_at DESC,r.id LIMIT ? OFFSET ?`, ...args, limit, offset)).map((r) => guestReportView(r, pribadi));
   const counts = Object.fromEntries(guestReportStatuses.map((s) => [s, 0]));
-  for (const r of await all(db, "SELECT status,count(*) AS n FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=? GROUP BY status", q.from, q.to)) counts[r.status] = Number(r.n);
+  let versi = 0;
+  for (const r of await all(db, "SELECT status,count(*) AS n,sum(row_version) AS versions FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=? GROUP BY status", q.from, q.to)) {
+    counts[r.status] = Number(r.n);
+    versi += Number(r.versions);
+  }
   const waiting = {
     review: 0,
     komplain: 0
@@ -6958,12 +7115,16 @@ async function guestReportList(db, q, { pribadi = false } = {}) {
     kode: t.id,
     label: t.label
   }))]));
+  const total = q.jenis ? Number((await one(db, `SELECT count(*) AS n FROM visit_guest_reports r WHERE ${where.join(" AND ")}`, ...args)).n) : q.status ? counts[q.status] : Object.values(counts).reduce((sum, n) => sum + n, 0);
   return {
     items,
+    total,
+    versi,
+    more: offset + items.length < total,
     counts,
     menunggu_semua: waiting.review + waiting.komplain,
     menunggu_jenis: waiting,
-    batas: guestReportRules.listLimit,
+    batas: limit,
     pot_review: (await formSettings(db)).pot_review,
     jenis
   };
@@ -8288,8 +8449,13 @@ async function visitReport(db, jenis, anchor, nowMs = Date.now()) {
   }
   const sebelumnya = sumFigures(previous);
   if (jenis === "bulan") sebelumnya.layak = await previousRewardCount(db, previous, prevFrom, prevTo, until);
+  const guestSnapshot = await one(db, "SELECT count(*) AS jumlah,coalesce(sum(row_version),0) AS versi FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=?", from, sampai);
   return {
     ...await overviewOf(db, from, sampai, period, jenis === "bulan"),
+    rincian_laporan: {
+      jumlah: Number(guestSnapshot.jumlah),
+      versi: Number(guestSnapshot.versi)
+    },
     laporan: {
       jenis,
       from,
@@ -9601,6 +9767,9 @@ async function visitRoutes({ db, user, p, method, body: b = {}, url }, deps = lo
     const manage = await has2(db, user, "visits.settings.manage"), r = range(url), q = url.searchParams, filter = {
       ...r
     };
+    filter.limit = Number(q.get("limit") ?? guestReportRules.listLimit);
+    filter.offset = Number(q.get("offset") ?? 0);
+    assert(Number.isSafeInteger(filter.limit) && filter.limit >= 1 && filter.limit <= guestReportRules.listLimit && Number.isSafeInteger(filter.offset) && filter.offset >= 0, "Halaman catatan tidak valid.");
     if (q.get("status")) {
       filter.status = q.get("status");
       assert(guestReportStatuses.includes(filter.status), "Status catatan tidak valid.");
@@ -10318,9 +10487,23 @@ async function leaveDays(db, from, to) {
 }
 async function loadRange(db, from, to, ids) {
   const keep = (r) => ids.has(r.employee_id);
+  const events = (await all(db, `${eventSql} WHERE e.work_date>=? AND e.work_date<=? ORDER BY e.recorded_at,e.id`, from, to)).filter(keep);
+  const corrections = (await all(db, "SELECT * FROM attendance_corrections WHERE revoked_at IS NULL AND work_date>=? AND work_date<=? ORDER BY created_at,id", from, to)).filter(keep);
+  const voided = new Set(corrections.map((c) => c.void_event_id));
+  const paired = /* @__PURE__ */ new Set();
+  for (const e of events) {
+    if (e.pair_event_id && !voided.has(e.id) && !voided.has(e.pair_event_id)) {
+      paired.add(e.id);
+      paired.add(e.pair_event_id);
+    }
+  }
+  for (const e of events) {
+    e.paired = paired.has(e.id);
+    if (e.kind === "OUT" && e.pair_event_id && !e.paired && !voided.has(e.id)) e.flags = [.../* @__PURE__ */ new Set([...parseFlags(e.flags), "TANPA_MASUK"])];
+  }
   return {
-    events: (await all(db, `${eventSql} WHERE e.work_date>=? AND e.work_date<=? ORDER BY e.recorded_at`, from, to)).filter(keep),
-    corrections: (await all(db, "SELECT * FROM attendance_corrections WHERE revoked_at IS NULL AND work_date>=? AND work_date<=? ORDER BY created_at", from, to)).filter(keep),
+    events,
+    corrections,
     notes: (await all(db, "SELECT * FROM attendance_day_notes WHERE revoked_at IS NULL AND work_date>=? AND work_date<=?", from, to)).filter(keep),
     leaveDays: (await leaveDays(db, from, to)).filter(keep)
   };
@@ -10337,7 +10520,7 @@ function eventView(e, owners) {
     kind: e.kind,
     recorded_at: e.recorded_at,
     work_date: e.work_date,
-    paired: Boolean(e.pair_event_id),
+    paired: e.paired,
     flags: parseFlags(e.flags),
     within_point: Number(e.within_point) === 1,
     point_name: e.point_name || null,
@@ -10488,7 +10671,6 @@ function workDate(value, label = "Tanggal kerja") {
 async function reviewItems(db, scope, from, to, nowMs) {
   const ids = new Set(scope.readable), data = await loadRange(db, from, to, ids), owners = await ownerNames(db, data.events);
   const voided = new Set(data.corrections.filter((c) => c.void_event_id).map((c) => c.void_event_id));
-  const paired = new Set(data.events.filter((e) => e.pair_event_id).map((e) => e.pair_event_id));
   const leave = new Set(data.leaveDays.map((l) => `${l.employee_id}\0${l.work_date}`));
   const reviews = new Map((await all(db, "SELECT r.*,u.username reviewer FROM attendance_reviews r JOIN attendance_events e ON e.id=r.event_id LEFT JOIN users u ON u.id=r.reviewed_by WHERE e.work_date>=? AND e.work_date<=?", from, to)).map((r) => [r.event_id, r]));
   const references = new Set((await all(db, "SELECT employee_id FROM attendance_reference_photos")).map((r) => r.employee_id));
@@ -10496,7 +10678,7 @@ async function reviewItems(db, scope, from, to, nowMs) {
   for (const e of data.events) {
     if (voided.has(e.id)) continue;
     const flags = new Set(parseFlags(e.flags));
-    if (e.kind === "IN" && !paired.has(e.id) && nowMs - Date.parse(e.recorded_at) > attendanceRules.sessionHours * 36e5) flags.add("TANPA_PULANG");
+    if (e.kind === "IN" && !e.paired && nowMs - Date.parse(e.recorded_at) > attendanceRules.sessionHours * 36e5) flags.add("TANPA_PULANG");
     if (leave.has(`${e.employee_id}\0${e.work_date}`)) flags.add("SAAT_CUTI");
     if (references.has(e.employee_id)) flags.delete("TANPA_FOTO_ACUAN");
     if (!flags.size) continue;
@@ -10648,7 +10830,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
         leave: data.leaveDays.find((l) => l.employee_id === id) || null,
         nowMs
       });
-      const last = events.at(-1);
+      const last = events.find((e) => e.id === result.event_ids.at(-1));
       rows.push({
         employee: view(person),
         ...result,
@@ -10900,6 +11082,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     }
     assert(inAt || outAt || voidId, "Isi jam masuk, jam pulang, atau pilih absen yang disisihkan.");
     return await tx(db, async () => {
+      if (voidId && typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.attendance:${b.employee_id}`);
       if (voidId) assert(!await one(db, "SELECT id FROM attendance_corrections WHERE void_event_id=? AND revoked_at IS NULL", voidId), "Absen ini sudah disisihkan.", 409);
       const row = await insert(db, "attendance_corrections", {
         employee_id: b.employee_id,
@@ -10930,6 +11113,12 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     const access = await targetAccess(db, user, deps, row.employee_id);
     if (!access.manager) assert(row.work_date >= shiftDay(today(), -attendanceRules.correctionDays), "Koreksi lama hanya dapat dicabut Pengelola Absensi.", 403);
     return await tx(db, async () => {
+      if (row.void_event_id) {
+        if (typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.attendance:${row.employee_id}`);
+        const replacement = await one(db, `SELECT p.out_event_id FROM attendance_events e JOIN attendance_current_pairs p ON p.in_event_id=e.pair_event_id
+     WHERE e.id=? AND p.out_event_id<>e.id AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.id<>? AND c.revoked_at IS NULL)`, row.void_event_id, row.id);
+        assert(!replacement, "Absen masuk ini sudah memiliki absen pulang pengganti. Sisihkan absen pengganti sebelum mencabut koreksi.", 409);
+      }
       const next = await update(db, "attendance_corrections", row.id, b.row_version, {
         revoked_at: now(),
         revoked_by: user.id
@@ -13296,10 +13485,15 @@ async function readBody(req) {
 function adapter(sql, identity, storage, readOnly = false) {
   return { authorizationCache: readOnly ? /* @__PURE__ */ new Map() : void 0, inTransaction: true, query: (statement, values = []) => sql.unsafe(statement, values), identity, storage };
 }
-async function transaction(client, identity, storage, work, mutating = true) {
+async function transaction(client, identity, storage, work, mutating = true, quota = false) {
   return client.begin(async (sql) => {
     await sql.unsafe("SET LOCAL search_path=portal,pg_catalog; SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='40s';");
-    if (mutating) await sql.unsafe("SELECT pg_advisory_xact_lock(734829610160009)");
+    if (mutating) {
+      const started = performance.now();
+      await sql.unsafe(quota ? "SELECT pg_advisory_xact_lock(734829610160010)" : "SELECT pg_advisory_xact_lock(734829610160009)");
+      const waitMs = Math.round(performance.now() - started);
+      if (waitMs >= 250) console.info(JSON.stringify({event:"portal_lock_wait",scope:quota?"quick_report_quota":"domain",wait_ms:waitMs}));
+    }
     return work(adapter(sql, identity, storage, !mutating));
   });
 }
@@ -13347,14 +13541,14 @@ var index_default = {
       const client = database(env);
       if (b.action === "quick-report") {
         assert(["context", "submit"].includes(b.operation) && b.body && typeof b.body === "object" && !Array.isArray(b.body), "Permintaan tidak valid.", 400);
-        const allowed = await transaction(client, identity, storage, (db) => takeQuickReportSlot(db, b.client_ip, b.operation));
+        const allowed = await transaction(client, identity, storage, (db) => takeQuickReportSlot(db, b.client_ip, b.operation), true, true);
         assert(allowed, "Terlalu banyak percobaan. Coba lagi beberapa menit kemudian.", 429);
         const result2 = await transaction(client, identity, storage, async (db) => {
           const result3 = await publicQuickReport(db, b.operation, b.body, void 0, requestId);
           await storage.finalize();
           workCompleted = true;
           return result3;
-        });
+        }, b.operation !== "context");
         return Response.json({ ok: true, result: result2 }, { headers: { "Cache-Control": "no-store" } });
       }
       if (b.action === "health") {
@@ -13412,7 +13606,7 @@ var index_default = {
       const code = error?.code;
       const status = error instanceof AppError ? error.status : ["23505", "40001", "40P01", "55P03"].includes(code) ? 409 : ["23502", "23503", "23514", "22P02"].includes(code) ? 422 : 503;
       const message = error instanceof AppError ? error.message : status === 409 ? "Data atau proses sudah berubah. Muat ulang sebelum mencoba kembali." : status === 422 ? "Relasi atau nilai data tidak valid." : "Modul portal belum dapat diakses.";
-      return Response.json({ ok: false, error: message, request_id: requestId }, { status, headers: { "Cache-Control": "no-store" } });
+      return Response.json({ ok: false, error: message, request_id: requestId, ...(error instanceof AppError && error.details?.checkout_rejected === true ? { details: { checkout_rejected: true } } : {}) }, { status, headers: { "Cache-Control": "no-store" } });
     }
   })
 };

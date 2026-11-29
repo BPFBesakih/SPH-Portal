@@ -19,10 +19,6 @@ export const footer=()=>`<footer class="page-footer"><span>© ${new Date().getFu
 const card=(title,sub,body,link='')=>`<section class="card"><header class="card-header"><div><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>${link}</header>${body}</section>`;
 const more=(route)=>`<a class="button text" href="#${route}">Lihat semua ${icon('arrow')}</a>`;
 const stat=(name,value,note,ico)=>`<div class="stat-card"><div class="stat-top"><span>${esc(name)}</span><span class="stat-icon">${icon(ico)}</span></div><div class="stat-value">${value==null?'—':number(value)}</div><div class="stat-bottom">${icon('check')}<span>${esc(note)}</span></div></div>`;
-export function patrolCounts(items,day=localToday()) {
-  const patrols=items.filter(item=>item.activity_type==='PATROLI');
-  return {today:patrols.filter(item=>item.occurred_at&&witaDay(item.occurred_at)===day).length,total:patrols.length};
-}
 const dateSquare=d=>`<div class="date-square"><span>${esc(formatDate(d,{month:'short'}))}</span><strong>${esc(formatDate(d,{day:'2-digit'}))}</strong></div>`;
 const person=(name,sub,i=0)=>`<div class="table-person">${avatar(name,i)}<div><strong>${esc(name)}</strong><small>${esc(sub)}</small></div></div>`;
 export async function loadPage(route) {
@@ -37,9 +33,15 @@ export async function loadPage(route) {
   state.route=route;state.page=1;state.filter='';state.unit='';state.category='';
   if(['dashboard','security'].includes(route)){
     state.date=state.date||localToday();
-    const [dashboard,logbook]=await Promise.all([api(`dashboard?module=${route==='security'?'security':'hr'}&as_of=${state.date}`),route==='security'&&permitted('security.logbook.read')?api('logbook'):Promise.resolve(null)]);
-    state.dashboard=dashboard;
-    state.patrolCounts=logbook?patrolCounts(logbook.items):null;
+    state.dashboard=await api(`dashboard?module=${route==='security'?'security':'hr'}&as_of=${state.date}`);
+    state.patrolCounts=state.dashboard.patrol_counts ?? null;
+    if(route==='security' && permitted('security.logbook.read') && !Object.hasOwn(state.dashboard,'patrol_counts')){
+      // An older gateway returns the authorized history without aggregate counts.
+      const {items}=await api('logbook');
+      const patrols=items.filter(row=>row.activity_type==='PATROLI');
+      const day=localToday();
+      state.patrolCounts={today:patrols.filter(row=>witaDay(row.occurred_at)===day).length,total:patrols.length};
+    }
     return dashboardPage(route==='security');
   }
   if(route==='employees'){const [rows,lookups]=await Promise.all([api('employees'),api('lookups?purpose=employees')]);state.items=rows.items;state.lookups=lookups;return employeesPage();}
@@ -60,7 +62,8 @@ export async function loadPage(route) {
   if(route==='coaching'){const data=await api('coaching');state.items=data.items;state.coachingCanShareLink=data.can_share_link===true;return coachingPage();}
   if(route==='roster'){state.periods=(await api('periods')).items;state.periodId=state.periods.some(p=>p.id===state.periodId)?state.periodId:state.periods[0]?.id;return rosterPage();}
   if(route==='roster-settings'){state.lookups=await api('lookups?purpose=roster');state.items=(await api(`config/${state.configKey}`)).items;return configPage();}
-  if(['logbook','incidents'].includes(route)){state.items=(await api(route)).items;return route==='logbook'?logbookPage():incidentsPage();}
+  if(route==='logbook'){await fetchLogbookPage();return logbookPage();}
+  if(route==='incidents'){state.items=(await api(route)).items;return incidentsPage();}
   if(route==='accounts'){state.items=(await api('users')).items;return accountsPage();}
   if(route==='roles'){const data=await api('roles');state.items=data.items;state.allPermissions=data.permissions;state.settings=permitted('admin.roles.manage')?await api('settings'):{};return rolesPage();}
   if(route==='audit'){state.items=(await api('audit')).items;return auditPage();}
@@ -102,8 +105,27 @@ export function configPage(){const rows=state.items,l=state.lookups;const employ
   const summaries={posts:r=>[r.name,r.code,r.location_notes||'—'],groups:r=>[r.name,r.code,r.is_active?'Aktif':'Nonaktif'],shifts:r=>[r.name,`${r.start_time}–${r.end_time}${r.end_day_offset?' (+1 hari)':''}`,r.code],members:r=>[employee(r.employee_id),l.groups?.find(g=>g.id===r.security_group_id)?.name||r.security_group_id,`${formatDate(r.valid_from)} – ${r.valid_to?formatDate(r.valid_to):'seterusnya'}`],eligibility:r=>[employee(r.employee_id),post(r.post_id),`${formatDate(r.valid_from)} – ${r.valid_to?formatDate(r.valid_to):'seterusnya'}`],unavailability:r=>[employee(r.employee_id),`${formatDate(r.starts_at)} ${formatTime(r.starts_at)} – ${formatDate(r.ends_at)} ${formatTime(r.ends_at)}`,r.reason],rules:r=>[`Versi ${r.version_no}`,`Jeda ${r.min_rest_minutes} menit · ${r.max_consecutive_work_days} hari beruntun`,`${r.max_work_minutes_per_local_day} menit/hari · ${r.max_work_minutes_rolling_7_days} menit/7 hari`],patterns:r=>[r.name,`${r.cycle_length_days} hari · versi ${r.version_no}`,r.steps?.map(s=>s.step_kind==='REST'?'Libur':shift(s.shift_id)).join(' → ')],bindings:r=>[employee(r.employee_id),l.patterns?.find(p=>p.id===r.pattern_version_id)?.name||r.pattern_version_id,`Anchor ${formatDate(r.anchor_date)} · fase ${r.phase_offset_days} · efektif ${formatDate(r.effective_from)}`],requirements:r=>[post(r.post_id),`${shift(r.shift_id)} · hari ${r.weekday_no}`,`${r.required_count} petugas · ${formatDate(r.effective_from)}`],overrides:r=>[post(r.post_id),`${shift(r.shift_id)} · ${r.replacement_required_count} petugas`,`${formatDate(r.starts_on)}–${formatDate(r.ends_on)} · ${r.reason}`]};
   return `${heading('Pengaturan Jadwal','Lengkapi konfigurasi operasional sebelum menyusun jadwal.',button('Kembali','go-roster','arrow','outlined')+(permitted('security.config.manage')?button('Tambah','new-config'):''))}<div class="notice warning">${icon('settings')}<p>Jam shift, batas kerja, jeda istirahat, anchor, dan kebutuhan pos ditentukan oleh pengelola. Nilai demo hanya tersedia pada database demonstrasi. Kebutuhan rutin harus terisi untuk setiap hari, pos, dan shift, termasuk kebutuhan nol.</p></div><div class="config-grid">${Object.entries(configNames).map(([key,name])=>`<button class="chip ${key===state.configKey?'active':''}" data-action="config-tab" data-key="${key}">${esc(name)}</button>`).join('')}</div><section class="card">${table([configNames[state.configKey],'Rincian','Keterangan',''],rows.map(r=>`<tr>${summaries[state.configKey](r).map(v=>`<td>${esc(v)}</td>`).join('')}<td>${permitted('security.config.manage')&&!['rules','patterns','bindings'].includes(state.configKey)?`<button class="icon-button" data-action="edit-config" data-id="${r.id}" aria-label="Ubah pengaturan">${icon('edit')}</button>`:''}</td></tr>`))}</section>${footer()}`;
 }
-export function logbookPage(){return `${heading('Logbook & Patroli','Catatan kegiatan jaga, temuan, dan patroli lapangan.',button('Ekspor Patroli ke Excel','export-patroli','download','outlined')+(permitted('security.config.manage')?button('Tautan laporan cepat','quick-report-settings','link','outlined'):'')+(permitted('security.logbook.create')?button('Catat kegiatan','new-logbook'):''))}<section class="card"><div class="toolbar"><label class="search-field">${icon('search')}<input id="list-search" placeholder="Cari uraian, petugas, atau tempat…" aria-label="Cari logbook"></label><span class="chip">${state.items.length} catatan</span></div><div id="data-list">${logbookRows()}</div></section>${footer()}`;}
-export function logbookRows(){const rows=state.items.filter(l=>`${l.activity_notes} ${l.employee_name} ${l.post_name} ${l.location_name||''}`.toLowerCase().includes(state.filter));return table(['Waktu WITA','Kegiatan & petugas','Lokasi pelaporan','Uraian',''],rows.slice((state.page-1)*20,state.page*20).map(l=>`<tr><td class="nowrap">${formatDate(l.occurred_at)}<br><small class="muted">${formatTime(l.occurred_at)}</small></td><td>${person(l.employee_name,labels[l.activity_type]+(l.report_source==='PUBLIC_LINK'?' · Melalui tautan':''))}</td><td>${esc(l.location_name||l.post_name||(l.latitude!=null?`${Number(l.latitude).toFixed(5)}, ${Number(l.longitude).toFixed(5)}`:'—'))}</td><td>${esc(l.activity_notes.slice(0,90))}${l.activity_notes.length>90?'…':''}</td><td>${rowAction('logbook',l.id)}</td></tr>`))+pagination(rows.length);}
+let logbookRequest = 0;
+export async function fetchLogbookPage(){
+  const request = ++logbookRequest;
+  const page = state.page, filter = state.filter;
+  const result = await api('logbook?' + new URLSearchParams({page:String(page),q:filter}));
+  if(request !== logbookRequest || state.route !== 'logbook' || page !== state.page || filter !== state.filter)return false;
+  if(Number.isInteger(result.total) && Number.isInteger(result.page)){
+    state.items = result.items;
+    state.logbookTotal = result.total;
+    state.page = result.page;
+  }else{
+    // Legacy gateways return all rows within the user's scope for this route.
+    const matches=result.items.filter(row=>!filter || [row.activity_notes,row.employee_name,row.post_name,row.location_name].join(' ').toLowerCase().includes(filter));
+    state.logbookTotal=matches.length;
+    state.page=Math.min(page,Math.max(1,Math.ceil(matches.length/20)));
+    state.items=matches.slice((state.page-1)*20,state.page*20);
+  }
+  return true;
+}
+export function logbookPage(){return `${heading('Logbook & Patroli','Catatan kegiatan jaga, temuan, dan patroli lapangan.',button('Ekspor Patroli ke Excel','export-patroli','download','outlined')+(permitted('security.config.manage')?button('Tautan laporan cepat','quick-report-settings','link','outlined'):'')+(permitted('security.logbook.create')?button('Catat kegiatan','new-logbook'):''))}<section class="card"><div class="toolbar"><label class="search-field">${icon('search')}<input id="list-search" maxlength="200" placeholder="Cari uraian, petugas, atau tempat…" aria-label="Cari logbook"></label><span class="chip"><span id="logbook-count">${state.logbookTotal}</span> catatan</span></div><div id="data-list">${logbookRows()}</div></section>${footer()}`;}
+export function logbookRows(){const rows=state.items;return table(['Waktu WITA','Kegiatan & petugas','Lokasi pelaporan','Uraian',''],rows.map(l=>`<tr><td class="nowrap">${formatDate(l.occurred_at)}<br><small class="muted">${formatTime(l.occurred_at)}</small></td><td>${person(l.employee_name,labels[l.activity_type]+(l.report_source==='PUBLIC_LINK'?' · Melalui tautan':''))}</td><td>${esc(l.location_name||l.post_name||(l.latitude!=null?`${Number(l.latitude).toFixed(5)}, ${Number(l.longitude).toFixed(5)}`:'—'))}</td><td>${esc(l.activity_notes.slice(0,90))}${l.activity_notes.length>90?'…':''}</td><td>${rowAction('logbook',l.id)}</td></tr>`))+pagination(state.logbookTotal);}
 export function incidentsPage(){return `${heading('Laporan Kejadian','Tindak lanjuti laporan dengan penanggung jawab dan riwayat yang jelas.',permitted('security.incidents.create')?button('Laporkan kejadian','new-incident'):'')}<div class="chips">${['','RECORDED','IN_PROGRESS','RESOLVED'].map(s=>`<button class="chip ${state.category===s?'active':''}" data-action="category" data-value="${s}">${s?labels[s]:'Semua laporan'}</button>`).join('')}</div><div id="data-list">${incidentRows()}</div>${footer()}`;}
 export function incidentRows(){const rows=state.items.filter(i=>!state.category||i.status===state.category);return `<section class="card">${table(['Laporan','Waktu kejadian','Lokasi','Penanggung jawab','Status',''],rows.slice((state.page-1)*20,state.page*20).map(i=>`<tr><td><strong>${esc(i.incident_type)}</strong><br><small class="muted">${esc(i.incident_no)}</small></td><td class="nowrap">${formatDate(i.occurred_at)}<br><small class="muted">${formatTime(i.occurred_at)} WITA</small></td><td>${esc(i.post_name||(i.latitude!=null?`${Number(i.latitude).toFixed(5)}, ${Number(i.longitude).toFixed(5)}`:'Lokasi perangkat'))}</td><td>${esc(i.responsible_name||'Belum ditetapkan')}</td><td>${badge(i.status)}</td><td>${rowAction('incidents',i.id)}</td></tr>`))}${pagination(rows.length)}</section>`;}
 export function accountsPage(){return `${heading('Akun Pengguna','Kelola akun dan cakupan akses tanpa mengubah jabatan organisasi.',permitted('admin.users.manage')?button('Buat akun','new-account'):'')}<section class="card">${table(['Akun','Role & cakupan','Status','Terakhir masuk',''],state.items.map(u=>`<tr><td>${person(u.username,u.must_change_password?'Wajib ganti password':'Password sudah diperbarui')}</td><td>${u.grants.map(g=>`<div>${esc(g.role_name)} <small class="muted">· ${esc(labels[g.scope_kind])}</small></div>`).join('')||'<span class="muted">Belum ada role</span>'}</td><td>${badge(u.status)}</td><td>${u.last_login_at?formatDate(u.last_login_at):'Belum masuk'}</td><td>${rowAction('users',u.id)}</td></tr>`))}</section>${footer()}`;}

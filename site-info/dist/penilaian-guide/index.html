@@ -234,7 +234,7 @@
         <textarea id="catatan" class="bigtext" rows="2" placeholder="Tulis singkat apa yang terlihat"></textarea>
       </div>
 
-      <div class="draft-note" id="draftNote" hidden>💾 Draft tersimpan otomatis</div>
+      <div class="draft-note" id="draftNote" role="status" hidden></div>
 
       <button type="submit" id="btnSave" class="bigbutton primary sticky">
         <span class="bb-icon">💾</span>
@@ -308,6 +308,7 @@
       </div>
 
       <div class="help">Belum mengubah nilai guide: Pengelola Kunjungan memeriksa dan memutuskan dulu di portal.</div>
+      <div class="draft-note" id="lapDraftNote" role="status" hidden></div>
 
       <button type="submit" id="btnSaveLaporan" class="bigbutton primary sticky">
         <span class="bb-icon">💾</span>
@@ -368,7 +369,7 @@
     </div>
 
     <div class="switchrow">
-      <div><strong>Enkripsi Data Lokal</strong><small>AES‑256‑GCM di perangkat</small></div>
+      <div><strong>Enkripsi Data Lokal</strong><small>Review negatif dan komplain selalu memerlukan enkripsi.</small></div>
       <label class="switch"><input type="checkbox" id="optEncrypt" checked><span></span></label>
     </div>
 

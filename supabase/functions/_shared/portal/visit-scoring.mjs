@@ -487,9 +487,14 @@ export async function guestReportList(db, q, {pribadi = false} = {}) {
     where.push('r.jenis=?');
     args.push(q.jenis);
   }
-  const items = (await all(db, `${guestReportSelect} WHERE ${where.join(' AND ')} ORDER BY CASE WHEN r.status='menunggu' THEN 0 ELSE 1 END,r.wita_date DESC,r.recorded_at DESC LIMIT ?`, ...args, guestReportRules.listLimit)).map(r => guestReportView(r, pribadi));
+  const limit = q.limit ?? guestReportRules.listLimit, offset = q.offset ?? 0;
+  const items = (await all(db, `${guestReportSelect} WHERE ${where.join(' AND ')} ORDER BY CASE WHEN r.status='menunggu' THEN 0 ELSE 1 END,r.wita_date DESC,r.recorded_at DESC,r.id LIMIT ? OFFSET ?`, ...args, limit, offset)).map(r => guestReportView(r, pribadi));
   const counts = Object.fromEntries(guestReportStatuses.map(s => [s, 0]));
-  for (const r of await all(db, 'SELECT status,count(*) AS n FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=? GROUP BY status', q.from, q.to)) counts[r.status] = Number(r.n);
+  let versi = 0;
+  for (const r of await all(db, 'SELECT status,count(*) AS n,sum(row_version) AS versions FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=? GROUP BY status', q.from, q.to)) {
+    counts[r.status] = Number(r.n);
+    versi += Number(r.versions);
+  }
   const waiting = {
     review: 0,
     komplain: 0
@@ -500,12 +505,16 @@ export async function guestReportList(db, q, {pribadi = false} = {}) {
     kode: t.id,
     label: t.label
   }))]));
+  const total = q.jenis ? Number((await one(db, `SELECT count(*) AS n FROM visit_guest_reports r WHERE ${where.join(' AND ')}`, ...args)).n) : q.status ? counts[q.status] : Object.values(counts).reduce((sum, n) => sum + n, 0);
   return {
     items,
+    total,
+    versi,
+    more: offset + items.length < total,
     counts,
     menunggu_semua: waiting.review + waiting.komplain,
     menunggu_jenis: waiting,
-    batas: guestReportRules.listLimit,
+    batas: limit,
     pot_review: (await formSettings(db)).pot_review,
     jenis
   };

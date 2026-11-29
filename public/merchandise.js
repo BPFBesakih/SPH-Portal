@@ -208,9 +208,13 @@ function paymentTable(sales){
 }
 export async function loadMerchandisePage(route){
   if(route==='merchandise'){
-    const today=localToday(),withSales=allowed('merchandise.sales.read');
-    const [overview,sales]=await Promise.all([api('merchandise/overview'),withSales?api(`merchandise/sales?from=${today}&to=${today}`).then(r=>r.items,()=>undefined):null]);
-    M.overview=overview;M.today=sales===null?null:sales===undefined?{error:true}:todaySalesSummary(sales);
+    M.overview=await api('merchandise/overview?today=1');
+    M.today=M.overview.today_sales??null;
+    if(allowed('merchandise.sales.read')&&!M.today){
+      // Compatibility with a gateway that predates the compact daily summary.
+      const today=localToday();
+      M.today=await api(`merchandise/sales?from=${today}&to=${today}`).then(r=>todaySalesSummary(r.items),()=>({error:true}));
+    }
     return home();
   }
   M.overview=await api('merchandise/overview');
@@ -311,7 +315,57 @@ export function saleProductOptions(products){
     +(inWarehouse.length?`<optgroup label="Display habis — pindahkan dari gudang dulu">${inWarehouse.map(p=>`<option value="${esc(p.id)}" disabled>${esc(p.name)} (gudang ${number(p.warehouse_qty)})</option>`).join('')}</optgroup>`:'');
   return {sellable,inWarehouse,html};
 }
+// Keep an unresolved checkout across page reloads. A separate entry per sale
+// prevents two cashier tabs from replacing each other's pending request.
+export function cashierCheckout(userId,storage,send){
+  const prefix=`merchandise.checkout.${userId}.`;
+  let storageKey;
+  for(let index=0;index<storage.length;index++){
+    const name=storage.key(index);
+    if(name?.startsWith(prefix)){storageKey=name;break;}
+  }
+  storageKey??=prefix+crypto.randomUUID();
+  const pending=JSON.parse(storage.getItem(storageKey));
+  let inFlight;
+  function submit(body){
+    const payload={...body,idempotency_key:storageKey.slice(prefix.length)};
+    const encoded=JSON.stringify(payload);
+    const existing=storage.getItem(storageKey);
+    if(existing!==null&&encoded!==existing)throw new Error('Hasil kiriman sebelumnya belum diketahui. Tutup lalu buka Catat Penjualan untuk mengirim ulang isian sebelumnya.');
+    if(inFlight)return inFlight;
+    try{storage.setItem(storageKey,encoded);}catch{throw new Error('Peramban tidak dapat menyimpan nomor transaksi. Izinkan penyimpanan sebelum mencatat penjualan.');}
+    inFlight=(async()=>{
+      try{
+        const receipt=await send(payload);
+        storage.removeItem(storageKey);
+        return receipt;
+      }catch(error){
+        if(error.checkoutRejected){storage.removeItem(storageKey);throw error;}
+        throw new Error(`${error.message} Kirim ulang transaksi yang sama untuk memperoleh nomor nota.`);
+      }finally{inFlight=null;}
+    })();
+    return inFlight;
+  }
+  return {pending,submit};
+}
 async function saleForm(){
+  if(!M.overview?.capabilities.checkout_idempotency){toast('Muat ulang setelah layanan pencatatan kasir diperbarui.',true);return;}
+  const actor=state.me.user.id;
+  const checkout=cashierCheckout(actor,localStorage,payload=>{
+    if(state.me?.user.id!==actor)throw new Error('Masuk kembali menggunakan akun kasir semula.');
+    return post('merchandise/sales',payload);
+  });
+  const save=async body=>{
+    const result=await checkout.submit(body);
+    toast(`Transaksi ${result.sale_no} tersimpan (${money(result.total)}).`);refresh();
+  };
+  if(checkout.pending){
+    const {payment_method,note,items}=checkout.pending;
+    formDialog('Konfirmasi penjualan sebelumnya',
+      `<p class="full">Pembayaran ${esc(payment_method)} · ${number(items.reduce((sum,item)=>sum+item.quantity,0))} barang${note?' · '+esc(note):''}</p>`,
+      ()=>save({payment_method,note,items}),{submit:'Kirim ulang transaksi',note:'Jawaban untuk kiriman sebelumnya belum diterima. Gunakan nomor transaksi yang sama untuk menyelesaikannya.'});
+    return;
+  }
   await reloadProducts();const {sellable,inWarehouse,html:options}=saleProductOptions(M.products);
   if(!sellable.length){toast(inWarehouse.length?'Stok display kosong. Pindahkan barang dari gudang dulu lewat Daftar Barang → Stok.':'Belum ada barang dengan stok siap dijual.',true);return;}
   const fields=`<div class="full" data-mm-lines><div class="form-grid mm-sale-line" data-mm-line><label class="field"><span>Barang</span><select name="product_id[]" required>${options}</select></label><label class="field"><span>Jumlah</span><input name="quantity[]" type="number" min="1" max="10000" value="1" required></label></div></div>
@@ -320,8 +374,7 @@ async function saleForm(){
     <label class="field full"><span>Catatan (opsional)</span><textarea name="note" maxlength="300"></textarea></label>`;
   const el=formDialog('Catat Penjualan',fields,async(_,form)=>{
     const ids=[...form.querySelectorAll('[name="product_id[]"]')].map(x=>x.value),quantities=[...form.querySelectorAll('[name="quantity[]"]')].map(x=>Number(x.value));
-    const result=await post('merchandise/sales',{payment_method:form.querySelector('[name=payment_method]').value,note:form.querySelector('[name=note]').value,items:ids.map((product_id,i)=>({product_id,quantity:quantities[i]}))});
-    toast(`Transaksi ${result.sale_no} tersimpan (${money(result.total)}).`);refresh();
+    await save({payment_method:form.querySelector('[name=payment_method]').value,note:form.querySelector('[name=note]').value,items:ids.map((product_id,i)=>({product_id,quantity:quantities[i]}))});
   },{wide:true,submit:'Simpan penjualan',note:'Harga mengikuti katalog. Stok display langsung berkurang saat transaksi tersimpan.'});
   el.querySelector('[data-mm-add-line]').addEventListener('click',()=>el.querySelector('[data-mm-lines]').insertAdjacentHTML('beforeend',`<div class="form-grid mm-sale-line" data-mm-line><label class="field"><span>Barang</span><select name="product_id[]" required>${options}</select></label><label class="field"><span>Jumlah</span><input name="quantity[]" type="number" min="1" max="10000" value="1" required></label></div>`));
 }

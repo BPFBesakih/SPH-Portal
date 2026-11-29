@@ -69,7 +69,7 @@
   // beriringan: kalau APP_VERSION mandek, laporan staff ("versi berapa yang
   // muncul di layar Tentang?") tidak bisa dipakai memastikan HP mana yang
   // sudah menerima pembaruan.
-  const APP_VERSION = '2.4.0';
+  const APP_VERSION = '2.4.1';
 
   const $ = s => document.querySelector(s);
 

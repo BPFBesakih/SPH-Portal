@@ -8,6 +8,11 @@ export async function createLeaveFixture(leaveHandler=leaveRoutes){
  const pg=new PGlite();
  await pg.exec(`CREATE ROLE anon NOLOGIN;CREATE ROLE authenticated NOLOGIN;CREATE ROLE service_role NOLOGIN BYPASSRLS;CREATE SCHEMA auth;CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,encrypted_password text);CREATE TABLE auth.sessions(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id));CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;GRANT USAGE ON SCHEMA auth TO authenticated;`);
  const directory=new URL('../../supabase/migrations/',import.meta.url);
+ // PGlite has no cron worker. Accept job registrations while loading the production migrations.
+ await pg.exec(`CREATE SCHEMA cron;
+   CREATE TABLE cron.job(jobname text PRIMARY KEY, schedule text, command text);
+   CREATE FUNCTION cron.schedule(text,text,text) RETURNS void LANGUAGE sql AS
+     'INSERT INTO cron.job VALUES ($1,$2,$3) ON CONFLICT(jobname) DO UPDATE SET schedule=excluded.schedule,command=excluded.command'`);
  for(const name of readdirSync(directory).filter(n=>n.endsWith('.sql')&&!n.includes('enable_leave_year_maintenance_cron')).sort()){
   if(name==='20261102000100_visit_management.sql')await pg.exec("INSERT INTO public.app_roles(code,name) VALUES('IT_ADMIN','IT Admin')");
   await pg.exec(readFileSync(new URL(name,directory),'utf8'));

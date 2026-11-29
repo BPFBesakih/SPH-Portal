@@ -174,5 +174,20 @@ try{
     assert(Array.isArray(snapshot.sales));
     await denied(api,portal(cashier,'merchandise/stock-export','GET',{},query),403);
   });
+  await check('packaged cashier replays one receipt and one stock debit across retries and conflicts',async()=>{
+    const [display]=await stockOf(flashdisk);
+    const body={payment_method:'TUNAI',idempotency_key:randomUUID(),items:[{product_id:flashdisk,quantity:1}]};
+    const checkout=input=>portal(cashier,'merchandise/sales','POST',input);
+    const receipt=await checkout(body);
+    assert.deepEqual(await checkout(body),receipt);
+    await denied(api,checkout({...body,payment_method:'QRIS'}),409);
+    assert.equal((await stockOf(flashdisk))[0],display-1);
+    for(const table of ['merchandise_checkouts','merchandise_sale_items','merchandise_stock_movements']){
+      assert.equal((await one(db,`SELECT count(*)::int AS n FROM ${table} WHERE sale_id=?`,receipt.id)).n,1,table);
+    }
+    const failed={...body,idempotency_key:randomUUID(),items:[{product_id:flashdisk,quantity:display+1}]};
+    await assert.rejects(checkout(failed),error=>error.status===409 && error.details?.checkout_rejected===true);
+    assert.equal(await one(db,'SELECT sale_id FROM merchandise_checkouts WHERE client_key=?',failed.idempotency_key),undefined);
+  });
   console.log(`OK ${checks} pemeriksaan merchandise PostgreSQL${oldSnapshot?' (termasuk gateway lama)':''}.`);
 }finally{await pg.close();}

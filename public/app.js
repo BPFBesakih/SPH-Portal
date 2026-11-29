@@ -3,7 +3,7 @@ import {bindAnnouncements,syncAnnouncementBadges,announcementSummary,handleAnnou
 import {showReportPhoto} from './field-reports.js';
 import {state,api,post,refresh,permitted} from './api.js';
 import {esc,icon,avatar,button,formDialog,dialog,toast,formatDate,localToday} from './ui.js';
-import {loadPage,pageTitles,employeeRows,importRows,documentRows,incidentRows,logbookRows,rosterPage,configPage,documentsPage,incidentsPage,trainingPage} from './pages.js';
+import {loadPage,fetchLogbookPage,pageTitles,employeeRows,importRows,documentRows,incidentRows,logbookRows,rosterPage,configPage,documentsPage,incidentsPage,trainingPage} from './pages.js';
 import {showTrainingCalendarEvent} from './training-calendar.js';
 import {handleFormAction} from './forms.js';
 import {bindBriefings,handleBriefingAction} from './briefings.js';
@@ -143,10 +143,21 @@ function bindPage(){
   bindLeavesPage();
   bindBriefings();
   bindAnnouncements();syncAnnouncementBadges();syncBell();
-  document.querySelector('#list-search')?.addEventListener('input',e=>{state.filter=e.target.value.toLowerCase();state.page=1;updateList();});
+  document.querySelector('#list-search')?.addEventListener('input',e=>{state.filter=e.target.value.toLowerCase();state.page=1;if(state.route==='logbook'){clearTimeout(logbookSearchTimer);logbookSearchTimer=setTimeout(refreshLogbookList,200);}else updateList();});
   document.querySelector('#unit-filter')?.addEventListener('change',e=>{state.unit=e.target.value;state.page=1;updateList();});
   document.querySelector('#dashboard-date')?.addEventListener('change',async e=>{state.date=e.target.value;await navigate();});
   document.querySelector('#revision-selector')?.addEventListener('change',async e=>{state.revisionId=e.target.value;await rerenderRoster();});
+}
+let logbookSearchTimer;
+async function refreshLogbookList(){
+  if(state.route!=='logbook')return;
+  try {
+    if(await fetchLogbookPage()){
+      const count=document.querySelector('#logbook-count');
+      if(count)count.textContent=state.logbookTotal;
+      updateList();
+    }
+  }catch(err){if(state.route==='logbook')toast(err.message,true);}
 }
 function updateList(){const list=document.querySelector('#data-list');if(!list)return;const renderer={employees:employeeRows,imports:importRows,documents:documentRows,sop:documentRows,incidents:incidentRows,logbook:logbookRows}[state.route];if(renderer)list.innerHTML=renderer();}
 async function rerenderRoster(){document.querySelector('#main').innerHTML=await rosterPage();bindPage();}
@@ -208,7 +219,7 @@ document.addEventListener('click',async event=>{
     if(action==='logout'){await post('auth/logout',{});state.me=null;await loginPage();return;}
     if(action==='help'){openHelpGuide();return;}
     if(action==='notifications'){if(document.querySelector('.bell-panel'))closeBell();else openBell();return;}
-    if(action==='prev-page'||action==='next-page'){state.page+=action==='next-page'?1:-1;updateList();return;}
+    if(action==='prev-page'||action==='next-page'){state.page+=action==='next-page'?1:-1;if(state.route==='logbook')await refreshLogbookList();else updateList();return;}
     if(action==='category'){state.category=el.dataset.value;state.page=1;document.querySelectorAll('[data-action=category]').forEach(c=>c.classList.toggle('active',c===el));updateList();return;}
     if(action==='select-period'){state.periodId=el.dataset.id;state.revisionId=null;await rerenderRoster();return;}
     if(action==='config-tab'){state.configKey=el.dataset.key;state.items=(await api(`config/${state.configKey}`)).items;document.querySelector('#main').innerHTML=configPage();return;}

@@ -15,7 +15,7 @@ async function sendRequest(path,options={}) {
   const headers={...options.headers};if(options.body!==undefined&&!(options.body instanceof Blob)){headers['Content-Type']='application/json';options={...options,body:JSON.stringify(options.body)};}
   if(state.me?.csrfToken)headers['X-CSRF-Token']=state.me.csrfToken;
   const response=await fetch(`/api/${path}`,{...options,headers,credentials:'same-origin'});
-  const data=await response.json();if(!response.ok){if(response.status===401&&state.me){state.me=null;document.dispatchEvent(new Event('session-ended'));}const e=new Error(data.error||'Permintaan gagal.');e.status=response.status;throw e;}
+  const data=await response.json();if(!response.ok){if(response.status===401&&state.me){state.me=null;document.dispatchEvent(new Event('session-ended'));}const e=new Error(data.error||'Permintaan gagal.');e.status=response.status;e.checkoutRejected=data.details?.checkout_rejected===true;throw e;}
   if(options.method&&options.method!=='GET')document.dispatchEvent(new Event('data-changed'));
   return data;
 }

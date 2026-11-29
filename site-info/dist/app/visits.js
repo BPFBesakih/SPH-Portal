@@ -591,6 +591,33 @@ async function exportRecords(){
  await post('visits/exports',{kind:'records',from:M.from,to:M.to,rows:rows.length});
  toast(`${number(rows.length)} penilaian diekspor.`);
 }
+// Check the same period and version as the summary on every page. A decision
+// taken during export can move a record between pages or change a reward.
+export async function guestRowsForReport(report,read=api){
+ const expected=report.rincian_laporan,rows=[],ids=new Set();
+ const changed=()=>new Error('Rincian review dan komplain belum cocok dengan ringkasan. Muat ulang laporan lalu ekspor kembali.');
+ if(!Number.isSafeInteger(expected?.jumlah)||!Number.isSafeInteger(expected?.versi))throw changed();
+ let versions=0;
+ do {
+  const query=new URLSearchParams({from:report.from,to:report.to,limit:'500',offset:String(rows.length)});
+  const page=await read(`visits/guest-reports?${query}`);
+  if(page.total!==expected.jumlah||page.versi!==expected.versi||!Array.isArray(page.items))throw changed();
+  for(const row of page.items){
+   if(!row.id||ids.has(row.id)||!Number.isSafeInteger(row.row_version))throw changed();
+   ids.add(row.id);versions+=row.row_version;rows.push(row);
+  }
+  if(page.more!==(rows.length<page.total)||(!page.items.length&&page.more)||rows.length>page.total)throw changed();
+ }while(rows.length<expected.jumlah);
+ if(versions!==expected.versi)throw changed();
+ const summary=report.ringkasan.laporan;
+ for(const kind of ['review','komplain']){
+  for(const status of ['disetujui','menunggu']){
+   if(rows.filter(r=>r.jenis===kind&&r.status===status).length!==summary[kind][status])throw changed();
+  }
+ }
+ return rows;
+}
+
 async function exportReport(){
  const d=M.report,L=d.laporan,mode=L?.jenis||d.jenis,daily=mode==='hari',monthly=mode==='bulan',sheets=[];
  if(L){
@@ -612,13 +639,13 @@ async function exportReport(){
  sheets.push({name:'Ringkasan per guide',columns:guideColumnsFor(monthly,Boolean(d.ringkasan.laporan)),rows:guideRows(d.perGuide)});
  // Review negatif & komplain periode ini beserta keputusannya (arsip dasar reward).
  if(d.ringkasan.laporan){
-  const guest=await api(`visits/guest-reports?from=${d.from}&to=${d.to}`).catch(()=>null);
-  if(guest?.items.length)sheets.push({name:'Review & komplain',columns:guestColumns,rows:guest.items.map(guestExportRow)});
+  const guest=await guestRowsForReport(d);
+  if(guest.length)sheets.push({name:'Review & komplain',columns:guestColumns,rows:guest.map(guestExportRow)});
  }
  // Laporan harian ikut memuat rincian tiap penilaian hari itu (selama rinciannya masih ada).
  if(daily&&permitted('visits.records.read')){
   const rows=[];
-  for(let offset=0;;offset+=1000){const page=await api(`visits/records?from=${d.from}&to=${d.to}&limit=1000&offset=${offset}`);rows.push(...page.items);if(!page.more||offset>=49000)break;}
+  for(let offset=0;;offset+=1000){const page=await api(`visits/records?from=${d.from}&to=${d.to}&limit=1000&offset=${offset}`);rows.push(...page.items);if(!page.more)break;if(offset>=49000)throw new Error('Ekspor harian melebihi 50.000 penilaian.');}
   if(rows.length)sheets.push({name:'Penilaian',columns:recordColumns,rows:rows.map(recordExportRow)});
  }
  const from=d.from;

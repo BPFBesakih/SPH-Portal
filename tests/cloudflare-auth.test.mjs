@@ -65,7 +65,7 @@ function fixture(options = {}) {
     }
     if (path === '/auth/v1/user' && init.method === 'PUT') {
       if (options.updateThrows) throw new Error('fixture-sensitive-upstream-error');
-      return answer({ id: options.updatedUser ?? userId, error_code: 'fixture-private-error' }, options.updateStatus ?? 200);
+      return answer(options.updateData ?? { id: options.updatedUser ?? userId, error_code: 'fixture-private-error' }, options.updateStatus ?? 200);
     }
     if (path === '/rest/v1/rpc/portal_current_account') {
       assert.equal(headers.get('apikey'), env.SUPABASE_PUBLISHABLE_KEY);
@@ -459,6 +459,17 @@ test('password change sends current_password to user Auth before clearing the fl
   assert.ok(f.calls.indexOf(complete) < f.calls.indexOf(f.called('/auth/v1/logout?scope=global')[0]));
   const rate = f.called('portal_take_login_slot')[0].body;
   assert.deepEqual(rate, { p_username_hash: hash('username\0itadmin'), p_ip_hash: hash('ip\0' + '192.0.2.1') });
+});
+
+test('a leaked password rejection leaves the session and account flag available for another choice', async () => {
+  const f = fixture({updateStatus: 422, updateData: {error_code: 'weak_password', weak_password: {reasons: ['pwned']}}});
+  const session = await login(f);
+  const result = await f.handler(request('password', {...session, body: changed}), f.env);
+  assert.equal(result.status, 422);
+  assert.equal((await result.json()).error, 'PASSWORD_COMPROMISED');
+  assert.equal(f.called('portal_complete_password_change').length, 0);
+  assert.equal(f.called('/auth/v1/logout?scope=global').length, 0);
+  assert.equal(result.headers.getSetCookie().length, 0);
 });
 
 test('six-character passwords reach Auth and complete the required password change', async () => {

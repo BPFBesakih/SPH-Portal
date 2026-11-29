@@ -6,7 +6,7 @@ import {digest, has as localHas} from './auth.mjs';
 import {guidePosts} from './guide-form.mjs';
 import {reguCodes, parseGuideId, visitGuideList, saveVisitGuide, importVisitGuides, visitRecordPage, visitOverview, visitReport, visitHistoryStatus, importVisitHistory, finishVisitHistory, cancelVisitHistory} from './visit-data.mjs';
 import {visitSheetStatus} from './visit-sheets.mjs';
-import {scoreRuleState, saveScoreRule, deleteScoreRule, findingTypeList, saveFindingType, assessorList, saveAssessor, formSettings, saveFormSettings, flagList, decideFlag, flagStatuses, guestReportList, decideGuestReport, guestReportStatuses, guestReportKinds, saveGuestReportSettings} from './visit-scoring.mjs';
+import {scoreRuleState, saveScoreRule, deleteScoreRule, findingTypeList, saveFindingType, assessorList, saveAssessor, formSettings, saveFormSettings, flagList, decideFlag, flagStatuses, guestReportList, decideGuestReport, guestReportStatuses, guestReportKinds, guestReportRules, saveGuestReportSettings} from './visit-scoring.mjs';
 const localDeps = {
   has: localHas,
   audit: localAudit
@@ -280,6 +280,9 @@ export async function visitRoutes({db, user, p, method, body: b = {}, url}, deps
     const manage = await has(db, user, 'visits.settings.manage'), r = range(url), q = url.searchParams, filter = {
       ...r
     };
+    filter.limit = Number(q.get('limit') ?? guestReportRules.listLimit);
+    filter.offset = Number(q.get('offset') ?? 0);
+    assert(Number.isSafeInteger(filter.limit) && filter.limit >= 1 && filter.limit <= guestReportRules.listLimit && Number.isSafeInteger(filter.offset) && filter.offset >= 0, 'Halaman catatan tidak valid.');
     if (q.get('status')) {
       filter.status = q.get('status');
       assert(guestReportStatuses.includes(filter.status), 'Status catatan tidak valid.');

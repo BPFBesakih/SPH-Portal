@@ -308,6 +308,11 @@ CREATE TABLE IF NOT EXISTS merchandise_sales (
  note TEXT, void_reason TEXT, voided_at TEXT, voided_by TEXT REFERENCES users(id),
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT NOT NULL REFERENCES users(id));
 CREATE INDEX IF NOT EXISTS merchandise_sales_date_idx ON merchandise_sales(sold_on,status);
+CREATE TABLE IF NOT EXISTS merchandise_checkouts (
+ cashier_id TEXT NOT NULL REFERENCES users(id), client_key TEXT NOT NULL,
+ payload_hash TEXT NOT NULL CHECK(length(payload_hash)=64),
+ sale_id TEXT NOT NULL UNIQUE REFERENCES merchandise_sales(id) DEFERRABLE INITIALLY DEFERRED,
+ PRIMARY KEY(cashier_id,client_key));
 CREATE TABLE IF NOT EXISTS merchandise_sale_items (
  id TEXT PRIMARY KEY, sale_id TEXT NOT NULL REFERENCES merchandise_sales(id), product_id TEXT NOT NULL REFERENCES merchandise_products(id), sku TEXT NOT NULL, product_name TEXT NOT NULL,
  quantity INTEGER NOT NULL CHECK(quantity>0), unit_price INTEGER NOT NULL CHECK(unit_price>=0), unit_cost INTEGER NOT NULL CHECK(unit_cost>=0), subtotal INTEGER NOT NULL CHECK(subtotal>=0),
@@ -549,7 +554,6 @@ CREATE TABLE IF NOT EXISTS attendance_events (
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL,
  UNIQUE(device_id,client_key), CHECK(pair_event_id IS NULL OR kind='OUT'),
  CHECK(within_point=1 OR point_id IS NULL OR outside_reason IS NOT NULL), CHECK((photo_storage_key IS NULL)=(photo_deleted_at IS NOT NULL)));
-CREATE UNIQUE INDEX IF NOT EXISTS attendance_events_one_pair ON attendance_events(pair_event_id) WHERE pair_event_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS attendance_events_employee_time ON attendance_events(employee_id,recorded_at);
 CREATE INDEX IF NOT EXISTS attendance_events_day ON attendance_events(work_date,employee_id);
 CREATE INDEX IF NOT EXISTS attendance_events_device_time ON attendance_events(device_id,recorded_at);
@@ -563,6 +567,39 @@ CREATE TABLE IF NOT EXISTS attendance_corrections (
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT NOT NULL REFERENCES users(id),
  CHECK(in_at IS NOT NULL OR out_at IS NOT NULL OR void_event_id IS NOT NULL), CHECK(in_at IS NULL OR out_at IS NULL OR in_at<out_at));
 CREATE INDEX IF NOT EXISTS attendance_corrections_day ON attendance_corrections(work_date,employee_id);
+SAVEPOINT attendance_pair_upgrade;
+CREATE INDEX IF NOT EXISTS attendance_corrections_active_void ON attendance_corrections(void_event_id)
+ WHERE void_event_id IS NOT NULL AND revoked_at IS NULL;
+-- Original event links are permanent. Only the currently effective OUT owns the IN.
+CREATE TABLE IF NOT EXISTS attendance_current_pairs (
+ in_event_id TEXT PRIMARY KEY NOT NULL REFERENCES attendance_events(id),
+ out_event_id TEXT NOT NULL UNIQUE REFERENCES attendance_events(id));
+INSERT INTO attendance_current_pairs(in_event_id,out_event_id)
+ SELECT e.pair_event_id,e.id FROM attendance_events e
+ WHERE NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=12) AND e.pair_event_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL);
+CREATE TRIGGER IF NOT EXISTS attendance_claim_pair AFTER INSERT ON attendance_events WHEN NEW.pair_event_id IS NOT NULL
+ BEGIN INSERT INTO attendance_current_pairs VALUES(NEW.pair_event_id,NEW.id); END;
+CREATE TRIGGER IF NOT EXISTS attendance_void_pair AFTER INSERT ON attendance_corrections
+ WHEN NEW.void_event_id IS NOT NULL AND NEW.revoked_at IS NULL
+ BEGIN DELETE FROM attendance_current_pairs WHERE out_event_id=NEW.void_event_id; END;
+CREATE TRIGGER IF NOT EXISTS attendance_update_pair AFTER UPDATE OF revoked_at,void_event_id ON attendance_corrections BEGIN
+ DELETE FROM attendance_current_pairs WHERE out_event_id=NEW.void_event_id AND NEW.revoked_at IS NULL;
+ INSERT INTO attendance_current_pairs(in_event_id,out_event_id)
+ SELECT e.pair_event_id,e.id FROM attendance_events e WHERE e.id=OLD.void_event_id AND e.pair_event_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)
+ ON CONFLICT(out_event_id) DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS attendance_restore_pair AFTER DELETE ON attendance_corrections
+ WHEN OLD.void_event_id IS NOT NULL AND OLD.revoked_at IS NULL BEGIN
+ INSERT INTO attendance_current_pairs(in_event_id,out_event_id)
+ SELECT e.pair_event_id,e.id FROM attendance_events e WHERE e.id=OLD.void_event_id AND e.pair_event_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)
+ ON CONFLICT(out_event_id) DO NOTHING;
+END;
+DROP INDEX IF EXISTS attendance_events_one_pair;
+INSERT OR IGNORE INTO schema_migrations VALUES(12,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+RELEASE attendance_pair_upgrade;
 CREATE TABLE IF NOT EXISTS attendance_day_notes (
  id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id), work_date TEXT NOT NULL CHECK(length(work_date)=10),
  kind TEXT NOT NULL CHECK(kind IN('IZIN','SAKIT','DINAS_LUAR')), note TEXT CHECK(note IS NULL OR length(note)<=500),

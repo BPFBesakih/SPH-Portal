@@ -183,7 +183,6 @@
       $('#catatan').value = App.state.form.catatan || '';
       App.renderPenilaianForm();
       if (App.state.form.guide) App.showPicked(App.state.form.guide);
-      if (App.state.form.guide || !App.kriteriaKosong()) $('#draftNote').hidden = false;
     } catch {}
   }
 
@@ -443,7 +442,7 @@
     App.refreshStats();
     // Versi baru menunggu sampai formulir kosong (ATR-FL-14). Simpanan sudah di
     // IndexedDB, jadi memuat ulang sekarang aman.
-    if (App.state.versiBaruSiap) { location.reload(); return; }
+    if (App.state.versiBaruSiap && App.formulirKosong()) { location.reload(); return; }
     App.go('home');
     if (Sync.isOnline()) Sync.syncNow();
   }
