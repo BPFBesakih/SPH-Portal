@@ -379,6 +379,7 @@
       App.renderPenilaianForm();
       App.toast(`Tautan ${data.label} tersimpan · ${data.guides.length} guide`, 'ok', '🔗');
       App.go('home');
+      App.showTutorial(false);
       Sync.syncNow({ force: true });
       return true;
     } catch (e) {
@@ -489,7 +490,9 @@
     App.renderPenilaianForm();
     App.go((location.hash || '#home').slice(1));
     if (tokenAlamat) await App.pakaiTautan(tokenAlamat);
-    App.showTutorial(false);
+    // Panduan singkat baru tampil bila sudah ada tautan pos. Tanpa tautan, layar Tautan Pos
+    // (petunjuk menempel tautan) harus terlihat dulu, tidak tertutup panduan.
+    if (App.state.tautan.length) App.showTutorial(false);
     Sync.start();
     DB.pangkasTerkirim().catch(e => console.warn('[db] gagal memangkas entri lama', e));
 

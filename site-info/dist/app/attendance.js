@@ -27,7 +27,7 @@ const day=d=>formatDate(d,{weekday:'short',day:'numeric',month:'short',year:'num
 const head=(title,note,actions='')=>`<div class="page-heading"><div><h1>${esc(title)}</h1><p>${esc(note)}</p></div><div class="actions">${actions}</div></div>`;
 const btn=(label,action,ico='plus',kind='primary',extra='')=>`<button type="button" class="button ${kind}" data-att="${action}" ${extra}>${icon(ico)}<span>${esc(label)}</span></button>`;
 const card=(title,sub,body,actions='')=>`<section class="card"><header class="card-header"><div><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>${actions?`<div class="actions">${actions}</div>`:''}</header>${body}</section>`;
-const table=(heads,rows,empty='Belum ada data.')=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+const table=(heads,rows,empty='Belum ada data.')=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th scope="col">${h?esc(h):'<span class="sr-only">Aksi</span>'}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 const stat=(label,value)=>`<section class="stat-card"><div class="stat-top"><span>${esc(label)}</span></div><div class="stat-value">${esc(String(value))}</div></section>`;
 const person=e=>`<strong>${esc(e.name)}</strong><br><span class="muted text-small">${esc([e.position,e.unit].filter(Boolean).join(' · '))}</span>`;
 const where=e=>!e?'—':e.point_name?`${esc(e.point_name)} · ${number(e.distance_m)} m${e.within_point?'':' (di luar)'}`:'Titik belum diatur';
@@ -369,7 +369,7 @@ function sessionOpen(){
 /* ---------- Titik Absen ---------- */
 function pointsTab(){
  const p=A.points;
- const rows=p.points.map(x=>`<tr><td><strong>${esc(x.name)}</strong></td><td>${x.latitude.toFixed(6)}, ${x.longitude.toFixed(6)}</td><td>${number(x.radius_m)} m</td><td>${pill(x.is_active?'Aktif':'Nonaktif',x.is_active?'positive':'negative')}</td><td><a class="button text" href="https://www.google.com/maps?q=${x.latitude},${x.longitude}" target="_blank" rel="noopener">Lihat di Google Maps</a>${p.can_manage?`<button type="button" class="button text" data-att="point-edit" data-id="${esc(x.id)}">Ubah</button>`:''}</td></tr>`);
+ const rows=p.points.map(x=>`<tr><td><strong>${esc(x.name)}</strong></td><td>${x.latitude.toFixed(6)}, ${x.longitude.toFixed(6)}</td><td>${number(x.radius_m)} m</td><td>${pill(x.is_active?'Aktif':'Nonaktif',x.is_active?'positive':'negative')}</td><td><div class="actions attendance-point-actions"><a class="button text" href="https://www.google.com/maps?q=${x.latitude},${x.longitude}" target="_blank" rel="noopener">Lihat di Google Maps</a>${p.can_manage?`<button type="button" class="button text" data-att="point-edit" data-id="${esc(x.id)}">Ubah</button>`:''}</div></td></tr>`);
  return `${p.points.some(x=>x.is_active)?'':`<div class="notice warning">${icon('location')}<div><strong>Belum ada titik absen aktif</strong><p>Aktifkan titik agar pegawai dapat absen dari area kantor.</p></div></div>`}
  ${card('Peta titik absen','Lingkaran menunjukkan radius toleransi tiap titik.',`<div id="attendance-map" class="attendance-map" aria-label="Peta titik absen"></div>`)}
  ${card('Daftar titik','Radius setiap titik aktif berlaku untuk absen masuk dan pulang.',table(['Nama','Koordinat','Radius','Status',''],rows,'Belum ada titik absen.'))}
@@ -522,6 +522,15 @@ export function bindAttendancePage(){
   finally{if(submit)submit.disabled=false;}
  });
  root.addEventListener('click',async event=>{
+  // Menekan menu yang sedang aktif tidak mengubah alamat, jadi muat ulang bagian itu di sini.
+  // Klik dengan tombol pengubah tetap dibiarkan (misalnya membuka tab baru).
+  const current=event.target.closest('.attendance-nav-links a[aria-current="page"]');
+  if(current&&state.route==='attendance'){
+   if(event.button||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+   event.preventDefault();
+   try{await rerender();}catch(error){toast(error.message,true);}
+   return;
+  }
   const el=event.target.closest('[data-att]');if(!el||state.route!=='attendance'||el.closest('dialog'))return;
   const action=el.dataset.att;el.disabled=true;
   try{

@@ -3,7 +3,7 @@
 // yang relevan. Tidak ada permintaan ke server; semua teks statis di berkas ini.
 import {icon} from './ui.js';
 
-const MODULE_ICONS={hr:'people',security:'shield',purchasing:'building',merchandise:'folder',visits:'calendar',humas:'document'};
+const MODULE_ICONS={hr:'people',security:'shield',purchasing:'cart',merchandise:'briefcase',visits:'map',humas:'archive'};
 
 // Satu penjelasan singkat per menu. Kunci = rute menu di sidebar.
 export const ROUTE_HELP={
@@ -102,9 +102,9 @@ export function helpGuideHtml({current,modules=[],common=[],admin=[]}){
   return `<div class="help-guide"><p class="help-guide-intro">Panduan ini hanya memuat menu yang dapat Anda buka.</p>${[
     section('Mulai di sini','help',start,{open:true}),
     moduleSections[0]||'',
-    section('Menu umum','bell',items(common)),
+    section('Menu umum','megaphone',items(common)),
     ...moduleSections.slice(1),
     section('Pengaturan akses','key',items(admin)),
-    section('Akun &amp; bantuan','key',account,{open:true})
+    section('Akun &amp; bantuan','user',account,{open:true})
   ].join('')}</div>`;
 }
