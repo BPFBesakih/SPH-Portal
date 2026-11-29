@@ -19,7 +19,7 @@ const check=async(name,fn)=>{await fn();console.log(`PASS ${name}`);checks++;};
 const permissions=['admin.users.read','admin.users.manage','admin.users.reset','admin.roles.read','admin.roles.manage','admin.audit.read'];
 const me={user:{id:'fixture-user',username:'itadmin',status:'ACTIVE',row_version:1,must_change_password:false,employee_id:null},name:'itadmin',permissions,csrfToken:'fixture-csrf',demo:false};
 const contexts=[];const errors=[];
-async function fixture({signedIn=true,required=false,roleEditor=false,grantEditor=false,accountGrants=[],mayManage=true,employees=[],clock=false,reducedMotion='no-preference',viewport={width:1440,height:960},delays={},failures={},purchasingAccess=false,documentsAccess=false,documentManager=true,trainingAccess=false,archiveGate=null,initialHash=''}={}){
+async function fixture({signedIn=true,required=false,roleEditor=false,grantEditor=false,accountGrants=[],mayManage=true,employees=[],clock=false,reducedMotion='no-preference',viewport={width:1440,height:960},delays={},failures={},purchasingAccess=false,documentsAccess=false,documentManager=true,trainingAccess=false,archiveGate=null,initialHash='',sessionExpiresIn}={}){
  // page.route cannot serve service-worker scripts on the synthetic origin.
  // Real worker registration and offline behavior are checked by verify-pwa-ui.mjs.
  const context=await browser.newContext({viewport,baseURL:origin,reducedMotion,serviceWorkers:'block'});contexts.push(context);const page=await context.newPage();let active=0,maximum=0;const calls=[];let authenticated=signedIn;
@@ -50,7 +50,7 @@ async function fixture({signedIn=true,required=false,roleEditor=false,grantEdito
    if(url.pathname==='/api/auth/login'){const sent=req.postDataJSON();assert.equal(sent.username,'itadmin');authenticated=true;body={ok:true};}
    else if(url.pathname==='/api/auth/logout'){assert.equal(req.headers()['x-csrf-token'],'fixture-csrf');authenticated=false;body={ok:true};}
    else if(!authenticated){status=401;body={error:'SESSION_ENDED',message:'Sesi berakhir. Silakan masuk kembali.'};}
-   else if(url.pathname==='/api/portal/me')body={...me,permissions:currentPermissions,user:{...me.user,must_change_password:required}};
+   else if(url.pathname==='/api/portal/me')body={...me,permissions:currentPermissions,user:{...me.user,must_change_password:required},...(sessionExpiresIn===undefined?{}:{sessionExpiresIn})};
    else if(url.pathname==='/api/users'&&req.method()==='POST'){const sent=req.postDataJSON();const user={...me.user,id:`fixture-created-${users.length}`,username:sent.username,employee_id:sent.employee_id||null,must_change_password:true,grants:[]};users.push(user);body=user;}
    else if(grantEditor&&url.pathname===`/api/users/${me.user.id}/grants`&&req.method()==='POST'){const sent=req.postDataJSON();users[0].grants=sent.grants.map((g,index)=>({...g,id:`fixture-grant-${index}`,role_name:g.role_id===grantRole.id?grantRole.name:'Petugas Keamanan'}));users[0].row_version++;body={ok:true};}
    else if(url.pathname==='/api/users')body={items:users};
@@ -84,7 +84,7 @@ async function fixture({signedIn=true,required=false,roleEditor=false,grantEdito
    await route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
   }finally{call.completedAt=Date.now();active--;}
  });
- await page.goto(`/app/${initialHash?'#'+initialHash:''}`);return {page,calls,get maximum(){return maximum;},async idle(){while(active)await new Promise(r=>setTimeout(r,10));}};
+ await page.goto(`/app/${initialHash?'#'+initialHash:''}`);return {page,calls,get maximum(){return maximum;},async idle(){while(active)await new Promise(r=>setTimeout(r,10));},endSession(){authenticated=false;}};
 }
 try{
  await check('full app boots with the six existing admin permissions and serializes session-bound API calls',async()=>{
@@ -224,6 +224,18 @@ try{
  async function accountCredentials(f,username='pegawai.fixture'){
   await f.dialog.getByLabel('Username',{exact:true}).fill(username);await f.dialog.getByLabel('Password sementara (minimal 6 karakter)',{exact:true}).fill('123456');
  }
+ await check('the session warning follows the open form and an ended session asks for the password without losing the form',async()=>{
+  const f=await accountForm({sessionExpiresIn:240});await f.dialog.locator('.session-warning').waitFor();
+  assert.match(await f.dialog.locator('.session-warning').textContent(),/Sesi berakhir pukul \d\d\.\d\d/);
+  await accountCredentials(f);f.endSession();await f.dialog.getByRole('button',{name:'Simpan',exact:true}).click();
+  const relogin=f.page.locator('dialog[data-relogin][open]');await relogin.waitFor();
+  assert.equal(await relogin.locator('h2').textContent(),'Sesi berakhir');assert.equal(await relogin.locator('[name=username]').inputValue(),'itadmin');
+  await f.page.keyboard.press('Escape');assert.equal(await relogin.count(),1);
+  const form=f.page.locator('dialog[aria-label="Buat akun pengguna"]');assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');
+  await relogin.locator('[name=password]').fill('FixturePassword!2026');await relogin.getByRole('button',{name:'Masuk',exact:true}).click();await relogin.waitFor({state:'detached'});
+  assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');assert.match(await form.locator('.form-error').textContent(),/sudah masuk lagi\. Tekan "Simpan"/);
+  const login=f.calls.filter(c=>c.path==='/api/auth/login');assert.equal(login.length,1);assert.equal(login[0].body.username,'itadmin');
+ });
  await check('account employee search starts empty, matches partial names and limits long result lists',async()=>{
   const f=await accountForm(),list=f.dialog.getByRole('listbox');assert.equal(await list.isVisible(),false);
   await f.search.fill('p');assert.equal(await list.isVisible(),false);

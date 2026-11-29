@@ -329,7 +329,11 @@ export function createAuthHandler({ fetchImpl = globalThis.fetch.bind(globalThis
         }
         requireValue(result.data?.ok === true && result.data.result && typeof result.data.result === 'object');
         const data = result.data.result;
-        if (path === 'portal/me') data.csrfToken = values[CSRF_COOKIE];
+        if (path === 'portal/me') {
+          data.csrfToken = values[CSRF_COOKIE];
+          // Sisa umur sesi dalam detik (bukan jam server) agar portal bisa memperingatkan sebelum sesi berakhir.
+          data.sessionExpiresIn = Math.max(0, Math.floor((Date.parse(held.expires_at) - now()) / 1000));
+        }
         if (path.startsWith('files/') && data.binary === true) {
           requireValue(typeof data.data === 'string' && data.data.length <= 14 * 1024 * 1024 && /^[A-Za-z0-9+/]*={0,2}$/.test(data.data)
             && typeof data.name === 'string' && data.name.length <= 180

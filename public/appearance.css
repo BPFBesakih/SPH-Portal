@@ -472,3 +472,15 @@ th:has(> .sr-only) { position: relative; }
   .hero-photo.hero-compact h2 { font-size: 1.25rem; }
   .hero-photo.hero-compact p { display: none; }
 }
+
+/* Peringatan 5 menit sebelum sesi berakhir. Saat dialog terbuka, peringatan ikut di kepala dialog. */
+.session-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 8px 10px 14px; border-radius: var(--md-sys-shape-corner-medium); background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); font-size: var(--md-sys-typescale-body-medium-size); line-height: 1.5; }
+.session-warning > .icon { flex: 0 0 auto; width: 18px; height: 18px; }
+.session-warning p { flex: 1 1 260px; margin: 0; }
+.session-warning .actions { flex-wrap: nowrap; gap: 4px; margin-left: auto; }
+.session-warning .button.text { color: inherit; text-decoration: underline; padding-inline: 8px; }
+.session-warning .icon-button { color: inherit; width: 36px; height: 36px; }
+body > .session-warning { position: fixed; z-index: 210; top: 12px; left: 50%; transform: translateX(-50%); width: min(640px, calc(100vw - 24px)); border: 1px solid var(--md-sys-color-outline-variant); box-shadow: 0 10px 30px #0003; }
+.dialog-header:has(.session-warning) { flex-wrap: wrap; }
+.dialog-header .session-warning { order: 3; flex: 1 0 100%; }
+.relogin-note { margin: 0; color: var(--md-sys-color-on-surface-variant); line-height: 1.6; }

@@ -89,6 +89,6 @@ export function formDialog(title,fields,onSubmit,{wide=false,note='',submit='Sim
     for(const select of form.querySelectorAll('select[multiple]'))data[select.name]=[...select.selectedOptions].map(o=>o.value);
     for(const input of form.querySelectorAll('[name$="[]"]'))data[input.name.slice(0,-2)]=fd.getAll(input.name);
     const controls=[...form.querySelectorAll('input,select,textarea,button')].map(control=>({control,disabled:control.disabled}));controls.forEach(({control})=>control.disabled=true);
-    try{await onSubmit(data,form);el.close();}catch(err){error.textContent=err.message;form.dataset.busy='';controls.forEach(({control,disabled})=>control.disabled=disabled);form.querySelectorAll('[type=submit]').forEach(button=>button.disabled=false);submitButton.textContent=submit;}
+    try{await onSubmit(data,form);el.close();}catch(err){error.textContent=err.message;error.toggleAttribute('data-session-ended',err.status===401);form.dataset.busy='';controls.forEach(({control,disabled})=>control.disabled=disabled);form.querySelectorAll('[type=submit]').forEach(button=>button.disabled=false);submitButton.textContent=submit;}
   });return el;
 }

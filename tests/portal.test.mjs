@@ -241,6 +241,13 @@ test('HTTP: login, CSRF, akses lintas modul, pencabutan role dan penonaktifan pe
   run(f.db,'DELETE FROM user_roles WHERE user_id=?',scoped.id);assert.equal((await request('employees',{cookie})).response.status,403);f.role(scoped,['hr.employees.read'],'SELF');run(f.db,'UPDATE employees SET is_active=0 WHERE id=?',scoped.employee_id);assert.equal((await request('auth/me',{cookie})).response.status,401);
   const wrong=await request('auth/login',{method:'POST',body:{username:'does-not-exist',password:'incorrect'}});assert.equal(wrong.response.status,401);assert.match(wrong.data.error,/Username atau password/);
 });
+test('HTTP: auth/me memberi sisa umur sesi agar portal bisa memperingatkan sebelum habis',async t=>{
+  const f=fixture(t),directory=mkdtempSync(resolve(tmpdir(),'besakih-session-')),{server}=createApp({db:f.db,dataDir:directory});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{await new Promise(r=>server.close(r));cleanup(directory);});const origin=`http://127.0.0.1:${server.address().port}`;
+  const login=await fetch(`${origin}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'admin',password})});assert.equal(login.status,200);const cookie=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ');
+  const me=async()=>(await fetch(`${origin}/api/auth/me`,{headers:{Cookie:cookie}})).json();
+  const hours=Math.max(1,Math.min(24,Number(process.env.SESSION_HOURS)||8)),fresh=(await me()).sessionExpiresIn;assert.ok(Number.isInteger(fresh)&&fresh>hours*3600-60&&fresh<=hours*3600,String(fresh));
+  run(f.db,'UPDATE auth_sessions SET expires_at=?',new Date(Date.now()+120000).toISOString());const left=(await me()).sessionExpiresIn;assert.ok(left>=110&&left<=120,String(left));
+});
 test('HTTP: wajib ganti password, reset sekali pakai, sesi logout tidak dapat digunakan ulang',async t=>{
   const f=fixture(t),directory=mkdtempSync(resolve(tmpdir(),'besakih-reset-')),{server}=createApp({db:f.db,dataDir:directory});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{await new Promise(r=>server.close(r));cleanup(directory);});const origin=`http://127.0.0.1:${server.address().port}`;
   async function request(path,body,session){const response=await fetch(`${origin}/api/${path}`,{method:body?'POST':'GET',headers:{...(body?{'Content-Type':'application/json'}:{}),...(session?{Cookie:session.cookie,'X-CSRF-Token':session.csrf}:{})},body:body?JSON.stringify(body):undefined});return {response,data:await response.json()};}

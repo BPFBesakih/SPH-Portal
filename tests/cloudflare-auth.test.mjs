@@ -162,6 +162,13 @@ test('operational mutations enforce origin, CSRF and the mandatory password boun
  r=await f.handler(operationRequest('employees',{method:'PATCH',cookie:session.cookie,csrf:session.csrf,body:{access_token:'forged',session_hash:'forged'}}),f.env);assert.equal(r.status,200);
  assert.equal(f.called('portal-api').at(-1).body.access_token,originalToken);
 });
+test('portal/me reports the seconds left in the absolute portal session, not a server clock time',async()=>{
+ const f=fixture({operations:true});const session=await login(f);
+ const r=await f.handler(operationRequest('portal/me',{cookie:session.cookie}),f.env);assert.equal(r.status,200);
+ const data=await r.json();assert.equal(data.sessionExpiresIn,Math.floor((Date.parse(f.stored.expires_at)-clock)/1000));assert.ok(data.sessionExpiresIn>0);
+ f.stored.expires_at=new Date(clock+90500).toISOString();
+ assert.equal((await (await f.handler(operationRequest('portal/me',{cookie:session.cookie}),f.env)).json()).sessionExpiresIn,90);
+});
 test('private file proxy sends bytes and cannot forward an arbitrary content type or redirect',async()=>{
  const f=fixture({operations:true,operationData:{ok:true,result:{binary:true,data:Buffer.from('fixture-file').toString('base64'),mime_type:'image/png',name:'bukti.png',inline:true}}});
  const session=await login(f);const account=profile();account.user.must_change_password=false;f.setProfile(account);
