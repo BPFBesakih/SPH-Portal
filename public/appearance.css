@@ -323,6 +323,7 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
   outline-offset: 2px;
 }
 .attendance-nav-picker { display: none; }
+.attendance-point-actions { gap: 4px 20px; }
 @container (max-width: 50rem) {
   .attendance-nav-groups { display: none; }
   .attendance-nav-picker {
