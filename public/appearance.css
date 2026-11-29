@@ -455,3 +455,17 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
   .chips, .leave-tabs { flex-wrap: wrap; overflow: visible; }
   .leave-tabs { margin-right: 0; }
 }
+/* Dashboard SDM/Keamanan: kartu angka di atas, banner foto ringkas di bawahnya. */
+.hero.hero-photo.hero-compact { min-height: 0; margin-bottom: 24px; }
+.hero-photo.hero-compact .hero-content { max-width: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 22px 28px; }
+.hero-compact .hero-text { flex: 1 1 340px; min-width: 0; }
+.hero-photo.hero-compact h2 { font-size: clamp(1.25rem, 1.7vw, 1.625rem); letter-spacing: -.3px; margin: 4px 0 6px; }
+.hero-photo.hero-compact p { max-width: 60ch; margin: 0; font-size: .9375rem; line-height: 1.55; }
+.hero-photo.hero-compact .button { flex: 0 0 auto; }
+.announcement-summary-empty .card-header { padding-bottom: 20px; }
+@media (max-width: 599px) {
+  .hero.hero-photo.hero-compact { min-height: 0; }
+  .hero-photo.hero-compact .hero-content { padding: 20px; }
+  .hero-photo.hero-compact h2 { font-size: 1.25rem; }
+  .hero-photo.hero-compact p { display: none; }
+}
