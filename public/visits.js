@@ -311,7 +311,7 @@ function recordRow(r){
  const teguran=v2&&r.teguran.length?`<br><span class="muted text-small">dari teguran: ${r.teguran.map(k=>esc(typeLabel(k))).join(', ')}</span>`:'';
  const etika=`<strong>${esc(signed(r.etika))}</strong>${teguran}`;
  const laporan=[r.berat?`<span class="badge negative">Pelanggaran berat</span><br><span class="text-small">${esc(typeLabel(r.berat))}</span>`:'',r.apresiasi?`<span class="badge positive">Apresiasi</span><br><span class="text-small">${esc(typeLabel(r.apresiasi))}</span>`:''].filter(Boolean).join('<br>')||'—';
- return `<tr class="${replaced?'visit-dim':''}"><td>${when(r.timestamp)}</td><td>Pos ${esc(r.pos)}</td><td><strong>${esc(r.guideName)}</strong><br><span class="muted text-small">${esc(r.guideId)} · ${esc(r.regu||'—')}</span></td><td>${r.idCard?'Terpasang':'<strong>Tidak</strong>'}</td><td>${esc(seragamLabel[r.seragam]||r.seragam)}${lama}</td><td>${etika}</td><td>${laporan}</td><td>${esc(r.petugas||'—')}</td><td><strong>${score(r.nilai)}</strong></td><td>${esc(r.catatan||'')}</td><td>${replaced?`Diganti${r.digantiOleh?`<br><span class="muted text-small">oleh ${esc(r.digantiOleh.slice(0,8))}</span>`:''}`:r.koreksiDari?`Koreksi<br><span class="muted text-small">dari ${esc(r.koreksiDari.slice(0,8))}</span>`:'Aktif'}</td></tr>`;
+ return `<tr class="${replaced?'visit-dim':''}"><td class="nowrap">${when(r.timestamp)}</td><td class="nowrap">Pos ${esc(r.pos)}</td><td class="visit-guide-cell"><strong>${esc(r.guideName)}</strong><br><span class="muted text-small nowrap">${esc(r.guideId)} · ${esc(r.regu||'—')}</span></td><td>${r.idCard?'Terpasang':'<strong>Tidak</strong>'}</td><td>${esc(seragamLabel[r.seragam]||r.seragam)}${lama}</td><td>${etika}</td><td>${laporan}</td><td>${esc(r.petugas||'—')}</td><td><strong>${score(r.nilai)}</strong></td><td>${esc(r.catatan||'')}</td><td>${replaced?`Diganti${r.digantiOleh?`<br><span class="muted text-small">oleh ${esc(r.digantiOleh.slice(0,8))}</span>`:''}`:r.koreksiDari?`Koreksi<br><span class="muted text-small">dari ${esc(r.koreksiDari.slice(0,8))}</span>`:'Aktif'}</td></tr>`;
 }
 // Label jenis temuan dari Aturan Nilai (dimuat bersama halaman), atau kodenya.
 const typeLabel=code=>(M.scoring?.jenis||[]).find(t=>t.kode===code)?.label||code;
@@ -322,9 +322,12 @@ function recordsPage(){
  return `${head('Penilaian Guide',`${number(M.recordsTotal)} penilaian ${formatDate(M.from)} – ${formatDate(M.to)}, terbaru dulu. Hanya baca; salah pencet hari ini dibetulkan dari HP pos.`,exportButton)}
  ${filters(sel('pos','Pos',[['1','Pos 1'],['3','Pos 3']])+sel('regu','Regu',regu.map(r=>[r,r]))+sel('status','Status',[['aktif','Aktif'],['diganti','Diganti koreksi']]))}
  ${folded}${table(['Waktu WITA','Pos','Guide','ID-Card','Seragam','Etika','Laporan','Petugas','Nilai','Catatan','Status'],M.records.map(recordRow))}
- ${M.recordsMore?`<div class="actions visit-more">${btn(`Muat ${number(Math.min(1000,M.recordsTotal-M.records.length))} berikutnya`,'records-more','arrow','outlined')}</div>`:''}`;
+ ${M.recordsMore?`<div class="actions visit-more"><span class="muted">Menampilkan ${number(M.records.length)} dari ${number(M.recordsTotal)} penilaian</span>${btn(`Muat ${number(Math.min(RECORDS_PAGE,M.recordsTotal-M.records.length))} berikutnya`,'records-more','arrow','outlined')}</div>`:''}`;
 }
-const recordQuery=offset=>{const f=M.recordFilter,q=new URLSearchParams({from:M.from,to:M.to,limit:'1000',offset:String(offset)});for(const k of ['pos','regu','status'])if(f[k])q.set(k,f[k]);return q.toString();};
+// Penilaian dimuat 100 baris per halaman; sebulan bisa ratusan sampai ribuan baris dan
+// semuanya sekaligus membuat halaman sangat panjang dan berat di HP. Ekspor tetap mengambil semua.
+const RECORDS_PAGE=100;
+const recordQuery=offset=>{const f=M.recordFilter,q=new URLSearchParams({from:M.from,to:M.to,limit:String(RECORDS_PAGE),offset:String(offset)});for(const k of ['pos','regu','status'])if(f[k])q.set(k,f[k]);return q.toString();};
 async function loadRecords(append=false){
  const data=await api(`visits/records?${recordQuery(append?M.records.length:0)}`);
  M.records=append?[...M.records,...data.items]:data.items;M.recordsMore=data.more;M.recordsTotal=data.total;M.recordsFolded=data.folded_through;

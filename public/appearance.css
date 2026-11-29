@@ -433,4 +433,5 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
   .attendance-detail .button { min-height: 44px; }
   .attendance-today .badge { max-width: 100%; white-space: normal; }
 }
-
+/* Penilaian Guide: nama guide hanya pindah baris di antara kata, tidak di tengah kode seperti A1-04. */
+.visit-guide-cell { min-width: 11rem; }
