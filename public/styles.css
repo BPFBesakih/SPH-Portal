@@ -99,7 +99,7 @@
 /* Pengelolaan Kunjungan: ruang kerja kelima dan halaman penilaian guide. */
 .workspace-switch.five{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .visit-stat{min-width:0}
-.visit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px;margin-bottom:16px}
+.visit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,500px),1fr));gap:16px;margin-bottom:16px}
 .visit-grid>.card{margin:0}
 .visit-note{margin:4px 0 16px}
 .visit-more{justify-content:center;margin:12px 0}
