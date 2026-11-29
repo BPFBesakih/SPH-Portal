@@ -63,8 +63,10 @@ try{
   const pengingatGanda=()=>page.$eval('#etikaGanda',e=>!e.hidden);
   const aturEtika=async target=>{for(let i=0;i<25;i++){const n=await page.evaluate(()=>App.state.form.crit.etika);if(n===target)return;await page.click(etikaBtn(n<target?1:-1));}throw new Error(`Etika tidak mencapai ${target}`);};
   await page.goto(base+'/penilaian-guide/');await page.waitForTimeout(800);await page.click('#tutSkip').catch(()=>{});
-  await check('UJI-02 tanpa token hanya petunjuk tautan, tanpa daftar guide',async()=>{assert(await page.isVisible('#view-tautan'));assert.equal(await page.evaluate(()=>App.state.guides.length),0);assert.equal((await saran()).length,0);});
+  await check('UJI-02 tanpa token hanya petunjuk tautan, tanpa daftar guide; panduan singkat tidak menutupi petunjuk itu',async()=>{assert(await page.isVisible('#view-tautan'));assert(await page.isHidden('#tutorial'),'panduan menunggu sampai tautan pos tersimpan');assert.equal(await page.evaluate(()=>App.state.guides.length),0);assert.equal((await saran()).length,0);});
   await page.goto(base+'/penilaian-guide/#'+tokens[1]);await page.waitForFunction(()=>App.state.guides.length>30);
+  // Panduan singkat tampil sekali setelah tautan pos pertama tersimpan.
+  await page.locator('#tutorial').waitFor({state:'visible'});await page.click('#tutSkip');
   await check('UJI-01 tautan pos tersimpan, guide dari Data Guide portal termuat, token hilang dari alamat',async()=>{assert(!page.url().includes(tokens[1]));assert.match(await page.textContent('#posLabel'),/Pos 1/);});
   // Dulu <datalist>: Firefox menampilkan label "Asing · Regu 1" menggantikan nama guide.
   // Perilaku sama dengan pemilih nama coaching/patroli: daftar muncul setelah 2 huruf, maks. 8 baris.
