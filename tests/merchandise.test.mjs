@@ -172,6 +172,9 @@ test('klik ganda, gagal menerima balasan dan muat ulang mempertahankan kunci kas
   assert.equal(cashierCheckout('kasir-lain',storage,()=>{}).pending,null);
   const busy=cashierCheckout('kasir',storage,async()=>{throw Object.assign(new Error('Sesi sibuk'),{status:409});});
   await assert.rejects(busy.submit(body),/Kirim ulang/);
+  // Sesi berakhir: status 401 tetap terbawa agar formulir bisa ditandai dan pesannya diganti setelah masuk ulang.
+  const ended=cashierCheckout('kasir',storage,async()=>{throw Object.assign(new Error('Sesi berakhir.'),{status:401});});
+  await assert.rejects(ended.submit(body),e=>e.status===401&&/Kirim ulang/.test(e.message));
   const resumed=cashierCheckout('kasir',storage,async payload=>{writes.push(payload);return {sale_no:'MR-1'};});
   assert.deepEqual(resumed.pending,writes[0]);
   assert.deepEqual(await resumed.submit(body),{sale_no:'MR-1'});
