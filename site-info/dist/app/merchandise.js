@@ -353,7 +353,8 @@ export function cashierCheckout(userId,storage,send){
         return receipt;
       }catch(error){
         if(error.checkoutRejected){storage.removeItem(storageKey);throw error;}
-        throw new Error(`${error.message} Kirim ulang transaksi yang sama untuk memperoleh nomor nota.`);
+        // Status ikut diteruskan: 401 membuat pesan ini berganti setelah kasir masuk ulang (session-watch.js).
+        throw Object.assign(new Error(`${error.message} Kirim ulang transaksi yang sama untuk memperoleh nomor nota.`),{status:error.status});
       }finally{inFlight=null;}
     })();
     return inFlight;

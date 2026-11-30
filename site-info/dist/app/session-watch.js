@@ -85,7 +85,7 @@ export function openRelogin(account,{ended=true,onLeave}={}){
     form.querySelector('[name=password]').value='';
     await signIn(data.username,data.password);
     const me=await api('auth/me');
-    if(me.user?.id!==account.id||me.user?.must_change_password){location.reload();return;}
+    if(me.user?.id!==account.id||me.user?.must_change_password){el.dataset.left='true';location.reload();return;}
     state.me=me;state.permissions=me.permissions;watchSession(me);
     // Formulir yang tadi gagal karena sesi habis: ganti pesannya dengan langkah berikutnya.
     for(const error of document.querySelectorAll('.form-error[data-session-ended]')){
@@ -95,8 +95,15 @@ export function openRelogin(account,{ended=true,onLeave}={}){
     toast(el.dataset.ended?'Anda sudah masuk lagi. Bila isian tadi belum tersimpan, tekan Simpan sekali lagi.':endsAt?`Sesi diperpanjang sampai pukul ${formatTime(endsAt)}.`:'Sesi diperpanjang.');
   },{submit:'Masuk'});
   el.dataset.relogin='true';relogin=el;
-  // Batal memperpanjang: peringatan tampil lagi karena sesi tetap akan berakhir.
-  el.addEventListener('close',()=>{relogin=null;if(state.me&&warned&&!box)showWarning();},{once:true});
+  el.addEventListener('close',()=>{
+    relogin=null;
+    // Esc berulang atau tombol Kembali di HP tetap bisa menutup dialog ini walau "cancel" dicegah.
+    // Dialog tidak dibuka paksa (bisa ikut menutup formulir di bawahnya); api.js memunculkannya
+    // lagi pada permintaan berikutnya dari pengguna, misalnya saat Simpan ditekan.
+    if(el.dataset.ended&&!el.dataset.left&&!state.me){toast('Sesi masih berakhir. Tekan Simpan atau buka menu untuk memasukkan password lagi.',true);return;}
+    // Batal memperpanjang: peringatan tampil lagi karena sesi tetap akan berakhir.
+    if(state.me&&warned&&!box)showWarning();
+  },{once:true});
   if(ended)lock(el,onLeave);
   el.querySelector('[name=password]').focus();
 }
@@ -108,5 +115,5 @@ function lock(el,onLeave){
   el.querySelector('.dialog-header [data-close]')?.remove();
   el.addEventListener('cancel',event=>event.preventDefault());
   const leave=el.querySelector('.form-actions [data-close]');
-  if(leave){leave.removeAttribute('data-close');leave.textContent='Keluar';leave.addEventListener('click',()=>onLeave?.());}
+  if(leave){leave.removeAttribute('data-close');leave.textContent='Keluar';leave.addEventListener('click',()=>{el.dataset.left='true';onLeave?.();});}
 }

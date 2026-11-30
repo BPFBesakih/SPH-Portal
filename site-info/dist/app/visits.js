@@ -326,8 +326,20 @@ function recordsPage(){
 }
 // Penilaian dimuat 100 baris per halaman; sebulan bisa ratusan sampai ribuan baris dan
 // semuanya sekaligus membuat halaman sangat panjang dan berat di HP. Ekspor tetap mengambil semua.
-const RECORDS_PAGE=100;
-const recordQuery=offset=>{const f=M.recordFilter,q=new URLSearchParams({from:M.from,to:M.to,limit:String(RECORDS_PAGE),offset:String(offset)});for(const k of ['pos','regu','status'])if(f[k])q.set(k,f[k]);return q.toString();};
+const RECORDS_PAGE=100,EXPORT_PAGE=1000;
+const recordQuery=(offset,limit=RECORDS_PAGE)=>{const f=M.recordFilter,q=new URLSearchParams({from:M.from,to:M.to,limit:String(limit),offset:String(offset)});for(const k of ['pos','regu','status'])if(f[k])q.set(k,f[k]);return q.toString();};
+// Ekspor mengambil semua baris saringan, 1000 per permintaan, terlepas dari ukuran halaman di layar.
+// Offset maju sebanyak baris yang benar-benar diterima, jadi tidak ada baris yang terlewat.
+export async function recordsForExport(read=api){
+ const rows=[];
+ for(;;){
+  const page=await read(`visits/records?${recordQuery(rows.length,EXPORT_PAGE)}`);
+  rows.push(...page.items);
+  if(!page.more)return rows;
+  if(!page.items.length)throw new Error('Daftar penilaian berubah saat diekspor. Muat ulang lalu ekspor kembali.');
+  if(rows.length>=50000)throw new Error('Lebih dari 50.000 baris. Persempit rentang tanggal.');
+ }
+}
 async function loadRecords(append=false){
  const data=await api(`visits/records?${recordQuery(append?M.records.length:0)}`);
  M.records=append?[...M.records,...data.items]:data.items;M.recordsMore=data.more;M.recordsTotal=data.total;M.recordsFolded=data.folded_through;
@@ -585,8 +597,7 @@ function summaryRows(d,mode){
 const recordColumns=['evaluationId','timestamp','tanggal','pos','guideId','guideName','regu','versi','idCard','seragam','etika','teguran','berat','apresiasi','petugas','nilai','uniform','catatan','receivedAt','koreksiDari','status','digantiOleh'].map(key=>({header:key,key,kind:['pos','versi','uniform','idCard','etika','nilai'].includes(key)?'number':key==='catatan'?'notes':'text',width:key==='catatan'?40:undefined}));
 const recordExportRow=r=>({...r,teguran:r.teguran.join(', ')});
 async function exportRecords(){
- const rows=[];
- for(let offset=0;;offset+=1000){const page=await api(`visits/records?${recordQuery(offset)}`);rows.push(...page.items);if(!page.more)break;if(offset>=49000)throw new Error('Lebih dari 50.000 baris. Persempit rentang tanggal.');}
+ const rows=await recordsForExport();
  if(!rows.length)throw new Error('Tidak ada penilaian pada saringan ini.');
  // Rentang yang memotong data lama (422) tetap bisa diekspor rinciannya, tanpa ringkasan.
  const summary=await api(`visits/overview?${range()}`).catch(error=>{if(error.status===422)return null;throw error;});

@@ -232,7 +232,7 @@ document.addEventListener('click',async event=>{
   }catch(err){toast(err.message,true);}
 });
 document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();invalidateLeaveNotifications();pollLeaveNotifications();});
-document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});document.addEventListener('session-ended',event=>{const account=event.detail?.account;stopSessionWatch();if(account&&app.querySelector('.shell'))openRelogin(account,{onLeave:()=>loginPage()});else loginPage();});window.addEventListener('hashchange',()=>{closeDetails();closeBell();navigate();});
+document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});document.addEventListener('session-ended',event=>{const account=event.detail?.account;if(event.detail?.again){if(account&&app.querySelector('.shell'))openRelogin(account,{onLeave:()=>loginPage()});return;}stopSessionWatch();if(account&&app.querySelector('.shell'))openRelogin(account,{onLeave:()=>loginPage()});else loginPage();});window.addEventListener('hashchange',()=>{closeDetails();closeBell();navigate();});
 const preferred=localStorage.getItem('besakih-theme');applyTheme(preferred==='dark'?'dark':'light');
 document.querySelector('.skip-link').addEventListener('click',event=>{event.preventDefault();(document.querySelector('#main')||document.querySelector('#login-form input'))?.focus();});
 // Tabel yang lebih lebar dari wadahnya harus bisa digeser dengan keyboard (WCAG 2.1.1).
