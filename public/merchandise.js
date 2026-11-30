@@ -1,4 +1,4 @@
-import {state,api,post,patch,refresh} from './api.js';
+import {state,api,post,patch,refresh,requestSessionRelogin} from './api.js';
 import {esc,icon,button,dialog,formDialog,toast,number,localToday,formatDate} from './ui.js';
 import {createXlsx} from './xlsx-export.js';
 
@@ -355,17 +355,22 @@ export function cashierCheckout(userId,storage,send){
         if(error.checkoutRejected){storage.removeItem(storageKey);throw error;}
         // Status ikut diteruskan: 401 membuat pesan ini berganti setelah kasir masuk ulang (session-watch.js).
         throw Object.assign(new Error(`${error.message} Kirim ulang transaksi yang sama untuk memperoleh nomor nota.`),{status:error.status});
-      }finally{inFlight=null;}
-    })();
+      }
+    })().finally(()=>{inFlight=null;});
     return inFlight;
   }
   return {pending,submit};
 }
+function currentCashierId(){
+  if(state.me)return state.me.user.id;
+  requestSessionRelogin();
+  throw Object.assign(new Error('Sesi berakhir. Masuk kembali menggunakan akun kasir semula.'),{status:401});
+}
 async function saleForm(){
   if(!M.overview?.capabilities.checkout_idempotency){toast('Muat ulang setelah layanan pencatatan kasir diperbarui.',true);return;}
-  const actor=state.me.user.id;
+  const actor=currentCashierId();
   const checkout=cashierCheckout(actor,localStorage,payload=>{
-    if(state.me?.user.id!==actor)throw new Error('Masuk kembali menggunakan akun kasir semula.');
+    if(currentCashierId()!==actor)throw new Error('Masuk kembali menggunakan akun kasir semula.');
     return post('merchandise/sales',payload);
   });
   const save=async body=>{

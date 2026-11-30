@@ -5,6 +5,10 @@ const enqueue=createRequestQueue();
 // Akun dari sesi yang terakhir berakhir. Bila dialog "Sesi berakhir" sempat tertutup (Esc berulang
 // atau tombol Kembali di HP), permintaan berikutnya dari pengguna memunculkannya lagi.
 let endedAccount=null;
+export function requestSessionRelogin(){
+  if(endedAccount&&!state.me)document.dispatchEvent(new CustomEvent('session-ended',{detail:{account:endedAccount,again:true}}));
+}
+export function clearEndedSession(){endedAccount=null;}
 export function api(path,options={}){
   const {background=false,...requestOptions}=options;
   const session=state.me;
@@ -16,7 +20,7 @@ export function api(path,options={}){
 }
 function sessionEnded(background){
   if(state.me){endedAccount=state.me.user;state.me=null;document.dispatchEvent(new CustomEvent('session-ended',{detail:{account:endedAccount}}));}
-  else if(endedAccount&&!background)document.dispatchEvent(new CustomEvent('session-ended',{detail:{account:endedAccount,again:true}}));
+  else if(!background)requestSessionRelogin();
 }
 async function sendRequest(path,options={},background=false) {
   const headers={...options.headers};if(options.body!==undefined&&!(options.body instanceof Blob)){headers['Content-Type']='application/json';options={...options,body:JSON.stringify(options.body)};}

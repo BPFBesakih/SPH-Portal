@@ -224,25 +224,66 @@ try{
  async function accountCredentials(f,username='pegawai.fixture'){
   await f.dialog.getByLabel('Username',{exact:true}).fill(username);await f.dialog.getByLabel('Password sementara (minimal 6 karakter)',{exact:true}).fill('123456');
  }
- await check('the session warning follows the open form and an ended session asks for the password without losing the form',async()=>{
+ await check('the expired session keeps the open form private until the same user signs in again',async()=>{
   const f=await accountForm({sessionExpiresIn:240});await f.dialog.locator('.session-warning').waitFor();
   assert.match(await f.dialog.locator('.session-warning').textContent(),/Sesi berakhir pukul \d\d\.\d\d/);
   await accountCredentials(f);f.endSession();await f.dialog.getByRole('button',{name:'Simpan',exact:true}).click();
   const relogin=f.page.locator('dialog[data-relogin][open]');await relogin.waitFor();
   assert.equal(await relogin.locator('h2').textContent(),'Sesi berakhir');assert.equal(await relogin.locator('[name=username]').inputValue(),'itadmin');
-  await f.page.keyboard.press('Escape');assert.equal(await relogin.count(),1);
-  // Esc berulang (atau tombol Kembali di HP) bisa memaksa dialog modal tertutup walau cancel dicegah.
-  // Formulir di bawahnya tetap terbuka, dan menekan Simpan lagi memunculkan dialog "Sesi berakhir".
-  for(let i=0;i<5&&await relogin.count();i++){await f.page.keyboard.press('Escape');await f.page.waitForTimeout(100);}
-  assert.equal(await relogin.count(),0,'browser menutup dialog setelah Esc berulang');
-  const form=f.page.locator('dialog[aria-label="Buat akun pengguna"]');assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');
-  await form.getByRole('button',{name:'Simpan',exact:true}).click();await relogin.waitFor();
-  assert.equal(await relogin.locator('h2').textContent(),'Sesi berakhir');
-  await f.page.keyboard.press('Escape');assert.equal(await relogin.count(),1);
-  assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');
+  const form=f.page.locator('dialog[aria-label="Buat akun pengguna"]');
+  const lock=f.page.locator('dialog[data-session-lock]');
+  assert.equal(await form.isVisible(),false);
+  // Browsers differ in how many Esc presses dismiss a modal. Exercise its native close event directly.
+  await relogin.evaluate(dialog=>dialog.close());
+  const retry=lock.getByRole('button',{name:'Masuk kembali',exact:true});
+  await retry.waitFor();
+  for(let i=0;i<3;i++)await f.page.keyboard.press('Escape');
+  await retry.waitFor();
+  assert.equal(await lock.evaluate(dialog=>dialog.matches(':modal')),true);
+  assert.equal(await form.isVisible(),false);
+  assert.equal(await f.page.locator('#main').isVisible(),false);
+  assert.equal(await lock.getByRole('button',{name:'Keluar',exact:true}).isVisible(),true);
+  await retry.click();await relogin.waitFor();
   await relogin.locator('[name=password]').fill('FixturePassword!2026');await relogin.getByRole('button',{name:'Masuk',exact:true}).click();await relogin.waitFor({state:'detached'});
+  await form.waitFor();assert.equal(await lock.isVisible(),false);
   assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');assert.match(await form.locator('.form-error').textContent(),/sudah masuk lagi\. Tekan "Simpan"/);
   const login=f.calls.filter(c=>c.path==='/api/auth/login');assert.equal(login.length,1);assert.equal(login[0].body.username,'itadmin');
+  await form.getByRole('button',{name:'Simpan',exact:true}).click();await form.waitFor({state:'detached'});
+  await f.page.getByRole('dialog',{name:'pegawai.fixture',exact:true}).waitFor();
+ });
+ await check('signing in again resumes navigation interrupted by an expired session',async()=>{
+  const f=await fixture({initialHash:'accounts'});
+  await f.page.getByRole('heading',{name:'Akun Pengguna',exact:true}).waitFor();await f.idle();
+  f.endSession();
+  const [interrupted]=await Promise.all([
+   f.page.waitForResponse(response=>new URL(response.url()).pathname==='/api/roles'),
+   f.page.getByRole('link',{name:'Role & Izin',exact:true}).click()
+  ]);
+  assert.equal(interrupted.status(),401);
+  const relogin=f.page.getByRole('dialog',{name:'Sesi berakhir',exact:true});
+  await relogin.getByLabel('Password',{exact:true}).fill('FixturePassword!2026');
+  await relogin.getByRole('button',{name:'Masuk',exact:true}).click();
+  await f.page.getByRole('heading',{name:'Role & Izin',exact:true}).waitFor();
+  assert.equal(new URL(f.page.url()).hash,'#roles');
+  assert.equal(f.calls.filter(call=>call.path==='/api/roles').length,2);
+ });
+ await check('leaving the locked session discards the draft and opens the normal login',async()=>{
+  const f=await accountForm();
+  await accountCredentials(f);f.endSession();
+  await f.dialog.getByRole('button',{name:'Simpan',exact:true}).click();
+  const relogin=f.page.getByRole('dialog',{name:'Sesi berakhir',exact:true});
+  await relogin.evaluate(dialog=>dialog.close());
+  const lock=f.page.getByRole('dialog',{name:'Portal terkunci',exact:true});
+  await lock.getByRole('button',{name:'Keluar',exact:true}).click();
+  await f.page.getByRole('heading',{name:'Masuk ke portal',exact:true}).waitFor();
+  assert.equal(await f.page.locator('dialog[open]').count(),0);
+  await f.page.getByLabel('Username',{exact:true}).fill('itadmin');
+  await f.page.getByLabel('Password',{exact:true}).fill('FixturePassword!2026');
+  await f.page.getByRole('button',{name:'Masuk ke portal'}).click();
+  await f.page.getByRole('heading',{name:'Akun Pengguna',exact:true}).waitFor();
+  await f.page.getByRole('button',{name:'Buat akun',exact:true}).click();
+  assert.equal(await f.dialog.getByLabel('Username',{exact:true}).inputValue(),'');
+  assert.equal(await f.dialog.getByLabel('Password sementara (minimal 6 karakter)',{exact:true}).inputValue(),'');
  });
  await check('account employee search starts empty, matches partial names and limits long result lists',async()=>{
   const f=await accountForm(),list=f.dialog.getByRole('listbox');assert.equal(await list.isVisible(),false);

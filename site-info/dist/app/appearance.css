@@ -484,3 +484,12 @@ body > .session-warning { position: fixed; z-index: 210; top: 12px; left: 50%; t
 .dialog-header:has(.session-warning) { flex-wrap: wrap; }
 .dialog-header .session-warning { order: 3; flex: 1 0 100%; }
 .relogin-note { margin: 0; color: var(--md-sys-color-on-surface-variant); line-height: 1.6; }
+
+/* Keep the page and any underlying dialogs hidden even if the password dialog is dismissed. */
+body[data-session-locked] > :is(#app, .skip-link, #toast-region, dialog:not([data-relogin], [data-session-lock])) {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+body[data-session-locked] > dialog:not([data-relogin], [data-session-lock])::backdrop { visibility: hidden; }
+dialog[data-session-lock]::backdrop, body[data-session-locked] > dialog[data-relogin]::backdrop { background: var(--md-sys-color-surface); }

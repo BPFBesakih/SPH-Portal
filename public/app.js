@@ -18,11 +18,13 @@ import {purchasingNav,purchasingRoutes,purchasingAllowed,loadPurchasingOverview,
 import {merchandiseNav,merchandiseRoutes,bindMerchandisePage} from './merchandise.js';
 import {visitNav,visitRoutes,bindVisitsPage} from './visits.js';
 import {helpGuideHtml} from './help-guide.js';
-import {watchSession,stopSessionWatch,openRelogin} from './session-watch.js';
+import {watchSession,stopSessionWatch,openRelogin,clearSessionLock} from './session-watch.js';
 import {createNavigationQueue} from './navigation-queue.js';
 import {registerServiceWorker} from './pwa.js';
 const app=document.querySelector('#app'),navigation=createNavigationQueue();
 let renderedWorkspace='',renderedNavigation='';
+let resumeNavigation=false;
+const sessionLocked=()=>document.body.hasAttribute('data-session-locked');
 function applyTheme(theme){
   document.documentElement.dataset.theme=theme;
   document.querySelector('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue('--besakih-theme-color').trim();
@@ -73,7 +75,7 @@ function refreshBackgroundSummaries(route){
   if(!archiveRoutes.includes(route)&&archivesEligible())loadArchiveSummary({background:true}).then(changed=>{if(changed)update();}).catch(()=>{});
 }
 function navigate(){return navigation.run(async isCurrent=>{
-  if(!state.me){await loginPage();return;}
+  if(!state.me){if(!sessionLocked())await loginPage();return;}
   if(state.me.user.must_change_password){passwordForm(true);return;}
   // Only purchasing pages need capabilities before routing. Other menus load
   // first, then refresh notification summaries in the background.
@@ -81,7 +83,8 @@ function navigate(){return navigation.run(async isCurrent=>{
   if(needsPurchasingOverview()&&(purchasingRoutes.includes(requested)||(!requested&&!hasModule('hr')&&!hasModule('security'))))try{await loadPurchasingOverview();}catch{state.purchasing=null;}
   if(requested==='attendance'&&state.attendanceReady===undefined&&attendanceEligible())await probeAttendance();
   if(archiveRoutes.includes(requested))try{await refreshArchivesForRoute();}catch{}
-  if(!isCurrent()||!state.me)return;
+  if(!isCurrent())return;
+  if(!state.me){resumeNavigation=true;return;}
   if(!hasModule(state.module))state.module=hasModule('security')?'security':hasHrDashboard()?'hr':hasModule('purchasing')?'purchasing':hasModule('merchandise')?'merchandise':hasModule('visits')?'visits':'hr';
   const route=currentRoute();
   // Halaman yang dikenal tetapi tidak tersedia untuk akun ini (misalnya dari penanda atau tautan lama)
@@ -172,6 +175,7 @@ function passwordForm(required=false){
   form.dataset.password='true';if(required){form.querySelectorAll('[data-close]').forEach(b=>b.remove());form.addEventListener('cancel',e=>e.preventDefault());}
 }
 async function loginPage(){
+  clearSessionLock();resumeNavigation=false;
   stopSessionWatch();navigation.invalidate();state.me=null;state.permissions=[];state.items=[];state.trainingCalendarItems=[];state.trainingSelectedDay=null;closeDetails();closeBell();resetPurchasingState();resetLeaves();resetAttendance();resetArchives();resetLeaveNotifications();resetAnnouncementSummary();state.bellShown=false;state.leaveNoticeSeen=null;document.querySelectorAll('dialog').forEach(d=>d.close());document.title='Masuk — SPH-Portal';
   app.innerHTML=`<div class="login-page"><section class="login-brand-panel"><a class="brand" href="/"><img src="/assets/mark.svg" alt="Logo Badan Pengelola Besakih" width="42" height="42"><div><div class="brand-name">SPH-Portal</div><div class="brand-subtitle">SDM & Operasional</div></div></a><div class="login-story"><div class="eyebrow">Portal internal BP Besakih</div><h1>Bersama merawat kawasan suci.</h1><p>Satu ruang untuk mengelola tim, mengembangkan pelayanan, dan menjaga kawasan Besakih.</p></div><besakih-photo-slideshow></besakih-photo-slideshow></section><section class="login-form-panel"><div class="login-form-box"><div class="eyebrow">Selamat datang kembali</div><h2>Masuk ke portal</h2><p>Gunakan akun yang diberikan oleh administrator.</p><form id="login-form"><label class="field"><span>Username</span><input name="username" autocomplete="username" placeholder="Masukkan username" required maxlength="64"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" placeholder="Masukkan password" required maxlength="128"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Masuk ke portal ${icon('arrow')}</button></form><button class="button text" data-action="recover">Pulihkan password</button><p class="login-footer">Akses terbatas untuk pengguna yang diberi izin.<br>© ${new Date().getFullYear()} Badan Pengelola Besakih</p></div></section></div>`;
   document.querySelector('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.target,button=form.querySelector('[type=submit]');button.disabled=true;form.querySelector('.form-error').textContent='';try{await post('auth/login',Object.fromEntries(new FormData(form)));state.me=await api('auth/me');state.permissions=state.me.permissions;watchSession(state.me);await navigate();}catch(err){form.querySelector('.form-error').textContent=err.message;button.disabled=false;}});
@@ -232,7 +236,22 @@ document.addEventListener('click',async event=>{
   }catch(err){toast(err.message,true);}
 });
 document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();invalidateLeaveNotifications();pollLeaveNotifications();});
-document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});document.addEventListener('session-ended',event=>{const account=event.detail?.account;if(event.detail?.again){if(account&&app.querySelector('.shell'))openRelogin(account,{onLeave:()=>loginPage()});return;}stopSessionWatch();if(account&&app.querySelector('.shell'))openRelogin(account,{onLeave:()=>loginPage()});else loginPage();});window.addEventListener('hashchange',()=>{closeDetails();closeBell();navigate();});
+document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});
+document.addEventListener('session-ended',event=>{
+  const {account,again}=event.detail||{};
+  if(!again)stopSessionWatch();
+  if(account&&app.querySelector('.shell'))openRelogin(account,{onLeave:loginPage});
+  else if(!again)loginPage();
+});
+document.addEventListener('session-restored',()=>{
+  if(!resumeNavigation&&!app.querySelector('#main > .loading-panel'))return;
+  resumeNavigation=false;
+  navigate();
+});
+window.addEventListener('hashchange',()=>{
+  if(sessionLocked()){resumeNavigation=true;return;}
+  closeDetails();closeBell();navigate();
+});
 const preferred=localStorage.getItem('besakih-theme');applyTheme(preferred==='dark'?'dark':'light');
 document.querySelector('.skip-link').addEventListener('click',event=>{event.preventDefault();(document.querySelector('#main')||document.querySelector('#login-form input'))?.focus();});
 // Tabel yang lebih lebar dari wadahnya harus bisa digeser dengan keyboard (WCAG 2.1.1).

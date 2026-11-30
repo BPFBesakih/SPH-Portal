@@ -48,6 +48,50 @@ const browser=await chromium.launch();let checks=0;
 const check=async(name,work)=>{await work();console.log('PASS '+name);checks++;};
 const settle=async()=>{while(app.sheetTasks.size)await Promise.all([...app.sheetTasks]);};
 try{
+  await check('Cadangan komplain yang menunggu kunci dipulihkan sesudah aplikasi dibuka kembali',async()=>{
+    const storagePage=await browser.newPage();
+    try {
+      // A test page on the fixture origin provides a real IndexedDB and a fresh
+      // JS context on reload, without a sync worker consuming the test records.
+      const fixtureUrl=base+'/guide-storage-fixture';
+      await storagePage.route(fixtureUrl,route=>route.fulfill({
+        contentType:'text/html',body:'<script src="/penilaian-guide/js/db.js"></script>',
+      }));
+      await storagePage.goto(fixtureUrl);
+      const before=await storagePage.evaluate(async()=>{
+        const report={evaluationId:'old-report',laporan:{jenis:'komplain',keterangan:'catatan tamu uji'}};
+        const legacy={evaluationId:report.evaluationId,syncState:0,attempts:2,enc:false,payload:report};
+        const backup=JSON.stringify({at:Date.now(),records:[legacy]});
+        localStorage.setItem('bpb.pg.backup',backup);
+        Object.defineProperty(window,'crypto',{value:null});
+        DB.setEncryption(false);
+        const earlyBackup=await DB.backupNow();
+        const restored=await DB.restoreIfEmpty();
+        await DB.save({evaluationId:'later-evaluation',timestamp:new Date().toISOString()});
+        const saved=await DB.backupNow();
+        return {earlyBackup,restored,saved,original:localStorage.getItem('bpb.pg.backup')===backup};
+      });
+      assert.deepEqual(before,{earlyBackup:false,restored:0,saved:false,original:true});
+      await storagePage.reload();
+      const after=await storagePage.evaluate(async()=>{
+        const restored=await DB.restoreIfEmpty();
+        const saved=await DB.backupNow();
+        const records=JSON.parse(localStorage.getItem('bpb.pg.backup')).records;
+        const report=records.find(entry=>entry.evaluationId==='old-report');
+        return {restored,saved,ids:records.map(entry=>entry.evaluationId).sort(),encrypted:report?.enc,
+          attempts:report?.attempts,message:(await DB.get('old-report'))?.laporan?.keterangan};
+      });
+      assert.deepEqual(after,{restored:1,saved:true,ids:['later-evaluation','old-report'],encrypted:true,
+        attempts:2,message:'catatan tamu uji'});
+      await storagePage.evaluate(async()=>{
+        await DB.markSynced('old-report');await DB.markSynced('later-evaluation');
+        await DB.clearSynced();
+      });
+      await storagePage.reload();
+      assert.equal(await storagePage.evaluate(()=>DB.restoreIfEmpty()),0);
+      assert.equal(await storagePage.evaluate(()=>DB.get('old-report')),null);
+    } finally { await storagePage.close(); }
+  });
   const ctx=await browser.newContext({viewport:{width:390,height:844}}),page=await ctx.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   const until=async(test,label,ms=20000)=>{const end=Date.now()+ms;for(;;){const c=await page.evaluate(()=>DB.counts());if(test(c))return c;if(Date.now()>end)throw new Error(`Menunggu ${label}: ${JSON.stringify(c)}`);await page.waitForTimeout(250);}};
@@ -62,7 +106,7 @@ try{
   const patokanAktif=()=>page.$$eval('#etikaPatokan li.aktif',els=>els.map(e=>e.dataset.patokan));
   const pengingatGanda=()=>page.$eval('#etikaGanda',e=>!e.hidden);
   const aturEtika=async target=>{for(let i=0;i<25;i++){const n=await page.evaluate(()=>App.state.form.crit.etika);if(n===target)return;await page.click(etikaBtn(n<target?1:-1));}throw new Error(`Etika tidak mencapai ${target}`);};
-  await page.goto(base+'/penilaian-guide/');await page.waitForTimeout(800);await page.click('#tutSkip').catch(()=>{});
+  await page.goto(base+'/penilaian-guide/');await page.locator('#view-tautan').waitFor({state:'visible'});
   await check('UJI-02 tanpa token hanya petunjuk tautan, tanpa daftar guide; panduan singkat tidak menutupi petunjuk itu',async()=>{assert(await page.isVisible('#view-tautan'));assert(await page.isHidden('#tutorial'),'panduan menunggu sampai tautan pos tersimpan');assert.equal(await page.evaluate(()=>App.state.guides.length),0);assert.equal((await saran()).length,0);});
   await page.goto(base+'/penilaian-guide/#'+tokens[1]);await page.waitForFunction(()=>App.state.guides.length>30);
   // Panduan singkat tampil sekali setelah tautan pos pertama tersimpan.
@@ -225,7 +269,8 @@ try{
     await portal.focus('.visit-trend');await portal.waitForSelector('.visit-trend-tip:not([hidden])');
     const tipToday=await portal.textContent('.visit-trend-tip');assert.match(tipToday,/Nilai rata-rata/);assert.match(tipToday,/Pengantaran · \d+ guide/);
     assert.equal(await portal.locator('.viz-hover:not([hidden]) .viz-cross').count(),1,'garis bantu tampil');
-    await portal.keyboard.press('Home');assert.notEqual(await portal.textContent('.visit-trend-tip'),tipToday);
+    await portal.keyboard.press('Home');const tipFirst=await portal.textContent('.visit-trend-tip');
+    await portal.keyboard.press('End');assert.notEqual(await portal.textContent('.visit-trend-tip'),tipFirst);
     await portal.keyboard.press('Escape');assert.equal(await portal.locator('.visit-trend-tip[hidden]').count(),1);
     // Tabel padanan grafik.
     await portal.click('.visit-trend-table summary');assert(await portal.locator('.visit-trend-table tbody tr').count()>=1);

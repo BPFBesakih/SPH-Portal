@@ -4,11 +4,12 @@
 // Sisa waktu selalu dari server (sessionExpiresIn, dalam detik), sehingga jam HP yang melenceng
 // tidak membuat sesi dianggap habis lebih awal. Sebelum memperingatkan dan saat waktunya habis,
 // sisa sesi dicek ulang ke server.
-import {api,state} from './api.js';
+import {api,clearEndedSession,state} from './api.js';
 import {esc,formDialog,formatTime,icon,toast} from './ui.js';
 
 const WARN_MS=5*60000,TICK_MS=15000;
 let endsAt=0,timer=0,warned=false,checking=false,box=null,observer=null,relogin=null;
+let sessionLock=null,previousFocus=null;
 
 export function watchSession(me){
   stopSessionWatch();
@@ -74,46 +75,86 @@ async function signIn(username,password){
   if(!response.ok)throw new Error(data.message||data.error||'Masuk gagal. Coba lagi.');
 }
 
+function lockPage(){
+  if(document.body.hasAttribute('data-session-locked'))return;
+  previousFocus=document.activeElement;
+  document.body.setAttribute('data-session-locked','');
+}
+
+function showSessionLock(account,onLeave){
+  if(sessionLock?.open)return;
+  sessionLock?.remove();
+  const el=document.createElement('dialog');
+  el.dataset.sessionLock='';
+  el.className='dialog';
+  el.setAttribute('aria-labelledby','session-lock-title');
+  el.setAttribute('closedby','none');
+  el.innerHTML=`<header class="dialog-header"><h2 id="session-lock-title">Portal terkunci</h2></header><div class="dialog-body"><p>Sesi berakhir. Masuk kembali untuk melanjutkan pekerjaan Anda.</p><div class="form-actions"><button type="button" class="button outlined" data-session-leave>Keluar</button><button type="button" class="button primary" data-session-unlock autofocus>Masuk kembali</button></div></div>`;
+  el.querySelector('[data-session-unlock]').addEventListener('click',()=>openRelogin(account,{onLeave}));
+  el.querySelector('[data-session-leave]').addEventListener('click',()=>onLeave?.());
+  el.addEventListener('cancel',event=>event.preventDefault());
+  el.addEventListener('close',()=>{
+    if(sessionLock===el&&!state.me&&!relogin?.open&&!el.open)el.showModal();
+  });
+  sessionLock=el;
+  document.body.append(el);
+  el.showModal();
+}
+
+export function clearSessionLock(){
+  const el=sessionLock;
+  sessionLock=null;previousFocus=null;
+  el?.close();el?.remove();
+  document.body.removeAttribute('data-session-locked');
+  clearEndedSession();
+}
+
 /**
  * Dialog masuk ulang untuk akun yang sama. Halaman, dialog lain, dan isiannya tidak disentuh.
- * ended=true: sesi sudah habis, dialog hanya bisa ditinggalkan lewat "Keluar" (onLeave).
+ * Ketika sesi habis, layar tetap terkunci meskipun browser menutup dialog password.
  */
 export function openRelogin(account,{ended=true,onLeave}={}){
   hideWarning();
-  if(relogin){if(ended)lock(relogin,onLeave);return;}
+  if(ended)lockPage();
+  if(relogin?.open){if(ended)lock(relogin,account,onLeave);return;}
+  if(ended)showSessionLock(account,onLeave);
   const el=formDialog('Masuk ulang',`<p class="full relogin-note">${ended?'Sesi masuk sudah berakhir. ':'Masuk ulang sekarang agar sesi diperpanjang. '}Halaman dan isian yang sedang terbuka tidak hilang.</p><label class="field full"><span>Username</span><input name="username" autocomplete="username" readonly value="${esc(account.username)}"></label><label class="field full"><span>Password</span><input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>`,async(data,form)=>{
     form.querySelector('[name=password]').value='';
     await signIn(data.username,data.password);
     const me=await api('auth/me');
     if(me.user?.id!==account.id||me.user?.must_change_password){el.dataset.left='true';location.reload();return;}
-    state.me=me;state.permissions=me.permissions;watchSession(me);
+    const focus=previousFocus;
+    if(el.dataset.ended)el.addEventListener('close',()=>focus?.focus(),{once:true});
+    state.me=me;state.permissions=me.permissions;
+    clearSessionLock();
+    watchSession(me);
     // Formulir yang tadi gagal karena sesi habis: ganti pesannya dengan langkah berikutnya.
     for(const error of document.querySelectorAll('.form-error[data-session-ended]')){
       const label=error.closest('form')?.querySelector('[type=submit]')?.textContent.trim()||'Simpan';
       error.textContent=`Anda sudah masuk lagi. Tekan "${label}" sekali lagi.`;error.removeAttribute('data-session-ended');
     }
     toast(el.dataset.ended?'Anda sudah masuk lagi. Bila isian tadi belum tersimpan, tekan Simpan sekali lagi.':endsAt?`Sesi diperpanjang sampai pukul ${formatTime(endsAt)}.`:'Sesi diperpanjang.');
+    document.dispatchEvent(new Event('session-restored'));
   },{submit:'Masuk'});
   el.dataset.relogin='true';relogin=el;
   el.addEventListener('close',()=>{
-    relogin=null;
-    // Esc berulang atau tombol Kembali di HP tetap bisa menutup dialog ini walau "cancel" dicegah.
-    // Dialog tidak dibuka paksa (bisa ikut menutup formulir di bawahnya); api.js memunculkannya
-    // lagi pada permintaan berikutnya dari pengguna, misalnya saat Simpan ditekan.
-    if(el.dataset.ended&&!el.dataset.left&&!state.me){toast('Sesi masih berakhir. Tekan Simpan atau buka menu untuk memasukkan password lagi.',true);return;}
+    if(relogin===el)relogin=null;
     // Batal memperpanjang: peringatan tampil lagi karena sesi tetap akan berakhir.
     if(state.me&&warned&&!box)showWarning();
   },{once:true});
-  if(ended)lock(el,onLeave);
+  if(ended)lock(el,account,onLeave);
   el.querySelector('[name=password]').focus();
 }
-function lock(el,onLeave){
+function lock(el,account,onLeave){
   if(el.dataset.ended)return;
   el.dataset.ended='true';
   el.querySelector('.dialog-header h2').textContent='Sesi berakhir';el.setAttribute('aria-label','Sesi berakhir');
   el.querySelector('.relogin-note').textContent='Sesi masuk sudah berakhir. Halaman dan isian yang sedang terbuka tidak hilang.';
   el.querySelector('.dialog-header [data-close]')?.remove();
   el.addEventListener('cancel',event=>event.preventDefault());
+  el.addEventListener('close',()=>{
+    if(!state.me&&!el.dataset.left&&document.body.hasAttribute('data-session-locked'))showSessionLock(account,onLeave);
+  },{once:true});
   const leave=el.querySelector('.form-actions [data-close]');
   if(leave){leave.removeAttribute('data-close');leave.textContent='Keluar';leave.addEventListener('click',()=>{el.dataset.left='true';onLeave?.();});}
 }

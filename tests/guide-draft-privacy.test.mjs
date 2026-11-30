@@ -46,3 +46,26 @@ test('legacy guest draft is upgraded, survives reload and is preserved if its ke
   const reopened=phone(storage);
   assert.equal((await reopened.bacaDraftLaporan()).wisatawan.kontak,guest.wisatawan.kontak);
 });
+
+test('autosave after key recovery waits until the stored draft has been loaded into the form', async () => {
+  const storage = new Map();
+  const key = await webcrypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt','decrypt']);
+  const jwk = JSON.stringify(await webcrypto.subtle.exportKey('jwk', key));
+  storage.set('bpb.pg.cryptoKey', jwk);
+  assert.equal(await phone(storage).simpanDraftLaporan(guest), true);
+  const original = storage.get(draftKey);
+  storage.delete('bpb.pg.cryptoKey');
+  const db = phone(storage);
+  assert.equal(await db.bacaDraftLaporan(), null);
+
+  storage.set('bpb.pg.cryptoKey', jwk);
+  const edited = { ...guest, keterangan: 'isian berikutnya' };
+  assert.equal(await db.simpanDraftLaporan(null), false);
+  assert.equal(await db.simpanDraftLaporan(edited), false);
+  assert.equal(storage.get(draftKey), original);
+  assert.equal((await db.bacaDraftLaporan()).wisatawan.kontak, guest.wisatawan.kontak);
+  assert.equal(await db.simpanDraftLaporan(edited), true);
+  assert.equal((await db.bacaDraftLaporan()).keterangan, edited.keterangan);
+  assert.equal(await db.hapusDraftLaporan(), true);
+  assert.equal(storage.has(draftKey), false);
+});

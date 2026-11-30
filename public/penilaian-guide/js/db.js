@@ -13,6 +13,7 @@
   const META = 'meta';
   const KEY_STORAGE = 'bpb.pg.cryptoKey';
   const BACKUP_KEY = 'bpb.pg.backup';
+  const RESTORE_STATE = 'backupRestoreState';
   const BACKUP_INTERVAL_MS = 5 * 60 * 1000; // §10: backup tiap 5 menit
   const STORAGE_LIMIT_BYTES = 10 * 1024 * 1024; // §10: batas 10 MB
   const DRAFT_KEY = 'bpb.pg.draft';
@@ -68,7 +69,6 @@
   let dbPromise = null;
   let cryptoKey = null;
   let openingKey = null;
-  let backupRestorePending = false;
   let encryptionEnabled = true;
 
   /* ---------------------- Enkripsi ---------------------- */
@@ -169,12 +169,12 @@
     return dbPromise;
   }
 
-  function tx(mode, fn, storeName = STORE) {
+  function tx(mode, fn, storeNames = STORE) {
     return openDB().then(db => new Promise((resolve, reject) => {
-      const t = db.transaction(storeName, mode);
-      const store = t.objectStore(storeName);
+      const t = db.transaction(storeNames, mode);
+      const store = t.objectStore(Array.isArray(storeNames) ? storeNames[0] : storeNames);
       let result;
-      try { result = fn(store); } catch (e) { reject(e); return; }
+      try { result = fn(store, t); } catch (e) { reject(e); return; }
       t.oncomplete = () => resolve(result && result.__req ? result.__req.result : result);
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error);
@@ -190,21 +190,65 @@
     return { ...record, ...await encryptObject(record.payload, true) };
   }
 
+  async function restoreBackup(resumeOnly) {
+    // Catat bahwa antrean sempat kosong sebelum menunggu kunci. Pada pembukaan
+    // berikutnya antrean mungkin sudah berisi penilaian baru dari petugas.
+    let restore = false;
+    await tx('readwrite', (store, t) => {
+      const meta = t.objectStore(META);
+      const state = meta.get(RESTORE_STATE);
+      const count = store.count();
+      count.onsuccess = () => {
+        // beforeunload di tab lain dapat memulai backup sebelum init berjalan.
+        const pending = state.result?.v === 'pending';
+        restore = pending || (count.result === 0 && (!resumeOnly || !state.result));
+        if (restore && !pending) meta.put({ k: RESTORE_STATE, v: 'pending' });
+        if (!restore && !state.result) meta.put({ k: RESTORE_STATE, v: 'ready' });
+      };
+    }, [STORE, META]);
+    if (!restore) return 0;
+
+    const backup = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null');
+    const records = await Promise.all((backup?.records || []).map(protectLegacyReport));
+    let restored = 0;
+    await tx('readwrite', (store, t) => {
+      const meta = t.objectStore(META);
+      const state = meta.get(RESTORE_STATE);
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        if (state.result?.v !== 'pending') return; // Pemulihan sudah selesai di tab lain.
+        const present = new Set(keys.result);
+        for (const record of records) {
+          if (present.has(record.evaluationId)) continue;
+          store.put(record);
+          present.add(record.evaluationId);
+          restored++;
+        }
+        meta.put({ k: RESTORE_STATE, v: 'ready' });
+      };
+    }, [STORE, META]);
+    return restored;
+  }
+
   const draftWrites = new Map();
-  const unreadDrafts = new Set();
+  const draftSnapshots = new Map();
   async function writeDraft(key, value) {
     const version = Symbol();
     draftWrites.set(key, version);
+    const previous = draftSnapshots.get(key) ?? null;
     try {
-      if (unreadDrafts.has(key)) {
-        const previous = JSON.parse(localStorage.getItem(key) || 'null');
-        if (previous?.enc) await decryptObject(previous);
-        unreadDrafts.delete(key);
-      }
       const packed = value ? await encryptObject(value, key === DRAFT_LAPORAN_KEY) : null;
       if (draftWrites.get(key) !== version) return false;
-      if (packed) localStorage.setItem(key, JSON.stringify(packed));
+      // Baca draf lama ke formulir dahulu. Autosave saat layar ditutup juga
+      // berjalan ketika kunci baru saja pulih dan formulir masih kosong.
+      if (localStorage.getItem(key) !== previous) {
+        DB.onDraftStatus?.(key === DRAFT_LAPORAN_KEY, 'unread', 'Simpan isian saat ini ke antrean, lalu muat ulang halaman.');
+        return false;
+      }
+      const next = packed ? JSON.stringify(packed) : null;
+      if (next !== null) localStorage.setItem(key, next);
       else localStorage.removeItem(key);
+      draftSnapshots.set(key, next);
       DB.onDraftStatus?.(key === DRAFT_LAPORAN_KEY, packed ? 'saved' : 'empty');
       return true;
     } catch (error) {
@@ -214,14 +258,15 @@
   }
   async function readDraft(key) {
     try {
-      const raw = JSON.parse(localStorage.getItem(key) || 'null');
-      if (!raw || typeof raw !== 'object') return null;
+      const snapshot = localStorage.getItem(key);
+      const raw = JSON.parse(snapshot || 'null');
+      if (!raw || typeof raw !== 'object') { draftSnapshots.set(key, snapshot); return null; }
       const value = raw.enc === undefined ? raw : await decryptObject(raw);
-      unreadDrafts.delete(key);
+      draftSnapshots.set(key, snapshot);
       if (!raw.enc && (encryptionEnabled || key === DRAFT_LAPORAN_KEY)) await writeDraft(key, value);
       return value;
     } catch (error) {
-      unreadDrafts.add(key);
+      draftSnapshots.delete(key);
       DB.onDraftStatus?.(key === DRAFT_LAPORAN_KEY, 'unread', error.message);
       return null;
     }
@@ -825,12 +870,9 @@
      * dilaporkan ke layar Pengaturan lewat statusCadangan().
      */
     async backupNow() {
-      if (backupRestorePending) {
-        await DB.restoreIfEmpty();
-        if (backupRestorePending) return false;
-      }
       let semua = [];
       try {
+        await restoreBackup(true);
         semua = (await tx('readonly', s => wrap(s.getAll()))) || [];
         if (semua.some(r => !r.enc && r.payload?.laporan)) {
           semua = await Promise.all(semua.map(protectLegacyReport));
@@ -904,26 +946,11 @@
     /** Pulihkan dari backup bila object store kosong tapi backup ada. */
     async restoreIfEmpty() {
       try {
-        const existing = await tx('readonly', s => wrap(s.count()));
-        if (existing > 0 && !backupRestorePending) return 0;
-        const raw = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null');
-        if (!raw || !raw.records || !raw.records.length) return 0;
-        backupRestorePending = true;
-        const records = await Promise.all(raw.records.map(protectLegacyReport));
-        let restored = 0;
-        await tx('readwrite', s => {
-          // An operator may have created another entry after a failed restore.
-          const keys = s.getAllKeys();
-          keys.onsuccess = () => {
-            const present = new Set(keys.result);
-            for (const rec of records) if (!present.has(rec.evaluationId)) {
-              s.put(rec); restored++;
-            }
-          };
-        });
-        backupRestorePending = false;
-        return restored;
-      } catch { return 0; }
+        return await restoreBackup(false);
+      } catch (e) {
+        DB._catatStatusCadangan({ gagal: true, pesan: 'Cadangan belum dapat dipulihkan: ' + e.message });
+        return 0;
+      }
     },
 
     /** Estimasi pemakaian penyimpanan. */

@@ -172,11 +172,17 @@ test('klik ganda, gagal menerima balasan dan muat ulang mempertahankan kunci kas
   assert.equal(cashierCheckout('kasir-lain',storage,()=>{}).pending,null);
   const busy=cashierCheckout('kasir',storage,async()=>{throw Object.assign(new Error('Sesi sibuk'),{status:409});});
   await assert.rejects(busy.submit(body),/Kirim ulang/);
-  // Sesi berakhir: status 401 tetap terbawa agar formulir bisa ditandai dan pesannya diganti setelah masuk ulang.
-  const ended=cashierCheckout('kasir',storage,async()=>{throw Object.assign(new Error('Sesi berakhir.'),{status:401});});
-  await assert.rejects(ended.submit(body),e=>e.status===401&&/Kirim ulang/.test(e.message));
-  const resumed=cashierCheckout('kasir',storage,async payload=>{writes.push(payload);return {sale_no:'MR-1'};});
+  // Setelah muat ulang, pemeriksaan akun dapat gagal sebelum fetch. Kasir tetap bisa
+  // mencoba lagi dari formulir yang sama setelah masuk ulang dengan nomor transaksi semula.
+  let loggedIn=false;
+  const resumed=cashierCheckout('kasir',storage,payload=>{
+    if(!loggedIn)throw Object.assign(new Error('Sesi berakhir.'),{status:401});
+    writes.push(payload);return Promise.resolve({sale_no:'MR-1'});
+  });
   assert.deepEqual(resumed.pending,writes[0]);
+  await assert.rejects(resumed.submit(body),e=>e.status===401&&/Kirim ulang/.test(e.message));
+  assert.equal(storage.length,1);
+  loggedIn=true;
   assert.deepEqual(await resumed.submit(body),{sale_no:'MR-1'});
   assert.deepEqual(writes[0],writes[1]);
   assert.equal(storage.length,0);
