@@ -231,7 +231,15 @@ try{
   const relogin=f.page.locator('dialog[data-relogin][open]');await relogin.waitFor();
   assert.equal(await relogin.locator('h2').textContent(),'Sesi berakhir');assert.equal(await relogin.locator('[name=username]').inputValue(),'itadmin');
   await f.page.keyboard.press('Escape');assert.equal(await relogin.count(),1);
+  // Esc berulang (atau tombol Kembali di HP) bisa memaksa dialog modal tertutup walau cancel dicegah.
+  // Formulir di bawahnya tetap terbuka, dan menekan Simpan lagi memunculkan dialog "Sesi berakhir".
+  for(let i=0;i<5&&await relogin.count();i++){await f.page.keyboard.press('Escape');await f.page.waitForTimeout(100);}
+  assert.equal(await relogin.count(),0,'browser menutup dialog setelah Esc berulang');
   const form=f.page.locator('dialog[aria-label="Buat akun pengguna"]');assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');
+  await form.getByRole('button',{name:'Simpan',exact:true}).click();await relogin.waitFor();
+  assert.equal(await relogin.locator('h2').textContent(),'Sesi berakhir');
+  await f.page.keyboard.press('Escape');assert.equal(await relogin.count(),1);
+  assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');
   await relogin.locator('[name=password]').fill('FixturePassword!2026');await relogin.getByRole('button',{name:'Masuk',exact:true}).click();await relogin.waitFor({state:'detached'});
   assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');assert.match(await form.locator('.form-error').textContent(),/sudah masuk lagi\. Tekan "Simpan"/);
   const login=f.calls.filter(c=>c.path==='/api/auth/login');assert.equal(login.length,1);assert.equal(login[0].body.username,'itadmin');

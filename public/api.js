@@ -2,20 +2,27 @@ import {createRequestQueue} from './request-queue.js';
 export const state={me:null,module:'hr',route:'dashboard',items:[],lookups:{},dashboard:null,periods:[],periodId:null,revision:null,revisionId:null,configKey:'posts',date:null,filter:'',unit:'',category:'',page:1,permissions:[],trainingView:'month',trainingYear:null,trainingMonth:null,trainingSelectedDay:null,trainingCalendarItems:[]};
 export const permitted=code=>state.permissions.includes(code);
 const enqueue=createRequestQueue();
+// Akun dari sesi yang terakhir berakhir. Bila dialog "Sesi berakhir" sempat tertutup (Esc berulang
+// atau tombol Kembali di HP), permintaan berikutnya dari pengguna memunculkannya lagi.
+let endedAccount=null;
 export function api(path,options={}){
   const {background=false,...requestOptions}=options;
   const session=state.me;
   return enqueue(()=>{
     // Discard queued work from an ended/replaced login before it reaches fetch.
     if(session!==state.me){const error=new Error('Sesi berubah.');error.name='AbortError';throw error;}
-    return sendRequest(path,requestOptions);
+    return sendRequest(path,requestOptions,background);
   },{background});
 }
-async function sendRequest(path,options={}) {
+function sessionEnded(background){
+  if(state.me){endedAccount=state.me.user;state.me=null;document.dispatchEvent(new CustomEvent('session-ended',{detail:{account:endedAccount}}));}
+  else if(endedAccount&&!background)document.dispatchEvent(new CustomEvent('session-ended',{detail:{account:endedAccount,again:true}}));
+}
+async function sendRequest(path,options={},background=false) {
   const headers={...options.headers};if(options.body!==undefined&&!(options.body instanceof Blob)){headers['Content-Type']='application/json';options={...options,body:JSON.stringify(options.body)};}
   if(state.me?.csrfToken)headers['X-CSRF-Token']=state.me.csrfToken;
   const response=await fetch(`/api/${path}`,{...options,headers,credentials:'same-origin'});
-  const data=await response.json();if(!response.ok){if(response.status===401&&state.me){const account=state.me.user;state.me=null;document.dispatchEvent(new CustomEvent('session-ended',{detail:{account}}));}const e=new Error(data.error||'Permintaan gagal.');e.status=response.status;e.checkoutRejected=data.details?.checkout_rejected===true;throw e;}
+  const data=await response.json();if(!response.ok){if(response.status===401)sessionEnded(background);const e=new Error(data.error||'Permintaan gagal.');e.status=response.status;e.checkoutRejected=data.details?.checkout_rejected===true;throw e;}
   if(options.method&&options.method!=='GET')document.dispatchEvent(new Event('data-changed'));
   return data;
 }
