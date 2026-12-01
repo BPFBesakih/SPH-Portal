@@ -277,9 +277,35 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
 }
 
 /* Absensi portal: bagian yang tersedia mengikuti izin pengguna. */
+.attendance-intro {
+  container: attendance-intro / inline-size;
+  margin-bottom: 22px;
+}
+@container attendance-intro (min-width: 64rem) {
+  .attendance-intro-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(12rem, calc(100% - 52rem), 25rem);
+    column-gap: 16px;
+  }
+  .attendance-intro-layout > :is(.page-heading, .attendance-nav) { z-index: 1; }
+  .attendance-intro-layout::after {
+    content: "";
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    min-block-size: clamp(15rem, 21.5cqi, 17rem);
+    /* Sejajarkan foto dengan tepi atas dan kanan ruang kerja, melewati padding main. */
+    margin-block-start: -32px;
+    margin-inline-start: clamp(-80px, calc(64rem - 100cqi), 0px);
+    margin-inline-end: -40px;
+    background: url('/app/assets/photos/besakih-candi.webp') center 34% / cover no-repeat;
+    mask-image: linear-gradient(99deg, transparent 14%, #000 43%),
+                linear-gradient(180deg, #000 70%, transparent);
+    mask-composite: intersect;
+    pointer-events: none;
+  }
+}
 .attendance-nav {
   container-type: inline-size;
-  margin: 0 0 22px;
   color: var(--md-sys-color-on-surface);
 }
 .attendance-nav-groups {
@@ -405,7 +431,7 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
 .attendance-filter input, .attendance-filter select { max-width: 100%; }
 .attendance-today .card { min-width: 0; }
 @media (max-width: 650px) {
-  .attendance-nav { margin-bottom: 14px; }
+  .attendance-intro { margin-bottom: 14px; }
   .attendance-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .attendance-summary .stat-card { padding: 10px 12px; gap: 4px; }
   .attendance-summary .stat-card:first-child {

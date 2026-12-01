@@ -200,6 +200,19 @@ try{
     assert.equal(far.status,403);assert.deepEqual(Object.keys(far.data.details).sort(),['code','distance_m','point_name']);assert.equal(far.data.details.code,'OUTSIDE_FORBIDDEN');
     assert.equal(driveCalls.length,0,'absen yang pasti ditolak tidak mengunggah selfie');
   });
+  await check('order (1 Des 2026) runs in the packaged Edge before any Drive upload',async()=>{
+    driveCalls.length=0;
+    const call=async(action,payload)=>invoke(action,await sign(device,action,payload));
+    const again=await call('submit',submission(people.guard));
+    assert.deepEqual([again.status,again.data.details?.code],[409,'ALREADY_CHECKED_IN'],'MASUK hanya sekali sehari');
+    const early=await call('submit',submission(people.boss,'OUT'));
+    assert.deepEqual([early.status,early.data.details?.code],[409,'NOT_CHECKED_IN'],'PULANG hanya sesudah MASUK');
+    const located=await call('check-location',{employee_id:people.boss.id,kind:'OUT',location:submission(people.boss).location});
+    assert.deepEqual([located.status,located.data.details?.code],[409,'NOT_CHECKED_IN'],'ditolak sebelum kamera dibuka');
+    const status=await call('person',{employee_id:people.guard.id});
+    assert.deepEqual([status.data.result.state,status.data.result.allowed,status.data.result.suggested,status.data.result.checkout_hours],['OPEN',{IN:false,OUT:true},'OUT',9]);
+    assert.equal(driveCalls.length,0,'penolakan urutan tidak mengunggah selfie');assert.equal(background.length,0);
+  });
   await check('a failure after upload deletes the Drive file again',async()=>{
     await pg.exec(`UPDATE portal.employees SET is_active=0 WHERE id='${people.thl.id}'`);
     const filesBefore=drive.files.size;driveCalls.length=0;
@@ -452,16 +465,22 @@ try{
     assert.deepEqual(await portal(manager,path,'PATCH',{allowed:true,version:0}),{allowed:true,version:1});
     const permitted=await checkLocation();
     assert.deepEqual([permitted.status,permitted.data.result.allowed,driveCalls.length],[200,true,0]);
+    // Atasan sudah MASUK (uji retensi), jadi satu-satunya kiriman yang boleh adalah PULANG:
+    // dicabut dulu (ditolak tanpa unggah), lalu diizinkan lagi (tercatat).
+    assert.deepEqual(await portal(manager,path,'PATCH',{allowed:false,version:1}),{allowed:false,version:2});
+    driveCalls.length=0;
+    const blocked=await send({...body,client_key:randomUUID(),outside});
+    assert.deepEqual([blocked.status,blocked.data.details.code,driveCalls.length],[403,'OUTSIDE_FORBIDDEN',0]);
+    assert.deepEqual(await portal(manager,path,'PATCH',{allowed:true,version:2}),{allowed:true,version:3});
     const receipt=await send(body);
     assert.equal(receipt.status,200,JSON.stringify(receipt.data));
     assert.equal(receipt.data.result.within_point,false);
     assert.deepEqual(await one(db,'SELECT outside_reason,outside_note FROM attendance_events WHERE id=?',receipt.data.result.event_id),{outside_reason:'IZIN_LUAR_AREA',outside_note:null});
     assert(statements.some(s=>s.includes('SELECT value FROM app_settings')&&s.includes('FOR SHARE')));
     await Promise.all(background.splice(0));
-    assert.deepEqual(await portal(manager,path,'PATCH',{allowed:false,version:1}),{allowed:false,version:2});
-    driveCalls.length=0;
-    const blocked=await send({...body,client_key:randomUUID(),outside});
-    assert.deepEqual([blocked.status,blocked.data.details.code,driveCalls.length],[403,'OUTSIDE_FORBIDDEN',0]);
+    assert.deepEqual(await portal(manager,path,'PATCH',{allowed:false,version:3}),{allowed:false,version:4});
+    const after=await checkLocation();
+    assert.deepEqual([after.status,after.data.details.code],[403,'OUTSIDE_FORBIDDEN']);
   });
   await check('read-only release check lists retired shared phones and check-ins that the direct-supervisor rule refuses',async()=>{
     const sql=readFileSync(new URL('../supabase/checks/check-attendance-direct-supervisor.sql',import.meta.url),'utf8');
@@ -498,7 +517,11 @@ try{
       await Promise.all(background.splice(0));
       return result.data.result;
     };
-    const entered=await send('IN'),original=await send('OUT');
+    // Pekerja harian sudah MASUK hari ini (uji kiriman ganda); MASUK kedua ditolak.
+    const entered=await one(db,"SELECT id AS event_id FROM attendance_events WHERE employee_id=? AND kind='IN' ORDER BY recorded_at DESC,id DESC LIMIT 1",people.thl.id);
+    const second=await invoke('submit',await sign(device,'submit',submission(people.thl)));
+    assert.deepEqual([second.status,second.data.details?.code],[409,'ALREADY_CHECKED_IN']);
+    const original=await send('OUT');
     const correct=out=>portal(manager,'attendance/corrections','POST',{employee_id:people.thl.id,
       work_date:out.work_date,void_event_id:out.event_id,reason:'Jam pulang keliru'});
     const revoke=c=>portal(manager,`attendance/corrections/${c.id}/revoke`,'POST',{row_version:c.row_version});
@@ -527,16 +550,57 @@ try{
     await Promise.all(background.splice(0));
     const search=await call('search',{query:'pekerja harian'});
     assert.deepEqual(search.data.result.people.map(p=>p.id),[people.thl.id]);
-    const body=submission(people.thl);
-    const location=await call('check-location',{employee_id:body.employee_id,location:body.location});
+    // Pekerja harian sudah masuk dan pulang hari ini: urutan juga berlaku untuk bawahan tidak langsung.
+    const done=await call('submit',submission(people.thl));
+    assert.deepEqual([done.status,done.data.details?.code],[409,'ALREADY_CHECKED_IN']);
+    const position=await one(db,"SELECT id FROM positions WHERE code='ABS-thl'");
+    const helper=await insert(db,'employees',{employee_no:'ABS-helper',full_name:'Pembantu Lapangan Fiktif',employment_status:'Tetap',is_active:1,joined_on:'2020-01-01'});
+    await insert(db,'employee_placements',{employee_id:helper.id,position_id:position.id,supervisor_employee_id:people.guard.id,valid_from:'2020-01-01',is_primary:1});
+    const body=submission(helper);
+    const location=await call('check-location',{employee_id:body.employee_id,kind:'IN',location:body.location});
     assert.equal(location.data.result.allowed,true);
     const recorded=await call('submit',body);
     assert.equal(recorded.status,200,JSON.stringify(recorded.data));
-    assert.equal(recorded.data.result.employee.id,people.thl.id);
+    assert.equal(recorded.data.result.employee.id,helper.id);
     await Promise.all(background.splice(0));
     await run(db,'UPDATE employee_placements SET supervisor_employee_id=NULL WHERE employee_id=?',people.guard.id);
     const refused=await call('person',{employee_id:people.thl.id});
     assert.deepEqual([refused.status,refused.data.details?.code],[403,'NOT_DIRECT_SUPERVISOR']);
+  });
+  await check('patched gateway: a check-in past 9 hours shows as without check-out; anywhere access keeps 16 hours',async()=>{
+    const position=await one(db,"SELECT id FROM positions WHERE code='ABS-thl'");
+    const late=await insert(db,'employees',{employee_no:'ABS-late',full_name:'Petugas Terlambat Pulang',employment_status:'Tetap',is_active:1,joined_on:'2020-01-01'});
+    await insert(db,'employee_placements',{employee_id:late.id,position_id:position.id,supervisor_employee_id:people.boss.id,valid_from:'2020-01-01',is_primary:1});
+    const at=new Date(Date.now()-10*3600000).toISOString(),day=witaDate(Date.parse(at));
+    await insert(db,'attendance_events',{employee_id:late.id,device_id:device.id,kind:'IN',recorded_at:at,work_date:day,client_key:randomUUID(),...POINT,accuracy_m:10,within_point:1,
+      photo_mime:'image/jpeg',photo_size:jpeg.length,photo_checksum:'0'.repeat(64),photo_deleted_at:at});
+    const statusOf=async()=>(await portal(manager,`attendance/recap/${late.id}`,'GET',{},`from=${day}&to=${day}`)).days[0].status;
+    assert.equal(await statusOf(),'TANPA_PULANG');
+    const review=await portal(manager,'attendance/review','GET',{},`from=${day}&to=${day}`);
+    assert(review.items.find(i=>i.employee.id===late.id)?.flags.includes('TANPA_PULANG'));
+    const version=(await portal(manager,'attendance/points')).outside_access.version;
+    await portal(manager,'attendance/outside-access/'+late.id,'PATCH',{allowed:true,version});
+    assert.equal(await statusOf(),'BELUM_PULANG');
+    await portal(manager,'attendance/outside-access/'+late.id,'PATCH',{allowed:false,version:version+1});
+    const corrected=await portal(manager,'attendance/corrections','POST',{employee_id:late.id,work_date:day,
+      out_at:new Date(Date.parse(at)+8*3600000).toISOString(),reason:'Jam pulang dikonfirmasi'});
+    assert(corrected.id);
+    assert.equal(await statusOf(),'HADIR');
+    const updatedReview=await portal(manager,'attendance/review','GET',{},`from=${day}&to=${day}`);
+    assert(!updatedReview.items.some(i=>i.employee.id===late.id&&i.flags.includes('TANPA_PULANG')));
+  });
+  await check('patched gateway: an old checkout loses “without check-in” once a supervisor records the check-in time',async()=>{
+    const position=await one(db,"SELECT id FROM positions WHERE code='ABS-thl'");
+    const person=await insert(db,'employees',{employee_no:'ABS-legacy-out',full_name:'Petugas Pulang Lama',employment_status:'Tetap',is_active:1,joined_on:'2020-01-01'});
+    await insert(db,'employee_placements',{employee_id:person.id,position_id:position.id,supervisor_employee_id:people.boss.id,valid_from:'2020-01-01',is_primary:1});
+    const day=witaDate(Date.now()-2*86400000),at=time=>new Date(Date.parse(`${day}T${time}:00+08:00`)).toISOString();
+    const legacy=await insert(db,'attendance_events',{employee_id:person.id,device_id:device.id,kind:'OUT',recorded_at:at('16:00'),work_date:day,client_key:randomUUID(),...POINT,accuracy_m:10,within_point:1,
+      photo_mime:'image/jpeg',photo_size:jpeg.length,photo_checksum:'0'.repeat(64),photo_deleted_at:at('16:00'),flags:JSON.stringify(['TANPA_MASUK'])});
+    const flags=async()=>(await portal(manager,'attendance/review','GET',{},`from=${day}&to=${day}`)).items.find(i=>i.id===legacy.id)?.flags||[];
+    assert.deepEqual(await flags(),['TANPA_MASUK']);
+    await portal(manager,'attendance/corrections','POST',{employee_id:person.id,work_date:day,in_at:at('08:00'),reason:'Jam masuk dikonfirmasi'});
+    assert.equal((await portal(manager,`attendance/recap/${person.id}`,'GET',{},`from=${day}&to=${day}`)).days[0].status,'HADIR');
+    assert.deepEqual(await flags(),[]);
   });
   console.log(`${checks} attendance PostgreSQL checks passed.`);
 }finally{globalThis.fetch=realFetch;globalThis.Deno=priorDeno;globalThis.EdgeRuntime=priorRuntime;delete globalThis.__attendanceFixture;await pg.close();}

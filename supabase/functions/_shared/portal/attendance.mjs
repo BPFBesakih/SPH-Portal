@@ -6,7 +6,7 @@ import {randomBytes} from 'node:crypto';
 import {all, one, run, insert, update, tx, audit as localAudit, assert, date, instant, now, today} from './db.mjs';
 import {digest, has as localHas, can as localCan} from './auth.mjs';
 import {attendanceRules, witaDate, shiftDay, parseFlags, buildRecap, dayStatus} from './attendance-rules.mjs';
-import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey} from './attendance-form.mjs';
+import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey, checkoutLimits} from './attendance-form.mjs';
 const localDeps = {
   has: localHas,
   can: localCan,
@@ -314,11 +314,37 @@ async function reviewItems(db, scope, from, to, nowMs) {
   const leave = new Set(data.leaveDays.map(l => `${l.employee_id}\0${l.work_date}`));
   const reviews = new Map((await all(db, 'SELECT r.*,u.username reviewer FROM attendance_reviews r JOIN attendance_events e ON e.id=r.event_id LEFT JOIN users u ON u.id=r.reviewed_by WHERE e.work_date>=? AND e.work_date<=?', from, to)).map(r => [r.event_id, r]));
   const references = new Set((await all(db, 'SELECT employee_id FROM attendance_reference_photos')).map(r => r.employee_id));
+  const limit = await checkoutLimits(db);
+  const byDay = new Map();
+  const dayKey = row => `${row.employee_id}\0${row.work_date}`;
+  for (const event of data.events) {
+    const key = dayKey(event);
+    if (!byDay.has(key)) byDay.set(key, {
+      events: [],
+      corrections: []
+    });
+    byDay.get(key).events.push(event);
+  }
+  for (const correction of data.corrections) byDay.get(dayKey(correction))?.corrections.push(correction);
+  for (const day of byDay.values()) {
+    const id = day.events[0].employee_id;
+    const result = dayStatus({
+      ...day,
+      nowMs,
+      checkoutHours: inAt => limit(id, inAt)
+    });
+    day.status = result.status;
+    day.inAt = result.in_at;
+  }
   const items = [];
   for (const e of data.events) {
     if (voided.has(e.id)) continue;
     const flags = new Set(parseFlags(e.flags));
-    if (e.kind === 'IN' && !e.paired && nowMs - Date.parse(e.recorded_at) > attendanceRules.sessionHours * 3600000) flags.add('TANPA_PULANG');
+    const {status, inAt} = byDay.get(dayKey(e));
+    if (e.kind === 'IN' && status === 'TANPA_PULANG') flags.add('TANPA_PULANG');
+    if (e.kind === 'OUT') {
+      if (status === 'TANPA_MASUK') flags.add('TANPA_MASUK'); else if (inAt && String(e.recorded_at) > inAt) flags.delete('TANPA_MASUK');
+    }
     if (leave.has(`${e.employee_id}\0${e.work_date}`)) flags.add('SAAT_CUTI');
     if (references.has(e.employee_id)) flags.delete('TANPA_FOTO_ACUAN');
     if (!flags.size) continue;
@@ -458,7 +484,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
   if (p[1] === 'today' && p.length === 2 && method === 'GET') {
     const scope = await scopeOf(db, user, deps);
     const day = today(), ids = await filterUnit(db, scope, url), data = await loadRange(db, day, day, ids), owners = await ownerNames(db, data.events);
-    const calendar = await loadFixedSchedules(db, day, day);
+    const calendar = await loadFixedSchedules(db, day, day), limit = await checkoutLimits(db);
     const rows = [];
     for (const id of ids) {
       const person = scope.byId.get(id);
@@ -468,7 +494,8 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
         corrections: data.corrections.filter(c => c.employee_id === id),
         note: data.notes.find(n => n.employee_id === id) || null,
         leave: data.leaveDays.find(l => l.employee_id === id) || null,
-        nowMs
+        nowMs,
+        checkoutHours: inAt => limit(id, inAt)
       });
       const last = events.find(e => e.id === result.event_ids.at(-1));
       rows.push({
@@ -496,7 +523,8 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       ...data,
       from: r.from,
       to: r.to,
-      nowMs
+      nowMs,
+      checkoutLimit: await checkoutLimits(db)
     });
     const detail = url?.searchParams.get('detail') === '1';
     if (detail) {
@@ -525,7 +553,10 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       ...data,
       from: r.from,
       to: r.to,
-      nowMs
+      nowMs,
+      checkoutLimit: await checkoutLimits(db, {
+        employeeId: id
+      })
     });
     const calendar = await loadFixedSchedules(db, r.from, r.to, id);
     for (const day of recap.days) day.timing = arrivalTiming(calendar, id, day.date, day.in_at);
@@ -722,7 +753,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     }
     assert(inAt || outAt || voidId, 'Isi jam masuk, jam pulang, atau pilih absen yang disisihkan.');
     return await tx(db, async () => {
-      if (voidId && typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.attendance:${b.employee_id}`);
+      if (typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.attendance:${b.employee_id}`);
       if (voidId) assert(!await one(db, 'SELECT id FROM attendance_corrections WHERE void_event_id=? AND revoked_at IS NULL', voidId), 'Absen ini sudah disisihkan.', 409);
       const row = await insert(db, 'attendance_corrections', {
         employee_id: b.employee_id,
@@ -753,8 +784,8 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     const access = await targetAccess(db, user, deps, row.employee_id);
     if (!access.manager) assert(row.work_date >= shiftDay(today(), -attendanceRules.correctionDays), 'Koreksi lama hanya dapat dicabut Pengelola Absensi.', 403);
     return await tx(db, async () => {
+      if (typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.attendance:${row.employee_id}`);
       if (row.void_event_id) {
-        if (typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.attendance:${row.employee_id}`);
         const replacement = await one(db, `SELECT p.out_event_id FROM attendance_events e JOIN attendance_current_pairs p ON p.in_event_id=e.pair_event_id
      WHERE e.id=? AND p.out_event_id<>e.id AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.id<>? AND c.revoked_at IS NULL)`, row.void_event_id, row.id);
         assert(!replacement, 'Absen masuk ini sudah memiliki absen pulang pengganti. Sisihkan absen pengganti sebelum mencabut koreksi.', 409);

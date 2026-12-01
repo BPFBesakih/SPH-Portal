@@ -9,6 +9,9 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const witaTime=ms=>new Intl.DateTimeFormat('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Makassar'}).format(new Date(ms));
 const witaDay=ms=>new Intl.DateTimeFormat('id-ID',{weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Makassar'}).format(new Date(ms));
 const kindLabel={IN:'MASUK',OUT:'PULANG'};
+const witaDateKey=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
+// Sama dengan kode penolakan urutan di lib/attendance-form.mjs.
+const orderRefusals=['ALREADY_CHECKED_IN','NOT_CHECKED_IN','ALREADY_CHECKED_OUT','CHECKOUT_EXPIRED'];
 const isIos=/iPhone|iPad|iPod/.test(navigator.userAgent);
 const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function say(text){live.textContent='';setTimeout(()=>{live.textContent=text;},30);}
@@ -223,37 +226,87 @@ const team=()=>(S.context?.people||[]).filter(p=>p.group==='team');
 const teamHeading=()=>S.context?.indirect_reports?'Bawahan langsung dan tidak langsung':'Bawahan langsung';
 const teamAction=()=>S.context?.indirect_reports?'Absen untuk bawahan':'Absen untuk bawahan langsung';
 const choices=()=>{const d=S.context?.device;return [...(d?.owner?[d.owner]:[]),...team()];};
-async function personHome(){
+async function personHome(refreshScreen=null,quiet=false){
  const d=S.context.device;
- try{S.status=await signedRequest(S.device,'person',{employee_id:S.person.id});}
+ let status;
+ try{status=await signedRequest(S.device,'person',{employee_id:S.person.id});}
  catch(error){
+  if(refreshScreen&&!refreshScreen.isConnected)return;
   const code=error.details?.code;
   if(error.status===404){S.person=null;await home();return;}
   if(error.status===403&&code==='NOT_DIRECT_SUPERVISOR'){notAllowed(error);return;}
   if(error.status===403&&code==='SHARED_RETIRED'){retiredShared(d);return;}
+  // Muat ulang otomatis (aplikasi kembali aktif, tanggal berganti, batas pulang lewat) yang gagal
+  // karena sinyal atau server sedang sibuk tidak menutup layar: status lama tetap tampil dengan
+  // catatan. Layar galat penuh hanya untuk tombol Perbarui status dan galat lain.
+  const transient=!(error instanceof FormError)||error.status===0||error.status===429||error.status>=500;
+  if(quiet&&refreshScreen&&transient){staleStatus(refreshScreen,error);return;}
   failure(error,personHome);return;
  }
+ if(refreshScreen&&!refreshScreen.isConnected)return;
+ S.status=status;
  const p=S.status.employee,suggested=S.status.suggested,open=S.status.open_since,today=S.status.state;
  // Jam hanya dikirim server untuk pemilik HP di HP-nya sendiri; bawahan yang diabsenkan atasan melihat keadaannya saja.
  const done=S.status.last_today?.kind==='OUT'?S.status.last_today:null;
- const statusText=open?`Sudah absen masuk pukul ${witaTime(Date.parse(open))}. Sekarang absen pulang.`
-  :today==='OPEN'?'Sudah absen masuk. Sekarang absen pulang.'
-  :done?`Sudah absen pulang pukul ${witaTime(Date.parse(done.recorded_at))}.`
-  :today==='DONE'?'Sudah absen pulang hari ini.':'Belum absen masuk hari ini.';
+ // Sejak 1 Des 2026 server mengirim `allowed`: MASUK sekali sehari, PULANG hanya sesudah MASUK
+ // dan sekali saja. Tombol yang tidak boleh dinonaktifkan. Server lama tanpa `allowed`
+ // tetap memakai tombol yang disarankan beserta konfirmasinya.
+ // Batas absen pulang (9 jam sejak masuk; 16 jam bagi pemegang izin absen di luar area) dikirim
+ // server: `checkout_hours` untuk semua, jam `checkout_until` hanya untuk pemilik HP sendiri.
+ const allowed=S.status.allowed||null,hours=S.status.checkout_hours||16,until=S.status.checkout_until;
+ const expired=Boolean(allowed)&&!allowed.OUT&&!S.status.checked_out&&(S.status.expired??today==='DONE');
+ const since=open?`${witaDateKey(Date.parse(open))===witaDateKey(serverNow())?'':'kemarin '}pukul ${witaTime(Date.parse(open))}`:'';
+ const deadline=until?` Absen pulang paling lambat pukul ${witaTime(Date.parse(until))}.`:allowed?` Absen pulang paling lambat ${hours} jam sejak absen masuk.`:' Sekarang absen pulang.';
+ const statusText=open?`Sudah absen masuk ${since}.${deadline}`
+  :today==='OPEN'?`Sudah absen masuk.${deadline}`
+  :expired&&today==='NONE'?`Batas absen pulang (${hours} jam) untuk absen masuk sebelumnya sudah lewat. Minta atasan langsung mencatat jam pulangnya. Absen masuk hari ini tetap bisa.`
+  :expired?`Sudah absen masuk hari ini, tetapi batas absen pulang (${hours} jam sejak absen masuk) sudah lewat. Minta atasan langsung mencatat jam pulang di portal.`
+  :done?`Sudah absen pulang pukul ${witaTime(Date.parse(done.recorded_at))}. Absen hari ini selesai.`
+  :today==='DONE'?'Sudah absen masuk dan pulang hari ini.':'Belum absen masuk hari ini.';
+ const button=kind=>{
+  if(!allowed)return `<button class="${suggested===kind?'suggested':'other'}" data-action="kind" data-kind="${kind}">${kindLabel[kind]}<small>${suggested===kind?'Disarankan':''}</small></button>`;
+  const note=allowed[kind]?'':kind==='IN'||S.status.checked_out?'Sudah tercatat':expired?'Lewat batas':'Sesudah masuk';
+  return `<button class="${allowed[kind]?'suggested':'other'}" data-action="kind" data-kind="${kind}"${allowed[kind]?'':' disabled'}>${kindLabel[kind]}<small>${note}</small></button>`;
+ };
  const ownerHere=d.owner?.id===p.id,canPick=team().length>0;
- show(`<section class="screen">
+ show(`<section class="screen" data-person-home>
   <p class="muted">${esc(witaDay(serverNow()))}</p>
   <div class="card person"><span class="muted small">${ownerHere?'Absen sebagai':teamAction()}</span><span class="name">${esc(p.name)}</span><span class="role">${esc([p.position,p.unit].filter(Boolean).join(' · '))}</span>
    ${canPick?`<button class="ghost" data-action="pick">${ownerHere?'Absen untuk bawahan':'Ganti nama'}</button>`:''}</div>
-  <div class="status ${open||today==='OPEN'?'ok':''}">${esc(statusText)}</div>
+  <div class="status ${open||today==='OPEN'?'ok':expired?'warn':''}">${esc(statusText)}</div>
   ${S.context.points_ready?'':'<div class="status warn">Belum ada titik absen aktif. Hubungi Pengelola Absensi jika Anda perlu absen dari kantor.</div>'}
   <div class="big-actions">
-   <button class="${suggested==='IN'?'suggested':'other'}" data-action="kind" data-kind="IN">MASUK<small>${suggested==='IN'?'Disarankan':''}</small></button>
-   <button class="${suggested==='OUT'?'suggested':'other'}" data-action="kind" data-kind="OUT">PULANG<small>${suggested==='OUT'?'Disarankan':''}</small></button>
+   ${button('IN')}
+   ${button('OUT')}
   </div>
+  ${allowed&&!allowed.IN&&!allowed.OUT?'<p class="muted small center">Absen MASUK dan PULANG masing-masing hanya sekali sehari.</p>':''}
+  <button class="ghost" data-action="refresh-person">Perbarui status</button>
   ${ownerHere?'<button class="ghost" data-action="history">Riwayat absen saya (30 hari)</button>':''}
   ${standalone()?'':`<button class="ghost" data-action="install" data-install ${S.install?'':'hidden'}>Pasang ikon di layar utama</button>`}
  </section>`,true,ownerHere?null:picker);
+ const clock=serverNow();
+ const midnight=Date.parse(witaDateKey(clock+86400000)+'T00:00:00+08:00');
+ const expiry=until?(Math.floor(Date.parse(until)/60000)+1)*60000:midnight;
+ later(()=>{if(!document.hidden)refreshPersonHome({quiet:true});},Math.max(0,Math.min(midnight,expiry)-clock));
+}
+// `quiet`: dimuat ulang otomatis, bukan karena tombol Perbarui status ditekan.
+function refreshPersonHome({quiet=false}={}){
+ const screen=app.querySelector('[data-person-home]');
+ if(!screen||screen.hasAttribute('aria-busy'))return;
+ screen.setAttribute('aria-busy','true');
+ screen.querySelector('[data-action="refresh-person"]').disabled=true;
+ return personHome(screen,quiet);
+}
+function staleStatus(screen,error){
+ screen.removeAttribute('aria-busy');
+ screen.querySelector('[data-action="refresh-person"]').disabled=false;
+ let note=screen.querySelector('[data-stale-status]');
+ if(!note){
+  note=document.createElement('div');
+  note.className='status warn';note.setAttribute('data-stale-status','');note.setAttribute('role','status');
+  screen.querySelector('.big-actions').before(note);
+ }
+ note.textContent=`Status belum bisa diperbarui. ${error instanceof FormError?error.message:'Terjadi gangguan. Coba lagi.'}`;
 }
 // Daftar nama dari `context` disaring langsung di HP.
 function pickerLists(query){
@@ -305,7 +358,8 @@ function stopCapture(){
  S.camera=null;
 }
 function chooseKind(kind){
- const open=S.status?.open_since,suggested=S.status?.suggested;
+ const open=S.status?.open_since,suggested=S.status?.suggested,allowed=S.status?.allowed;
+ if(allowed){if(allowed[kind])capture(kind,false);return;}
  if(kind!==suggested){
   const text=kind==='OUT'?'Anda belum absen masuk. Tetap absen PULANG?':open?`Anda sudah absen masuk pukul ${witaTime(Date.parse(open))}. Tetap absen MASUK lagi?`:'Anda sudah absen masuk. Tetap absen MASUK lagi?';
   show(`<section class="screen"><h1>Yakin?</h1><div class="status warn">${esc(text)}</div>
@@ -344,7 +398,7 @@ async function locateAttempt(){
  // Kiriman ulang memakai selfie dan kunci kiriman yang sama agar balasan yang hilang bisa dipulihkan.
  if(attempt.photoConfirmed){await submit();return;}
  try{
-  const result=await signedRequest(S.device,'check-location',{employee_id:attempt.employee.id,location:locationPayload(fix)});
+  const result=await signedRequest(S.device,'check-location',{employee_id:attempt.employee.id,kind:attempt.kind,location:locationPayload(fix)});
   if(S.camera!==camera)return;
   if(result.allowed!==true)throw new FormError('Lokasi belum dapat dikonfirmasi. Coba lagi.',503);
  }catch(error){if(S.camera===camera)captureFailure(error);return;}
@@ -355,6 +409,11 @@ function captureFailure(error){
  const code=error.details?.code;
  if(error.status===403&&code==='NOT_DIRECT_SUPERVISOR'){notAllowed(error);return;}
  if(error.status===403&&code==='SHARED_RETIRED'){S.attempt=null;retiredShared(S.context?.device);return;}
+ // Urutan MASUK/PULANG ditolak server (misalnya sudah diabsenkan dari HP atasan saat layar ini terbuka).
+ if(error.status===409&&orderRefusals.includes(code)){
+  S.attempt=null;
+  message('Absen tidak dicatat',error.message,{tone:'warn',back:home,actions:'<button class="primary wide" data-action="home">Lihat status terbaru</button>'});return;
+ }
  if(error.status===403&&['OUTSIDE_FORBIDDEN','NO_ACTIVE_POINT'].includes(code)){
   // Di luar radius bisa karena GPS melenceng sesaat. Pegawai boleh mengecek lokasi lagi tanpa
   // mengulang dari awal; selfie yang sudah dikonfirmasi dikirim ulang dengan kunci yang sama.
@@ -463,6 +522,7 @@ app.addEventListener('click',async event=>{
  const action=el.dataset.action;
  try{
   if(action==='home'){S.retry=null;await home();return;}
+  if(action==='refresh-person'){await refreshPersonHome();return;}
   if(action==='retry'){const retry=S.retry;S.retry=null;if(retry)await retry();else await home();return;}
   if(action==='install'){if(S.install){S.install.prompt();await S.install.userChoice.catch(()=>{});S.install=null;el.hidden=true;}return;}
   if(action==='register'){el.disabled=true;await registerAndContinue('register',{token:el.dataset.token});return;}
@@ -497,5 +557,9 @@ app.addEventListener('submit',async event=>{
  await registration({kind:match[1],token:match[2]});
 });
 window.addEventListener('hashchange',()=>{const link=readFragment();if(link)registration(link);});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&S.camera?.stream&&!S.attempt?.photo){stopCapture();home();}});
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden){refreshPersonHome({quiet:true});return;}
+ if(S.camera?.stream&&!S.attempt?.photo){stopCapture();home();}
+});
+window.addEventListener('pageshow',event=>{if(event.persisted)refreshPersonHome({quiet:true});});
 start().catch(error=>failure(error,()=>start()));

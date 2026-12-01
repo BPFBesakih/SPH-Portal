@@ -4,22 +4,25 @@
    kontras tinggi, bahasa Indonesia.
    ========================================================= */
 :root{
+  --marun:#7B1E34;
+  --marun-tua:#581426;
+  --marun-muda:#F5E9EC;
   --hijau:#0B5D3B;
   --hijau-tua:#084229;
   --hijau-muda:#E7F3EC;
   --emas:#C8942B;
   --merah:#B3261E;
   --merah-muda:#FCEBEA;
-  --abu:#5C6360;
-  --abu-muda:#EDEFEE;
-  --garis:#D6DBD8;
-  --teks:#12211A;
-  --bg:#F6F8F7;
+  --abu:#5E5558;
+  --abu-muda:#F1EDEE;
+  --garis:#DBD3D5;
+  --teks:#171415;
+  --bg:#F8F6F6;
   --putih:#FFFFFF;
   --radius:16px;
   --tap:56px;
-  --shadow:0 2px 10px rgba(8,66,41,.10);
-  --shadow-lg:0 8px 28px rgba(8,66,41,.18);
+  --shadow:0 2px 10px rgba(88,20,38,.10);
+  --shadow-lg:0 8px 28px rgba(88,20,38,.18);
 }
 
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -45,7 +48,7 @@ svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:2.4;stroke
   height:calc(64px + env(safe-area-inset-top));
   padding:env(safe-area-inset-top) 12px 0;
   display:flex; align-items:center; gap:8px;
-  background:var(--hijau); color:#fff; box-shadow:var(--shadow);
+  background:var(--marun); color:#fff; box-shadow:var(--shadow);
 }
 .appbar h1{font-size:19px;margin:0;flex:1;font-weight:700;letter-spacing:.2px}
 .iconbtn{
@@ -73,7 +76,7 @@ svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:2.4;stroke
   animation:slide .2s ease-out; overflow-y:auto;
 }
 @keyframes slide{from{transform:translateX(-100%)}}
-.drawer-head{display:flex;align-items:center;gap:12px;padding:20px 18px;background:var(--hijau);color:#fff}
+.drawer-head{display:flex;align-items:center;gap:12px;padding:20px 18px;background:var(--marun);color:#fff}
 .drawer-head small{display:block;opacity:.85;font-size:13px}
 .logo{font-size:34px;line-height:1}
 .logo.big{font-size:64px;text-align:center}
@@ -83,7 +86,7 @@ svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:2.4;stroke
   font-size:17px; font-weight:600; color:var(--teks); text-align:left; cursor:pointer;
   border-bottom:1px solid var(--abu-muda);
 }
-.navitem:active{background:var(--hijau-muda)}
+.navitem:active{background:var(--marun-muda)}
 .navitem .ni{font-size:24px;width:32px;text-align:center}
 .drawer-foot{margin-top:auto;padding:16px 18px;border-top:1px solid var(--garis)}
 .mini{font-size:13px;color:var(--abu)}
@@ -94,7 +97,7 @@ main{max-width:640px;margin:0 auto;padding:16px 16px calc(28px + env(safe-area-i
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
 
 /* ------------------------- Hero / Home ------------------------- */
-.hero{background:linear-gradient(140deg,var(--hijau),var(--hijau-tua));color:#fff;
+.hero{background:linear-gradient(140deg,var(--marun),var(--marun-tua));color:#fff;
   border-radius:var(--radius);padding:18px;box-shadow:var(--shadow)}
 .hero .lbl{color:rgba(255,255,255,.9)}
 .hero .bigselect{background:rgba(255,255,255,.96)}
@@ -119,7 +122,7 @@ main{max-width:640px;margin:0 auto;padding:16px 16px calc(28px + env(safe-area-i
 .bigbutton .bb-text{display:flex;flex-direction:column;line-height:1.25}
 .bigbutton .bb-text strong{font-size:18px}
 .bigbutton .bb-text small{font-size:14px;opacity:.75}
-.bigbutton.primary{background:var(--hijau);color:#fff}
+.bigbutton.primary{background:var(--marun);color:#fff}
 .bigbutton.ghost{background:var(--putih);border-color:var(--garis);box-shadow:none}
 .bigbutton.danger{background:var(--merah-muda);color:var(--merah);border-color:#F3C9C6;box-shadow:none}
 .bigbutton.compact{min-height:56px;justify-content:center;text-align:center;padding:12px 22px;width:auto}
@@ -140,13 +143,13 @@ main{max-width:640px;margin:0 auto;padding:16px 16px calc(28px + env(safe-area-i
   color:var(--teks);background:var(--putih);border:2px solid var(--garis);border-radius:12px;
 }
 .bigtext{min-height:auto;resize:vertical}
-.bigselect:focus,.bigtext:focus{outline:none;border-color:var(--hijau);box-shadow:0 0 0 3px var(--hijau-muda)}
-select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230B5D3B' stroke-width='3' stroke-linecap='round'><path d='M6 9l6 6 6-6'/></svg>");
+.bigselect:focus,.bigtext:focus{outline:none;border-color:var(--marun);box-shadow:0 0 0 3px var(--marun-muda)}
+select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237B1E34' stroke-width='3' stroke-linecap='round'><path d='M6 9l6 6 6-6'/></svg>");
   background-repeat:no-repeat;background-position:right 14px center;background-size:22px;padding-right:46px}
 .duakolom{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .sublbl{display:block;font-size:14px;font-weight:600;color:var(--abu);margin-bottom:4px}
 
-.picked{background:var(--hijau-muda);border-radius:12px;padding:10px 14px;font-size:15px;font-weight:600;color:var(--hijau-tua)}
+.picked{background:var(--marun-muda);border-radius:12px;padding:10px 14px;font-size:15px;font-weight:600;color:var(--marun-tua)}
 
 /* Daftar saran nama guide (pengganti <datalist>). Seperti pemilih nama
    formulir coaching/patroli: menyatu di bawah kotak nama, bukan melayang
@@ -158,8 +161,8 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
   min-height:var(--tap);padding:9px 14px;border:0;border-top:1px solid var(--abu-muda);
   background:var(--putih);font-family:inherit;text-align:left;color:var(--teks);cursor:pointer}
 .saran-item:first-child{border-top:0}
-.saran-item:active,.saran-item.aktif{background:var(--hijau-muda)}
-@media(hover:hover){.saran-item:hover{background:var(--hijau-muda)}}
+.saran-item:active,.saran-item.aktif{background:var(--marun-muda)}
+@media(hover:hover){.saran-item:hover{background:var(--marun-muda)}}
 .saran-nama{font-size:17px;font-weight:700;line-height:1.3;overflow-wrap:anywhere}
 .saran-meta{font-size:14px;line-height:1.3;color:var(--abu)}
 
@@ -195,7 +198,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 .laporan[open] summary{margin-bottom:6px}
 .laporan .bigselect{margin-bottom:10px}
 .petugasbox{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:8px;
-  background:var(--hijau-muda);border-radius:12px;padding:8px 12px;color:var(--hijau-tua)}
+  background:var(--marun-muda);border-radius:12px;padding:8px 12px;color:var(--marun-tua)}
 .petugasbox .sublbl{flex-basis:100%;margin:0}
 .petugasbox .bigselect{flex:1 1 100%}
 .petugasbox .chip{min-height:44px}
@@ -204,12 +207,12 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 .stepper{display:flex;align-items:center;gap:0;border:2px solid var(--garis);
   border-radius:14px;overflow:hidden}
 .stepbtn{min-width:60px;min-height:52px;border:0;background:var(--putih);
-  font-family:inherit;font-size:26px;font-weight:700;color:var(--hijau);
+  font-family:inherit;font-size:26px;font-weight:700;color:var(--marun);
   cursor:pointer;line-height:1}
-.stepbtn:active{background:var(--hijau-muda)}
+.stepbtn:active{background:var(--marun-muda)}
 .stepbtn[disabled]{color:var(--garis);pointer-events:none}
 .stepnilai{min-width:56px;min-height:52px;display:grid;place-items:center;
-  font-size:22px;font-weight:800;background:var(--hijau-muda);color:var(--hijau-tua);
+  font-size:22px;font-weight:800;background:var(--marun-muda);color:var(--marun-tua);
   border-left:2px solid var(--garis);border-right:2px solid var(--garis)}
 .stepnilai.minus{background:var(--merah-muda);color:var(--merah)}
 .stepnilai.plus{background:#FFF6E0;color:#7A5410}
@@ -219,7 +222,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 .patokan{margin:6px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px;
   font-size:14px;color:var(--abu)}
 .patokan li{padding:6px 10px;border-radius:10px;border-left:4px solid transparent;line-height:1.35}
-.patokan li.aktif{background:var(--hijau-muda);border-left-color:var(--hijau);color:var(--teks)}
+.patokan li.aktif{background:var(--marun-muda);border-left-color:var(--marun);color:var(--teks)}
 .patokan li[data-patokan="minus"].aktif{background:var(--merah-muda);border-left-color:var(--merah)}
 .patokan li[data-patokan="plus"].aktif{background:#FFF6E0;border-left-color:var(--emas)}
 .patokan-peringatan{margin:4px 0 0;padding:8px 10px;border-radius:10px;font-size:14px;font-weight:600;
@@ -257,7 +260,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 .chip{min-height:48px;padding:0 18px;border-radius:999px;border:2px solid var(--garis);
   background:var(--putih);font-family:inherit;font-size:15px;font-weight:600;
   color:var(--abu);cursor:pointer;white-space:nowrap}
-.chip.active{background:var(--hijau);border-color:var(--hijau);color:#fff}
+.chip.active{background:var(--marun);border-color:var(--marun);color:#fff}
 /* Tombol "Coba lagi" pada entri yang ditahan. Tetap >=48px seperti chip lain
    (AC-7), tapi dibedakan warnanya supaya tidak tertukar dengan filter. */
 .retrybtn{margin-top:10px;border-color:var(--emas);background:#FFF6E0;font-size:15px}
@@ -276,7 +279,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 .switch span{position:absolute;inset:0;background:var(--garis);border-radius:999px;transition:.18s;cursor:pointer}
 .switch span::after{content:"";position:absolute;top:4px;left:4px;width:30px;height:30px;
   border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 4px rgba(0,0,0,.3)}
-.switch input:checked + span{background:var(--hijau)}
+.switch input:checked + span{background:var(--marun)}
 .switch input:checked + span::after{transform:translateX(26px)}
 
 .aktifbox{background:var(--hijau-muda);border:1px solid #BFE0CD;border-radius:12px;
@@ -295,7 +298,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 
 .storagebox{background:var(--putih);border:1px solid var(--garis);border-radius:var(--radius);padding:14px 16px}
 .storagebar{height:12px;background:var(--abu-muda);border-radius:999px;overflow:hidden;margin-bottom:8px}
-.storagebar i{display:block;height:100%;width:0;background:var(--hijau);transition:width .3s}
+.storagebar i{display:block;height:100%;width:0;background:var(--marun);transition:width .3s}
 .storagebar.full i{background:var(--merah)}
 
 /* ------------------------- Tentang ------------------------- */
@@ -306,7 +309,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 .checklist li::before{content:"✅";position:absolute;left:0}
 
 /* ------------------------- Tutorial ------------------------- */
-.tutorial{position:fixed;inset:0;z-index:60;background:rgba(8,66,41,.94);
+.tutorial{position:fixed;inset:0;z-index:60;background:rgba(88,20,38,.94);
   display:grid;place-items:center;padding:24px}
 .tut-card{background:var(--putih);border-radius:24px;padding:28px 24px;max-width:420px;width:100%;text-align:center}
 .tut-step{font-size:64px;line-height:1}
@@ -314,7 +317,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 .tut-card p{font-size:17px;color:var(--abu);margin:0 0 20px;line-height:1.5}
 .tut-dots{display:flex;justify-content:center;gap:8px;margin-bottom:20px}
 .tut-dots i{width:10px;height:10px;border-radius:50%;background:var(--garis)}
-.tut-dots i.on{background:var(--hijau);width:26px;border-radius:999px}
+.tut-dots i.on{background:var(--marun);width:26px;border-radius:999px}
 .tut-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
 
 /* ------------------------- Toast ------------------------- */
@@ -338,7 +341,7 @@ select.bigselect{appearance:none;background-image:url("data:image/svg+xml;utf8,<
 @media(prefers-reduced-motion:reduce){*{animation:none !important;transition:none !important}}
 
 /* ---------------- Tautan pos (SPH-Portal) ---------------- */
-.posbadge{font-size:20px;font-weight:800;line-height:1.3;padding:12px 14px;border-radius:12px;background:var(--hijau-muda);color:var(--hijau-tua)}
+.posbadge{font-size:20px;font-weight:800;line-height:1.3;padding:12px 14px;border-radius:12px;background:var(--marun-muda);color:var(--marun-tua)}
 .hero .posbadge{background:rgba(255,255,255,.14);color:#fff;padding:8px 0;background:none}
 .hero .bigselect{margin-top:8px}
 .notice.bahaya{background:var(--merah-muda);border-color:var(--merah)}

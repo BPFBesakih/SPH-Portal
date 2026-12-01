@@ -4,6 +4,8 @@ import {Buffer} from 'node:buffer';
 import {createHash, webcrypto} from 'node:crypto';
 export const attendanceRules = Object.freeze({
   sessionHours: 16,
+  checkoutHours: 9,
+  nightCheckInFromHour: 18,
   radiusDefault: 100,
   radiusMin: 20,
   radiusMax: 1000,
@@ -161,22 +163,43 @@ export async function verifySignature(publicKeyText, message, signature) {
     return false;
   }
 }
-export function dayStatus({events = [], corrections = [], note = null, leave = null, nowMs = Date.now()}) {
+export function checkoutHoursFor({anywhere = false, nightShiftPosition = false, since}) {
+  if (anywhere) return attendanceRules.sessionHours;
+  const hour = new Date(Date.parse(since) + 8 * 3600000).getUTCHours();
+  if (nightShiftPosition && hour >= attendanceRules.nightCheckInFromHour) return attendanceRules.sessionHours;
+  return attendanceRules.checkoutHours;
+}
+export const withinCheckout = (since, hours, nowMs) => {
+  const t = Date.parse(since);
+  return t <= nowMs && Math.floor(nowMs / 60000) * 60000 <= t + hours * 3600000;
+};
+export function effectiveAttendance(events, corrections) {
   const voided = new Set(corrections.filter(c => c.void_event_id).map(c => c.void_event_id));
   const live = events.filter(e => !voided.has(e.id)).sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
-  const ins = live.filter(e => e.kind === 'IN'), outs = live.filter(e => e.kind === 'OUT');
+  const firstIn = live.find(e => e.kind === 'IN'), lastOut = live.findLast(e => e.kind === 'OUT');
   let correctedIn = null, correctedOut = null;
   for (const c of [...corrections].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
     if (c.in_at) correctedIn = c.in_at;
     if (c.out_at) correctedOut = c.out_at;
   }
-  const inAt = correctedIn || ins[0]?.recorded_at || null;
-  let outAt = correctedOut || outs.at(-1)?.recorded_at || null;
+  return {
+    live,
+    firstIn,
+    lastOut,
+    inAt: correctedIn || firstIn?.recorded_at || null,
+    outAt: correctedOut || lastOut?.recorded_at || null,
+    correctedOut,
+    corrected: Boolean(correctedIn || correctedOut || voided.size)
+  };
+}
+export function dayStatus({events = [], corrections = [], note = null, leave = null, nowMs = Date.now(), checkoutHours = () => attendanceRules.sessionHours}) {
+  const {live, inAt, corrected, outAt: effectiveOut} = effectiveAttendance(events, corrections);
+  let outAt = effectiveOut;
   if (inAt && outAt && outAt <= inAt) outAt = null;
   const flags = new Set();
   for (const e of live) for (const f of parseFlags(e.flags)) flags.add(f);
   let status;
-  if (inAt && outAt) status = 'HADIR'; else if (inAt) status = nowMs - Date.parse(inAt) <= attendanceRules.sessionHours * 3600000 ? 'BELUM_PULANG' : 'TANPA_PULANG'; else if (outAt) status = 'TANPA_MASUK'; else if (leave) status = 'CUTI'; else if (note) status = note.kind; else status = 'TIDAK_ADA_CATATAN';
+  if (inAt && outAt) status = 'HADIR'; else if (inAt) status = withinCheckout(inAt, checkoutHours(inAt), nowMs) ? 'BELUM_PULANG' : 'TANPA_PULANG'; else if (outAt) status = 'TANPA_MASUK'; else if (leave) status = 'CUTI'; else if (note) status = note.kind; else status = 'TIDAK_ADA_CATATAN';
   if (inAt) flags.delete('TANPA_MASUK'); else if (outAt) flags.add('TANPA_MASUK');
   if (status === 'TANPA_PULANG') flags.add('TANPA_PULANG');
   if (leave && (inAt || outAt)) flags.add('SAAT_CUTI');
@@ -186,7 +209,7 @@ export function dayStatus({events = [], corrections = [], note = null, leave = n
     out_at: outAt,
     minutes: inAt && outAt ? Math.round((Date.parse(outAt) - Date.parse(inAt)) / 60000) : null,
     flags: [...flags],
-    corrected: Boolean(correctedIn || correctedOut || voided.size),
+    corrected,
     event_ids: live.map(e => e.id),
     note: note ? {
       id: note.id,
@@ -196,7 +219,7 @@ export function dayStatus({events = [], corrections = [], note = null, leave = n
     leave_type: leave?.leave_type || null
   };
 }
-export function buildRecap({employees, events = [], corrections = [], notes = [], leaveDays = [], from, to, nowMs = Date.now()}) {
+export function buildRecap({employees, events = [], corrections = [], notes = [], leaveDays = [], from, to, nowMs = Date.now(), checkoutLimit = null}) {
   const key = (employeeId, day) => `${employeeId}\0${day}`;
   const group = (rows, field = 'work_date') => {
     const map = new Map();
@@ -232,7 +255,10 @@ export function buildRecap({employees, events = [], corrections = [], notes = []
         corrections: byCorrections.get(k) || [],
         note: byNotes.get(k) || null,
         leave: byLeave.get(k)?.[0] || null,
-        nowMs
+        nowMs,
+        ...checkoutLimit ? {
+          checkoutHours: inAt => checkoutLimit(e.id, inAt)
+        } : {}
       });
       if (presentStatuses.includes(result.status)) summary.hadir++;
       if (result.status === 'TANPA_PULANG') summary.tanpa_pulang++;

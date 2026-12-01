@@ -96,8 +96,10 @@ function render(){
  const list=tabs();
  if(!list.length)return `${head('Absensi','Absen harian pegawai dengan selfie dan lokasi.')}<div class="notice">${icon('people')}<div><strong>Belum ada data absensi untuk akun ini</strong><p>Akun ini belum terhubung dengan profil pegawai dan tidak memegang izin Absensi. Hubungi SDM bila perlu.</p></div></div>`;
  const body={today:todayTab,recap:recapTab,schedule:scheduleTab,'shift-options':shiftOptionsTab,review:reviewTab,devices:devicesTab,points:pointsTab,mine:mineTab}[A.tab]();
- return `${head('Absensi','Absen harian lewat HP terdaftar dengan GPS dan selfie.',headerActions())}
+ return `<div class="attendance-intro"><div class="attendance-intro-layout">
+ ${head('Absensi','Absen harian lewat HP terdaftar dengan GPS dan selfie.',headerActions())}
  ${attendanceNav(list)}
+ </div></div>
  <div id="attendance-content">${body}</div>
  <footer class="page-footer"><span>SPH Portal · Absensi</span><span>Waktu operasional WITA</span></footer>`;
 }

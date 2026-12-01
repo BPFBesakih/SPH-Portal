@@ -9972,6 +9972,8 @@ var positionShiftGroups = [{
 }];
 var positionShiftPairs = positionShiftGroups.flatMap(({ positions, shifts }) => positions.flatMap((position) => shifts.map((shift) => [position, shift])));
 var rotatingPositions = new Set(positionShiftPairs.map(([code]) => code));
+var nightShiftCode = "30003";
+var nightShiftPositions = Object.freeze([...new Set(positionShiftPairs.filter(([, shift]) => shift === nightShiftCode).map(([code]) => code))]);
 async function loadFixedSchedules(db, from, to, employeeId = null) {
   if (!await scheduleTablesReady(db)) return null;
   const placements = await all(db, `SELECT ep.employee_id, CAST(ep.valid_from AS TEXT) AS valid_from,
@@ -10092,6 +10094,8 @@ async function has(db, user, permission) {
 // supabase/functions/_shared/portal/attendance-rules.mjs
 var attendanceRules = Object.freeze({
   sessionHours: 16,
+  checkoutHours: 9,
+  nightCheckInFromHour: 18,
   radiusDefault: 100,
   radiusMin: 20,
   radiusMax: 1e3,
@@ -10162,23 +10166,44 @@ var parseFlags = (value) => {
     return [];
   }
 };
-function dayStatus({ events = [], corrections = [], note = null, leave = null, nowMs = Date.now() }) {
+function checkoutHoursFor({ anywhere = false, nightShiftPosition = false, since }) {
+  if (anywhere) return attendanceRules.sessionHours;
+  const hour = new Date(Date.parse(since) + 8 * 36e5).getUTCHours();
+  if (nightShiftPosition && hour >= attendanceRules.nightCheckInFromHour) return attendanceRules.sessionHours;
+  return attendanceRules.checkoutHours;
+}
+var withinCheckout = (since, hours, nowMs) => {
+  const t = Date.parse(since);
+  return t <= nowMs && Math.floor(nowMs / 6e4) * 6e4 <= t + hours * 36e5;
+};
+function effectiveAttendance(events, corrections) {
   const voided = new Set(corrections.filter((c) => c.void_event_id).map((c) => c.void_event_id));
   const live = events.filter((e) => !voided.has(e.id)).sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
-  const ins = live.filter((e) => e.kind === "IN"), outs = live.filter((e) => e.kind === "OUT");
+  const firstIn = live.find((e) => e.kind === "IN"), lastOut = live.findLast((e) => e.kind === "OUT");
   let correctedIn = null, correctedOut = null;
   for (const c of [...corrections].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
     if (c.in_at) correctedIn = c.in_at;
     if (c.out_at) correctedOut = c.out_at;
   }
-  const inAt = correctedIn || ins[0]?.recorded_at || null;
-  let outAt = correctedOut || outs.at(-1)?.recorded_at || null;
+  return {
+    live,
+    firstIn,
+    lastOut,
+    inAt: correctedIn || firstIn?.recorded_at || null,
+    outAt: correctedOut || lastOut?.recorded_at || null,
+    correctedOut,
+    corrected: Boolean(correctedIn || correctedOut || voided.size)
+  };
+}
+function dayStatus({ events = [], corrections = [], note = null, leave = null, nowMs = Date.now(), checkoutHours = () => attendanceRules.sessionHours }) {
+  const { live, inAt, corrected, outAt: effectiveOut } = effectiveAttendance(events, corrections);
+  let outAt = effectiveOut;
   if (inAt && outAt && outAt <= inAt) outAt = null;
   const flags = /* @__PURE__ */ new Set();
   for (const e of live) for (const f of parseFlags(e.flags)) flags.add(f);
   let status;
   if (inAt && outAt) status = "HADIR";
-  else if (inAt) status = nowMs - Date.parse(inAt) <= attendanceRules.sessionHours * 36e5 ? "BELUM_PULANG" : "TANPA_PULANG";
+  else if (inAt) status = withinCheckout(inAt, checkoutHours(inAt), nowMs) ? "BELUM_PULANG" : "TANPA_PULANG";
   else if (outAt) status = "TANPA_MASUK";
   else if (leave) status = "CUTI";
   else if (note) status = note.kind;
@@ -10193,7 +10218,7 @@ function dayStatus({ events = [], corrections = [], note = null, leave = null, n
     out_at: outAt,
     minutes: inAt && outAt ? Math.round((Date.parse(outAt) - Date.parse(inAt)) / 6e4) : null,
     flags: [...flags],
-    corrected: Boolean(correctedIn || correctedOut || voided.size),
+    corrected,
     event_ids: live.map((e) => e.id),
     note: note ? {
       id: note.id,
@@ -10203,7 +10228,7 @@ function dayStatus({ events = [], corrections = [], note = null, leave = null, n
     leave_type: leave?.leave_type || null
   };
 }
-function buildRecap({ employees, events = [], corrections = [], notes = [], leaveDays: leaveDays2 = [], from, to, nowMs = Date.now() }) {
+function buildRecap({ employees, events = [], corrections = [], notes = [], leaveDays: leaveDays2 = [], from, to, nowMs = Date.now(), checkoutLimit = null }) {
   const key = (employeeId, day) => `${employeeId}\0${day}`;
   const group = (rows, field = "work_date") => {
     const map = /* @__PURE__ */ new Map();
@@ -10239,7 +10264,10 @@ function buildRecap({ employees, events = [], corrections = [], notes = [], leav
         corrections: byCorrections.get(k) || [],
         note: byNotes.get(k) || null,
         leave: byLeave.get(k)?.[0] || null,
-        nowMs
+        nowMs,
+        ...checkoutLimit ? {
+          checkoutHours: (inAt) => checkoutLimit(e.id, inAt)
+        } : {}
       });
       if (presentStatuses.includes(result.status)) summary.hadir++;
       if (result.status === "TANPA_PULANG") summary.tanpa_pulang++;
@@ -10295,7 +10323,7 @@ var attendanceFormLimits = Object.freeze({
     submit: 150
   }
 });
-var peopleSql = `SELECT e.id,e.full_name,e.is_active,ep.supervisor_employee_id,p.org_unit_id,p.name position_name,u.name unit_name
+var peopleSql = `SELECT e.id,e.full_name,e.is_active,ep.supervisor_employee_id,p.org_unit_id,p.name position_name,p.is_active position_active,u.name unit_name
  FROM employees e
  LEFT JOIN employee_placements ep ON ep.employee_id=e.id AND ep.is_primary=1 AND ep.valid_from<=? AND (ep.valid_to IS NULL OR ep.valid_to>=?)
  LEFT JOIN positions p ON p.id=ep.position_id LEFT JOIN org_units u ON u.id=p.org_unit_id`;
@@ -10346,6 +10374,24 @@ async function deviceView(db, d) {
       id: owner.org_unit_id,
       name: owner.unit_name
     } : null
+  };
+}
+async function checkoutLimits(db, { lock = false, employeeId = null } = {}) {
+  const anywhere = new Set((await outsideOfficePolicy(db, lock)).employee_ids);
+  const codes = nightShiftPositions.map(() => "?").join(",");
+  const placements = await all(db, `SELECT ep.employee_id,p.code,CAST(ep.valid_from AS TEXT) AS valid_from,CAST(ep.valid_to AS TEXT) AS valid_to
+  FROM employee_placements ep JOIN positions p ON p.id=ep.position_id
+  WHERE ep.is_primary=1 AND ep.employee_id IN (SELECT n.employee_id FROM employee_placements n JOIN positions np ON np.id=n.position_id
+   WHERE n.is_primary=1 AND np.code IN (${codes})${employeeId ? " AND n.employee_id=?" : ""})`, ...nightShiftPositions, ...employeeId ? [employeeId] : []);
+  const night = new Set(nightShiftPositions);
+  return (id, since) => {
+    const day = witaDate(Date.parse(since));
+    const current = placements.filter((p) => p.employee_id === id && p.valid_from <= day && (!p.valid_to || p.valid_to >= day));
+    return checkoutHoursFor({
+      anywhere: anywhere.has(id),
+      nightShiftPosition: current.length === 1 && night.has(current[0].code),
+      since
+    });
   };
 }
 var outsideOfficePolicyKey = "attendance_outside_office";
@@ -10674,11 +10720,38 @@ async function reviewItems(db, scope, from, to, nowMs) {
   const leave = new Set(data.leaveDays.map((l) => `${l.employee_id}\0${l.work_date}`));
   const reviews = new Map((await all(db, "SELECT r.*,u.username reviewer FROM attendance_reviews r JOIN attendance_events e ON e.id=r.event_id LEFT JOIN users u ON u.id=r.reviewed_by WHERE e.work_date>=? AND e.work_date<=?", from, to)).map((r) => [r.event_id, r]));
   const references = new Set((await all(db, "SELECT employee_id FROM attendance_reference_photos")).map((r) => r.employee_id));
+  const limit = await checkoutLimits(db);
+  const byDay = /* @__PURE__ */ new Map();
+  const dayKey = (row) => `${row.employee_id}\0${row.work_date}`;
+  for (const event of data.events) {
+    const key = dayKey(event);
+    if (!byDay.has(key)) byDay.set(key, {
+      events: [],
+      corrections: []
+    });
+    byDay.get(key).events.push(event);
+  }
+  for (const correction of data.corrections) byDay.get(dayKey(correction))?.corrections.push(correction);
+  for (const day of byDay.values()) {
+    const id = day.events[0].employee_id;
+    const result = dayStatus({
+      ...day,
+      nowMs,
+      checkoutHours: (inAt) => limit(id, inAt)
+    });
+    day.status = result.status;
+    day.inAt = result.in_at;
+  }
   const items = [];
   for (const e of data.events) {
     if (voided.has(e.id)) continue;
     const flags = new Set(parseFlags(e.flags));
-    if (e.kind === "IN" && !e.paired && nowMs - Date.parse(e.recorded_at) > attendanceRules.sessionHours * 36e5) flags.add("TANPA_PULANG");
+    const { status, inAt } = byDay.get(dayKey(e));
+    if (e.kind === "IN" && status === "TANPA_PULANG") flags.add("TANPA_PULANG");
+    if (e.kind === "OUT") {
+      if (status === "TANPA_MASUK") flags.add("TANPA_MASUK");
+      else if (inAt && String(e.recorded_at) > inAt) flags.delete("TANPA_MASUK");
+    }
     if (leave.has(`${e.employee_id}\0${e.work_date}`)) flags.add("SAAT_CUTI");
     if (references.has(e.employee_id)) flags.delete("TANPA_FOTO_ACUAN");
     if (!flags.size) continue;
@@ -10818,7 +10891,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
   if (p[1] === "today" && p.length === 2 && method === "GET") {
     const scope = await scopeOf(db, user, deps);
     const day = today(), ids = await filterUnit(db, scope, url), data = await loadRange(db, day, day, ids), owners = await ownerNames(db, data.events);
-    const calendar = await loadFixedSchedules(db, day, day);
+    const calendar = await loadFixedSchedules(db, day, day), limit = await checkoutLimits(db);
     const rows = [];
     for (const id of ids) {
       const person = scope.byId.get(id);
@@ -10828,7 +10901,8 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
         corrections: data.corrections.filter((c) => c.employee_id === id),
         note: data.notes.find((n) => n.employee_id === id) || null,
         leave: data.leaveDays.find((l) => l.employee_id === id) || null,
-        nowMs
+        nowMs,
+        checkoutHours: (inAt) => limit(id, inAt)
       });
       const last = events.find((e) => e.id === result.event_ids.at(-1));
       rows.push({
@@ -10856,7 +10930,8 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
       ...data,
       from: r.from,
       to: r.to,
-      nowMs
+      nowMs,
+      checkoutLimit: await checkoutLimits(db)
     });
     const detail = url?.searchParams.get("detail") === "1";
     if (detail) {
@@ -10885,7 +10960,10 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
       ...data,
       from: r.from,
       to: r.to,
-      nowMs
+      nowMs,
+      checkoutLimit: await checkoutLimits(db, {
+        employeeId: id
+      })
     });
     const calendar = await loadFixedSchedules(db, r.from, r.to, id);
     for (const day of recap.days) day.timing = arrivalTiming(calendar, id, day.date, day.in_at);
@@ -11082,7 +11160,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     }
     assert(inAt || outAt || voidId, "Isi jam masuk, jam pulang, atau pilih absen yang disisihkan.");
     return await tx(db, async () => {
-      if (voidId && typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.attendance:${b.employee_id}`);
+      if (typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.attendance:${b.employee_id}`);
       if (voidId) assert(!await one(db, "SELECT id FROM attendance_corrections WHERE void_event_id=? AND revoked_at IS NULL", voidId), "Absen ini sudah disisihkan.", 409);
       const row = await insert(db, "attendance_corrections", {
         employee_id: b.employee_id,
@@ -11113,8 +11191,8 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     const access = await targetAccess(db, user, deps, row.employee_id);
     if (!access.manager) assert(row.work_date >= shiftDay(today(), -attendanceRules.correctionDays), "Koreksi lama hanya dapat dicabut Pengelola Absensi.", 403);
     return await tx(db, async () => {
+      if (typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.attendance:${row.employee_id}`);
       if (row.void_event_id) {
-        if (typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.attendance:${row.employee_id}`);
         const replacement = await one(db, `SELECT p.out_event_id FROM attendance_events e JOIN attendance_current_pairs p ON p.in_event_id=e.pair_event_id
      WHERE e.id=? AND p.out_event_id<>e.id AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.id<>? AND c.revoked_at IS NULL)`, row.void_event_id, row.id);
         assert(!replacement, "Absen masuk ini sudah memiliki absen pulang pengganti. Sisihkan absen pengganti sebelum mencabut koreksi.", 409);

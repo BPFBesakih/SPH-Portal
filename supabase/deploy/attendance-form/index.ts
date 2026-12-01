@@ -372,6 +372,8 @@ var positionShiftGroups = [{
 }];
 var positionShiftPairs = positionShiftGroups.flatMap(({ positions, shifts }) => positions.flatMap((position) => shifts.map((shift) => [position, shift])));
 var rotatingPositions = new Set(positionShiftPairs.map(([code]) => code));
+var nightShiftCode = "30003";
+var nightShiftPositions = Object.freeze([...new Set(positionShiftPairs.filter(([, shift]) => shift === nightShiftCode).map(([code]) => code))]);
 async function loadFixedSchedules(db, from, to, employeeId = null) {
   if (!await scheduleTablesReady(db)) return null;
   const placements = await all(db, `SELECT ep.employee_id, CAST(ep.valid_from AS TEXT) AS valid_from,
@@ -466,6 +468,8 @@ import { Buffer as Buffer2 } from "node:buffer";
 import { createHash as createHash2, webcrypto } from "node:crypto";
 var attendanceRules = Object.freeze({
   sessionHours: 16,
+  checkoutHours: 9,
+  nightCheckInFromHour: 18,
   radiusDefault: 100,
   radiusMin: 20,
   radiusMax: 1e3,
@@ -519,7 +523,9 @@ var dayStatuses = Object.freeze({
   TIDAK_ADA_CATATAN: "Tidak ada catatan"
 });
 var presentStatuses = Object.freeze(["HADIR", "BELUM_PULANG", "TANPA_PULANG", "TANPA_MASUK"]);
+var DAY = 864e5;
 var witaDate = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 10);
+var shiftDay = (day, days) => new Date(Date.parse(day + "T00:00:00Z") + days * DAY).toISOString().slice(0, 10);
 function distanceMeters(lat1, lon1, lat2, lon2) {
   const r = 63710088e-1, rad = (d) => d * Math.PI / 180, dLat = rad(lat2 - lat1), dLon = rad(lon2 - lon1);
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
@@ -610,6 +616,35 @@ async function verifySignature(publicKeyText, message, signature) {
   } catch {
     return false;
   }
+}
+function checkoutHoursFor({ anywhere = false, nightShiftPosition = false, since }) {
+  if (anywhere) return attendanceRules.sessionHours;
+  const hour = new Date(Date.parse(since) + 8 * 36e5).getUTCHours();
+  if (nightShiftPosition && hour >= attendanceRules.nightCheckInFromHour) return attendanceRules.sessionHours;
+  return attendanceRules.checkoutHours;
+}
+var withinCheckout = (since, hours, nowMs) => {
+  const t = Date.parse(since);
+  return t <= nowMs && Math.floor(nowMs / 6e4) * 6e4 <= t + hours * 36e5;
+};
+function effectiveAttendance(events, corrections) {
+  const voided = new Set(corrections.filter((c) => c.void_event_id).map((c) => c.void_event_id));
+  const live = events.filter((e) => !voided.has(e.id)).sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
+  const firstIn = live.find((e) => e.kind === "IN"), lastOut = live.findLast((e) => e.kind === "OUT");
+  let correctedIn = null, correctedOut = null;
+  for (const c of [...corrections].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
+    if (c.in_at) correctedIn = c.in_at;
+    if (c.out_at) correctedOut = c.out_at;
+  }
+  return {
+    live,
+    firstIn,
+    lastOut,
+    inAt: correctedIn || firstIn?.recorded_at || null,
+    outAt: correctedOut || lastOut?.recorded_at || null,
+    correctedOut,
+    corrected: Boolean(correctedIn || correctedOut || voided.size)
+  };
 }
 
 // supabase/functions/_shared/portal/attendance-form.mjs
@@ -940,11 +975,80 @@ async function admitDeviceAction(db, action, deviceId) {
   };
 }
 var effectiveEvent = (alias) => `NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=${alias}.id AND c.revoked_at IS NULL)`;
-async function openIn(db, employeeId, nowMs) {
-  return await one(db, `SELECT * FROM attendance_events e WHERE e.employee_id=? AND e.kind='IN' AND e.recorded_at>=?
-  AND NOT EXISTS(SELECT 1 FROM attendance_current_pairs p WHERE p.in_event_id=e.id)
-  AND ${effectiveEvent("e")} ORDER BY e.recorded_at DESC,e.id DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR).toISOString()) || null;
+async function checkoutLimits(db, { lock = false, employeeId = null } = {}) {
+  const anywhere = new Set((await outsideOfficePolicy(db, lock)).employee_ids);
+  const codes = nightShiftPositions.map(() => "?").join(",");
+  const placements = await all(db, `SELECT ep.employee_id,p.code,CAST(ep.valid_from AS TEXT) AS valid_from,CAST(ep.valid_to AS TEXT) AS valid_to
+  FROM employee_placements ep JOIN positions p ON p.id=ep.position_id
+  WHERE ep.is_primary=1 AND ep.employee_id IN (SELECT n.employee_id FROM employee_placements n JOIN positions np ON np.id=n.position_id
+   WHERE n.is_primary=1 AND np.code IN (${codes})${employeeId ? " AND n.employee_id=?" : ""})`, ...nightShiftPositions, ...employeeId ? [employeeId] : []);
+  const night = new Set(nightShiftPositions);
+  return (id, since) => {
+    const day = witaDate(Date.parse(since));
+    const current = placements.filter((p) => p.employee_id === id && p.valid_from <= day && (!p.valid_to || p.valid_to >= day));
+    return checkoutHoursFor({
+      anywhere: anywhere.has(id),
+      nightShiftPosition: current.length === 1 && night.has(current[0].code),
+      since
+    });
+  };
 }
+async function attendanceOrder(db, employeeId, nowMs, lock = false) {
+  const today2 = witaDate(nowMs), days = [today2, shiftDay(today2, -1)];
+  const events = await all(db, `SELECT id,kind,work_date,recorded_at FROM attendance_events
+  WHERE employee_id=? AND work_date IN (?,?) ORDER BY recorded_at,id`, employeeId, ...days);
+  const corrections = await all(db, `SELECT work_date,in_at,out_at,void_event_id,created_at FROM attendance_corrections
+  WHERE employee_id=? AND work_date IN (?,?) AND revoked_at IS NULL ORDER BY created_at,id`, employeeId, ...days);
+  const limit = await checkoutLimits(db, {
+    lock,
+    employeeId
+  });
+  const [current, previous] = days.map((day) => {
+    const { firstIn, lastOut, inAt, correctedOut } = effectiveAttendance(events.filter((e) => e.work_date === day), corrections.filter((c) => c.work_date === day));
+    const checkedOut = Boolean(correctedOut || lastOut && inAt && (lastOut.recorded_at >= inAt || firstIn && lastOut.recorded_at >= firstIn.recorded_at));
+    return {
+      work_date: day,
+      since: inAt,
+      in_event_id: firstIn?.id || null,
+      checkedOut
+    };
+  });
+  const pending = [current, previous].filter((day) => day.since && !day.checkedOut);
+  const session = pending.find((day) => withinCheckout(day.since, limit(employeeId, day.since), nowMs)) || null;
+  const state = session ? "OPEN" : current.since ? "DONE" : "NONE";
+  const expiredDay = !session && !current.checkedOut && pending.find((day) => Date.parse(day.since) <= nowMs && (day === current || withinCheckout(day.since, attendanceRules.sessionHours, nowMs)));
+  const expired = Boolean(expiredDay);
+  const basis = session?.since || expiredDay?.since || current.since || new Date(nowMs).toISOString();
+  const checkoutHours = limit(employeeId, basis);
+  return {
+    state,
+    session,
+    checked_out: state === "DONE" && current.checkedOut,
+    expired,
+    checkout_hours: checkoutHours,
+    checkout_until: session ? new Date(Date.parse(session.since) + checkoutHours * HOUR).toISOString() : null,
+    allowed: {
+      IN: state === "NONE",
+      OUT: state === "OPEN"
+    }
+  };
+}
+function assertAttendanceOrder(order, kind) {
+  if (order.allowed[kind]) return;
+  if (kind === "IN") throw new AppError(409, order.state === "OPEN" ? "Absen MASUK sudah tercatat dan belum pulang. Yang bisa dilakukan sekarang absen PULANG." : "Absen MASUK hari ini sudah tercatat. Absen MASUK hanya sekali sehari.", {
+    code: "ALREADY_CHECKED_IN"
+  });
+  if (order.checked_out) throw new AppError(409, "Absen PULANG hari ini sudah tercatat. Bila jamnya keliru, minta atasan langsung mengoreksinya di portal.", {
+    code: "ALREADY_CHECKED_OUT"
+  });
+  if (order.expired) throw new AppError(409, `Batas absen PULANG (${order.checkout_hours} jam sejak absen masuk) sudah lewat. Minta atasan langsung mencatat jam pulang di portal.`, {
+    code: "CHECKOUT_EXPIRED"
+  });
+  throw new AppError(409, "Belum absen MASUK hari ini, jadi absen PULANG belum bisa. Bila lupa absen masuk, minta atasan langsung mencatat jam masuk di portal.", {
+    code: "NOT_CHECKED_IN"
+  });
+}
+var attendanceKind = (kind) => kind === "IN" || kind === "OUT" ? kind : null;
 var firstCheckInSql = (employee, day) => `SELECT i.id FROM attendance_events i
  WHERE i.employee_id=${employee} AND i.work_date=${day} AND i.kind='IN'
  AND ${effectiveEvent("i")}
@@ -1018,15 +1122,19 @@ async function personStatus(db, deviceId, employeeId, nowMs = Date.now()) {
   const { owner } = await activeDevice(db, deviceId);
   assert(typeof employeeId === "string" && employeeId.length <= 100, "Pilih nama terlebih dahulu.", 422);
   const person = await recordablePerson(db, owner, employeeId);
-  const open = await openIn(db, employeeId, nowMs);
+  const order = await attendanceOrder(db, employeeId, nowMs);
   const last = await one(db, `SELECT kind,recorded_at FROM attendance_events e WHERE employee_id=? AND work_date=? AND ${effectiveEvent("e")} ORDER BY recorded_at DESC,id DESC LIMIT 1`, employeeId, witaDate(nowMs));
   const own = owner.id === person.id;
-  const state = open ? "OPEN" : last?.kind === "OUT" ? "DONE" : "NONE";
   return {
     employee: personView(person),
-    suggested: open ? "OUT" : "IN",
-    state,
-    open_since: own ? open?.recorded_at || null : null,
+    suggested: order.allowed.OUT ? "OUT" : "IN",
+    state: order.state,
+    allowed: order.allowed,
+    checked_out: order.checked_out,
+    expired: order.expired,
+    checkout_hours: order.checkout_hours,
+    checkout_until: own ? order.checkout_until : null,
+    open_since: own ? order.session?.since || null : null,
     last_today: own ? last || null : null,
     server_time: new Date(nowMs).toISOString()
   };
@@ -1119,11 +1227,13 @@ async function checkAttendanceArea(db, input, lock = false) {
   }
   return match;
 }
-async function checkCaptureLocation(db, deviceId, payload) {
+async function checkCaptureLocation(db, deviceId, payload, nowMs = Date.now()) {
   const { owner } = await activeDevice(db, deviceId);
   const employeeId = payload.employee_id;
   assert(typeof employeeId === "string" && employeeId.length > 0 && employeeId.length <= 100, "Pilih nama terlebih dahulu.", 422);
   await recordablePerson(db, owner, employeeId);
+  const kind = attendanceKind(payload.kind);
+  if (kind) assertAttendanceOrder(await attendanceOrder(db, employeeId, nowMs), kind);
   await checkAttendanceArea(db, {
     employee_id: employeeId,
     location: checkedAttendanceLocation(payload.location)
@@ -1143,6 +1253,7 @@ async function prepareSubmission(db, deviceId, input, nowMs = Date.now()) {
     };
   }
   await recordablePerson(db, owner, input.employee_id);
+  assertAttendanceOrder(await attendanceOrder(db, input.employee_id, nowMs), input.kind);
   await checkAttendanceArea(db, input);
   return {
     duplicate: false
@@ -1156,8 +1267,10 @@ async function recordSubmission(db, deviceId, input, stored, nowMs = Date.now())
     return await receiptOf(db, dup, true);
   }
   const person = await recordablePerson(db, owner, input.employee_id);
+  const order = await attendanceOrder(db, person.id, nowMs, true);
+  assertAttendanceOrder(order, input.kind);
   const match = await checkAttendanceArea(db, input, true);
-  const recordedAt = new Date(nowMs).toISOString(), open = await openIn(db, person.id, nowMs);
+  const recordedAt = new Date(nowMs).toISOString(), session = input.kind === "OUT" ? order.session : null;
   const current = {
     recorded_at: recordedAt,
     latitude: input.location.latitude,
@@ -1170,14 +1283,13 @@ async function recordSubmission(db, deviceId, input, stored, nowMs = Date.now())
   else if (!match.within) flags.push("DI_LUAR_TITIK");
   if (input.location.accuracy > attendanceRules.accuracyLimit) flags.push("GPS_KURANG_AKURAT");
   if (jumped(previous, current)) flags.push("LOKASI_MELOMPAT");
-  if (input.kind === "OUT" && !open) flags.push("TANPA_MASUK");
   if (!await one(db, "SELECT id FROM attendance_reference_photos WHERE employee_id=?", person.id) && !await one(db, "SELECT id FROM attendance_events WHERE employee_id=? LIMIT 1", person.id)) flags.push("TANPA_FOTO_ACUAN");
   const row = await insert(db, "attendance_events", {
     employee_id: person.id,
     kind: input.kind,
     recorded_at: recordedAt,
-    work_date: input.kind === "OUT" && open ? open.work_date : witaDate(nowMs),
-    pair_event_id: input.kind === "OUT" && open ? open.id : null,
+    work_date: session ? session.work_date : witaDate(nowMs),
+    pair_event_id: session?.in_event_id || null,
     device_id: d.id,
     client_key: input.client_key,
     latitude: input.location.latitude,
@@ -1228,7 +1340,7 @@ async function attendanceFormRequest({ action, body, clientIp, runTx, photos, no
   if (action === "context") return await runTx(async (db) => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
   if (action === "search") return await runTx(async (db) => await searchPeople(db, auth.deviceId, auth.payload.query));
   if (action === "person") return await runTx(async (db) => await personStatus(db, auth.deviceId, auth.payload.employee_id, nowMs));
-  if (action === "check-location") return await runTx(async (db) => await checkCaptureLocation(db, auth.deviceId, auth.payload));
+  if (action === "check-location") return await runTx(async (db) => await checkCaptureLocation(db, auth.deviceId, auth.payload, nowMs));
   const input = checkSubmission(auth.payload);
   const pre = await runTx(async (db) => await prepareSubmission(db, auth.deviceId, input, nowMs));
   if (pre.duplicate) return pre.receipt;
