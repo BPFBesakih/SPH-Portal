@@ -2,9 +2,7 @@ import {createGpsWindow,loadDevice,saveDevice,forgetDevice,loadPending,savePendi
 
 // Halaman absen BP Besakih. Alur harian dibuat sesingkat mungkin untuk pegawai yang
 // belum terbiasa memakai HP: buka ikon → (pilih nama) → MASUK/PULANG → selfie.
-// Yang didaftarkan adalah HP pribadi. Pemilik HP absen untuk dirinya sendiri; pegawai lain
-// hanya bisa diabsenkan atasan langsungnya dari HP pribadi atasan itu (pegawai tanpa HP absen
-// di HP atasan langsungnya). HP bersama tidak dipakai lagi. Server memeriksa ulang semuanya.
+// HP pribadi dipakai untuk absen sendiri dan untuk bawahan yang diizinkan server.
 const app=document.querySelector('#app'),live=document.querySelector('#live');
 const S={device:null,context:null,person:null,status:null,install:null,camera:null,attempt:null,timers:new Set()};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -182,10 +180,9 @@ function inactive(status){
 function retiredShared(d){
  S.person=null;
  setLabel(d?.label?`HP bersama · ${d.label}`:'HP bersama');
- message('HP bersama tidak dipakai lagi','Absen untuk orang lain kini hanya bisa dilakukan atasan langsung dari HP pribadinya. Absen di HP sendiri, atau minta atasan langsung Anda mengabsenkan dari HP-nya.',
+ message('HP bersama tidak dipakai lagi','Absen di HP pribadi Anda, atau minta atasan yang berwenang mengabsenkan dari HP pribadinya.',
   {tone:'warn',actions:`<p class="muted small">Bila HP ini dipegang koordinator, minta SDM membuat tautan HP pribadi atas nama koordinator itu, lalu buka tautannya di HP ini.</p>${pasteBox()}<button class="ghost" data-action="forget">Hapus pendaftaran lama dari HP ini</button>`});
 }
-// Nama yang tidak boleh diabsenkan dari HP ini (bukan bawahan langsung pemilik HP).
 function notAllowed(error){
  S.person=null;S.attempt=null;
  message('Tidak bisa absen untuk nama ini',error.message,{tone:'warn',back:home,actions:'<button class="primary wide" data-action="home">Kembali</button>'});
@@ -221,8 +218,10 @@ async function home(){
  if(!S.person){inactive('REVOKED');return;}
  await personHome();
 }
-// Nama yang boleh dipilih di HP ini: pemilik dan bawahan langsungnya (grup "team" dari server).
+// Grup "team" berisi bawahan yang boleh diabsenkan dari HP ini.
 const team=()=>(S.context?.people||[]).filter(p=>p.group==='team');
+const teamHeading=()=>S.context?.indirect_reports?'Bawahan langsung dan tidak langsung':'Bawahan langsung';
+const teamAction=()=>S.context?.indirect_reports?'Absen untuk bawahan':'Absen untuk bawahan langsung';
 const choices=()=>{const d=S.context?.device;return [...(d?.owner?[d.owner]:[]),...team()];};
 async function personHome(){
  const d=S.context.device;
@@ -244,7 +243,7 @@ async function personHome(){
  const ownerHere=d.owner?.id===p.id,canPick=team().length>0;
  show(`<section class="screen">
   <p class="muted">${esc(witaDay(serverNow()))}</p>
-  <div class="card person"><span class="muted small">${ownerHere?'Absen sebagai':'Absen untuk bawahan langsung'}</span><span class="name">${esc(p.name)}</span><span class="role">${esc([p.position,p.unit].filter(Boolean).join(' · '))}</span>
+  <div class="card person"><span class="muted small">${ownerHere?'Absen sebagai':teamAction()}</span><span class="name">${esc(p.name)}</span><span class="role">${esc([p.position,p.unit].filter(Boolean).join(' · '))}</span>
    ${canPick?`<button class="ghost" data-action="pick">${ownerHere?'Absen untuk bawahan':'Ganti nama'}</button>`:''}</div>
   <div class="status ${open||today==='OPEN'?'ok':''}">${esc(statusText)}</div>
   ${S.context.points_ready?'':'<div class="status warn">Belum ada titik absen aktif. Hubungi Pengelola Absensi jika Anda perlu absen dari kantor.</div>'}
@@ -256,26 +255,25 @@ async function personHome(){
   ${standalone()?'':`<button class="ghost" data-action="install" data-install ${S.install?'':'hidden'}>Pasang ikon di layar utama</button>`}
  </section>`,true,ownerHere?null:picker);
 }
-// Daftar nama tidak memanggil pencarian server: semua nama yang boleh dipilih sudah dikirim
-// lewat `context` (pemilik + bawahan langsung), jadi saringan cukup dilakukan di HP.
+// Daftar nama dari `context` disaring langsung di HP.
 function pickerLists(query){
  const q=query.trim().toLowerCase(),owner=S.context.device.owner;
  const section=(title,list)=>list.length?`<p class="group">${esc(title)}</p><ul class="list">${list.map(p=>`<li><button data-action="choose" data-id="${esc(p.id)}">${esc(p.name)}<small>${esc([p.position,p.unit].filter(Boolean).join(' · '))}</small></button></li>`).join('')}</ul>`:'';
  const match=p=>!q||p.name.toLowerCase().includes(q);
- const html=section('Saya',owner&&match(owner)?[owner]:[])+section('Bawahan langsung',team().filter(match));
- return html||'<p class="muted">Nama tidak ada di daftar bawahan langsung Anda.</p>';
+ const html=section('Saya',owner&&match(owner)?[owner]:[])+section(teamHeading(),team().filter(match));
+ return html||'<p class="muted">Nama tidak ada di daftar bawahan Anda.</p>';
 }
 function picker(){
  show(`<section class="screen">
   <h1>Absen untuk siapa?</h1>
-  <p class="muted small">Dari HP ini Anda bisa absen untuk diri sendiri dan untuk bawahan langsung Anda. Pegawai lain absen di HP sendiri atau di HP atasan langsungnya.</p>
+  <p class="muted small">Dari HP ini Anda bisa absen untuk diri sendiri dan ${S.context.indirect_reports?'seluruh bawahan dalam urusan Anda.':'bawahan langsung Anda.'}</p>
   ${team().length>6?'<label class="field">Cari nama<input type="search" data-search autocomplete="off" placeholder="Ketik nama"></label>':''}
   <div data-lists>${pickerLists('')}</div>
  </section>`,false,home);
 }
 function confirmPerson(person){
  show(`<section class="screen">
-  <h1>Absen untuk bawahan langsung</h1>
+  <h1>${teamAction()}</h1>
   <div class="card person"><span class="name">${esc(person.name)}</span><span class="role">${esc([person.position,person.unit].filter(Boolean).join(' · '))}</span></div>
   <p class="lead">Benar? Pastikan orangnya sendiri yang berfoto.</p>
   <button class="primary wide" data-action="confirm-person" data-id="${esc(person.id)}">Ya, benar</button>
