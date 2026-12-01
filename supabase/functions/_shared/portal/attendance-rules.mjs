@@ -4,6 +4,7 @@ import {Buffer} from 'node:buffer';
 import {createHash, webcrypto} from 'node:crypto';
 export const attendanceRules = Object.freeze({
   sessionHours: 16,
+  checkoutHours: 9,
   radiusDefault: 100,
   radiusMin: 20,
   radiusMax: 1000,

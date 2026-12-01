@@ -210,7 +210,7 @@ try{
     const located=await call('check-location',{employee_id:people.boss.id,kind:'OUT',location:submission(people.boss).location});
     assert.deepEqual([located.status,located.data.details?.code],[409,'NOT_CHECKED_IN'],'ditolak sebelum kamera dibuka');
     const status=await call('person',{employee_id:people.guard.id});
-    assert.deepEqual([status.data.result.state,status.data.result.allowed,status.data.result.suggested],['OPEN',{IN:false,OUT:true},'OUT']);
+    assert.deepEqual([status.data.result.state,status.data.result.allowed,status.data.result.suggested,status.data.result.checkout_hours],['OPEN',{IN:false,OUT:true},'OUT',9]);
     assert.equal(driveCalls.length,0,'penolakan urutan tidak mengunggah selfie');assert.equal(background.length,0);
   });
   await check('a failure after upload deletes the Drive file again',async()=>{

@@ -10,8 +10,8 @@ const witaTime=ms=>new Intl.DateTimeFormat('id-ID',{hour:'2-digit',minute:'2-dig
 const witaDay=ms=>new Intl.DateTimeFormat('id-ID',{weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Makassar'}).format(new Date(ms));
 const kindLabel={IN:'MASUK',OUT:'PULANG'};
 const witaDateKey=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
-// Sama dengan attendanceRules.sessionHours dan kode penolakan urutan di lib/attendance-form.mjs.
-const SESSION_HOURS=16,orderRefusals=['ALREADY_CHECKED_IN','NOT_CHECKED_IN','ALREADY_CHECKED_OUT','CHECKOUT_EXPIRED'];
+// Sama dengan kode penolakan urutan di lib/attendance-form.mjs.
+const orderRefusals=['ALREADY_CHECKED_IN','NOT_CHECKED_IN','ALREADY_CHECKED_OUT','CHECKOUT_EXPIRED'];
 const isIos=/iPhone|iPad|iPod/.test(navigator.userAgent);
 const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function say(text){live.textContent='';setTimeout(()=>{live.textContent=text;},30);}
@@ -242,16 +242,21 @@ async function personHome(){
  // Sejak 1 Des 2026 server mengirim `allowed`: MASUK sekali sehari, PULANG hanya sesudah MASUK
  // dan sekali saja. Tombol yang tidak boleh dinonaktifkan. Server lama tanpa `allowed`
  // tetap memakai tombol yang disarankan beserta konfirmasinya.
- const allowed=S.status.allowed||null,expired=today==='DONE'&&allowed&&!S.status.checked_out;
+ // Batas absen pulang (9 jam sejak masuk; 16 jam bagi pemegang izin absen di luar area) dikirim
+ // server: `checkout_hours` untuk semua, jam `checkout_until` hanya untuk pemilik HP sendiri.
+ const allowed=S.status.allowed||null,hours=S.status.checkout_hours||16,until=S.status.checkout_until;
+ const expired=Boolean(allowed)&&!allowed.OUT&&!S.status.checked_out&&(S.status.expired??today==='DONE');
  const since=open?`${witaDateKey(Date.parse(open))===witaDateKey(serverNow())?'':'kemarin '}pukul ${witaTime(Date.parse(open))}`:'';
- const statusText=open?`Sudah absen masuk ${since}. Sekarang absen pulang.`
-  :today==='OPEN'?'Sudah absen masuk. Sekarang absen pulang.'
-  :expired?`Sudah absen masuk hari ini, tetapi batas absen pulang ${SESSION_HOURS} jam sudah lewat. Minta atasan langsung mencatat jam pulang di portal.`
+ const deadline=until?` Absen pulang paling lambat pukul ${witaTime(Date.parse(until))}.`:allowed?` Absen pulang paling lambat ${hours} jam sejak absen masuk.`:' Sekarang absen pulang.';
+ const statusText=open?`Sudah absen masuk ${since}.${deadline}`
+  :today==='OPEN'?`Sudah absen masuk.${deadline}`
+  :expired&&today==='NONE'?`Batas absen pulang (${hours} jam) untuk absen masuk sebelumnya sudah lewat. Minta atasan langsung mencatat jam pulangnya. Absen masuk hari ini tetap bisa.`
+  :expired?`Sudah absen masuk hari ini, tetapi batas absen pulang (${hours} jam sejak absen masuk) sudah lewat. Minta atasan langsung mencatat jam pulang di portal.`
   :done?`Sudah absen pulang pukul ${witaTime(Date.parse(done.recorded_at))}. Absen hari ini selesai.`
   :today==='DONE'?'Sudah absen masuk dan pulang hari ini.':'Belum absen masuk hari ini.';
  const button=kind=>{
   if(!allowed)return `<button class="${suggested===kind?'suggested':'other'}" data-action="kind" data-kind="${kind}">${kindLabel[kind]}<small>${suggested===kind?'Disarankan':''}</small></button>`;
-  const note=allowed[kind]?'':kind==='IN'||S.status.checked_out?'Sudah tercatat':today==='NONE'?'Sesudah masuk':'Lewat batas';
+  const note=allowed[kind]?'':kind==='IN'||S.status.checked_out?'Sudah tercatat':expired?'Lewat batas':'Sesudah masuk';
   return `<button class="${allowed[kind]?'suggested':'other'}" data-action="kind" data-kind="${kind}"${allowed[kind]?'':' disabled'}>${kindLabel[kind]}<small>${note}</small></button>`;
  };
  const ownerHere=d.owner?.id===p.id,canPick=team().length>0;

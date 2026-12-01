@@ -466,6 +466,7 @@ import { Buffer as Buffer2 } from "node:buffer";
 import { createHash as createHash2, webcrypto } from "node:crypto";
 var attendanceRules = Object.freeze({
   sessionHours: 16,
+  checkoutHours: 9,
   radiusDefault: 100,
   radiusMin: 20,
   radiusMax: 1e3,
@@ -943,38 +944,44 @@ var effectiveEvent = (alias) => `NOT EXISTS (SELECT 1 FROM attendance_correction
 async function openIn(db, employeeId, nowMs) {
   return await one(db, `SELECT * FROM attendance_events e WHERE e.employee_id=? AND e.kind='IN' AND e.recorded_at>=?
   AND NOT EXISTS(SELECT 1 FROM attendance_current_pairs p WHERE p.in_event_id=e.id)
-  AND ${effectiveEvent("e")} ORDER BY e.recorded_at DESC,e.id DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR).toISOString()) || null;
+  AND ${effectiveEvent("e")} ORDER BY e.recorded_at DESC,e.id DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR - 6e4).toISOString()) || null;
 }
-async function attendanceOrder(db, employeeId, nowMs) {
+async function attendanceOrder(db, employeeId, nowMs, lock = false) {
   const today2 = witaDate(nowMs), open = await openIn(db, employeeId, nowMs);
   const days = open && open.work_date !== today2 ? [today2, open.work_date] : [today2];
   const marks = days.map(() => "?").join(",");
   const events = await all(db, `SELECT kind,work_date FROM attendance_events e WHERE e.employee_id=? AND e.work_date IN (${marks}) AND ${effectiveEvent("e")}`, employeeId, ...days);
   const corrections = await all(db, `SELECT work_date,in_at,out_at FROM attendance_corrections WHERE employee_id=? AND work_date IN (${marks}) AND revoked_at IS NULL ORDER BY created_at,id`, employeeId, ...days);
+  const anywhere = (await outsideOfficePolicy(db, lock)).employee_ids.includes(employeeId);
+  const checkoutHours = anywhere ? attendanceRules.sessionHours : attendanceRules.checkoutHours;
+  const deadline = (since) => Date.parse(since) + checkoutHours * HOUR;
+  const inTime = (since) => Date.parse(since) <= nowMs && Math.floor(nowMs / 6e4) * 6e4 <= deadline(since);
   const correctedOut = (day) => corrections.some((c) => c.work_date === day && c.out_at);
   const correctedIn = corrections.filter((c) => c.work_date === today2 && c.in_at).at(-1)?.in_at || null;
-  const checkedIn = events.some((e) => e.work_date === today2 && e.kind === "IN") || Boolean(correctedIn);
+  const eventIn = events.some((e) => e.work_date === today2 && e.kind === "IN");
+  const checkedIn = eventIn || Boolean(correctedIn);
   const checkedOut = events.some((e) => e.work_date === today2 && e.kind === "OUT") || correctedOut(today2);
+  const openPending = Boolean(open) && !correctedOut(open?.work_date);
   let session = null;
-  if (open) {
-    if (!correctedOut(open.work_date)) session = {
-      work_date: open.work_date,
-      since: open.recorded_at,
-      in_event_id: open.id
-    };
-  } else if (correctedIn && !checkedOut) {
-    const since = Date.parse(correctedIn);
-    if (since <= nowMs && nowMs - since <= attendanceRules.sessionHours * HOUR) session = {
-      work_date: today2,
-      since: correctedIn,
-      in_event_id: null
-    };
-  }
+  if (openPending && inTime(open.recorded_at)) session = {
+    work_date: open.work_date,
+    since: open.recorded_at,
+    in_event_id: open.id
+  };
+  else if (correctedIn && !eventIn && !checkedOut && inTime(correctedIn)) session = {
+    work_date: today2,
+    since: correctedIn,
+    in_event_id: null
+  };
   const state = session ? "OPEN" : checkedIn ? "DONE" : "NONE";
+  const expired = !session && (openPending && !inTime(open.recorded_at) || checkedIn && !checkedOut);
   return {
     state,
     session,
     checked_out: state === "DONE" && checkedOut,
+    expired,
+    checkout_hours: checkoutHours,
+    checkout_until: session ? new Date(deadline(session.since)).toISOString() : null,
     allowed: {
       IN: state === "NONE",
       OUT: state === "OPEN"
@@ -986,14 +993,14 @@ function assertAttendanceOrder(order, kind) {
   if (kind === "IN") throw new AppError(409, order.state === "OPEN" ? "Absen MASUK sudah tercatat dan belum pulang. Yang bisa dilakukan sekarang absen PULANG." : "Absen MASUK hari ini sudah tercatat. Absen MASUK hanya sekali sehari.", {
     code: "ALREADY_CHECKED_IN"
   });
-  if (order.state === "NONE") throw new AppError(409, "Belum absen MASUK hari ini, jadi absen PULANG belum bisa. Bila lupa absen masuk, minta atasan langsung mencatat jam masuk di portal.", {
-    code: "NOT_CHECKED_IN"
-  });
   if (order.checked_out) throw new AppError(409, "Absen PULANG hari ini sudah tercatat. Bila jamnya keliru, minta atasan langsung mengoreksinya di portal.", {
     code: "ALREADY_CHECKED_OUT"
   });
-  throw new AppError(409, `Absen MASUK hari ini sudah lewat ${attendanceRules.sessionHours} jam tanpa absen pulang. Minta atasan langsung mencatat jam pulang di portal.`, {
+  if (order.expired) throw new AppError(409, `Batas absen PULANG (${order.checkout_hours} jam sejak absen masuk) sudah lewat. Minta atasan langsung mencatat jam pulang di portal.`, {
     code: "CHECKOUT_EXPIRED"
+  });
+  throw new AppError(409, "Belum absen MASUK hari ini, jadi absen PULANG belum bisa. Bila lupa absen masuk, minta atasan langsung mencatat jam masuk di portal.", {
+    code: "NOT_CHECKED_IN"
   });
 }
 var attendanceKind = (kind) => kind === "IN" || kind === "OUT" ? kind : null;
@@ -1079,6 +1086,9 @@ async function personStatus(db, deviceId, employeeId, nowMs = Date.now()) {
     state: order.state,
     allowed: order.allowed,
     checked_out: order.checked_out,
+    expired: order.expired,
+    checkout_hours: order.checkout_hours,
+    checkout_until: own ? order.checkout_until : null,
     open_since: own ? order.session?.since || null : null,
     last_today: own ? last || null : null,
     server_time: new Date(nowMs).toISOString()
@@ -1212,7 +1222,7 @@ async function recordSubmission(db, deviceId, input, stored, nowMs = Date.now())
     return await receiptOf(db, dup, true);
   }
   const person = await recordablePerson(db, owner, input.employee_id);
-  const order = await attendanceOrder(db, person.id, nowMs);
+  const order = await attendanceOrder(db, person.id, nowMs, true);
   assertAttendanceOrder(order, input.kind);
   const match = await checkAttendanceArea(db, input, true);
   const recordedAt = new Date(nowMs).toISOString(), session = input.kind === "OUT" ? order.session : null;

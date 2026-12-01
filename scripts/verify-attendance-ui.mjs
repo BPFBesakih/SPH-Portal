@@ -368,7 +368,10 @@ try{
   assert.equal(await hp.evaluate(()=>window.__orderCameraCalls),0,'kamera tidak dibuka');
   await shot(hp,'hp-urutan-ditolak');
   await hp.getByRole('button',{name:'Lihat status terbaru'}).click();
-  await hp.locator('.status',{hasText:/^Sudah absen masuk pukul \d\d\.\d\d\. Sekarang absen pulang\.$/}).waitFor();
+  // Batas absen pulang 9 jam sejak jam masuk yang dicatat atasan.
+  const entered=new Date(Date.parse(one(db,'SELECT in_at FROM attendance_corrections WHERE employee_id=? ORDER BY created_at DESC LIMIT 1',head.id).in_at));
+  const clock=d=>new Intl.DateTimeFormat('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Makassar'}).format(d);
+  await hp.locator('.status',{hasText:`Sudah absen masuk pukul ${clock(entered)}. Absen pulang paling lambat pukul ${clock(new Date(entered.getTime()+9*3600000))}.`}).waitFor();
   assert.deepEqual([await button('IN').isDisabled(),await button('IN').locator('small').textContent(),await button('OUT').isEnabled()],[true,'Sudah tercatat',true]);
   // PULANG sesudah jam masuk dari koreksi, lalu hari itu selesai: kedua tombol nonaktif.
   await button('OUT').click();await screen('Selfie untuk absen PULANG');
