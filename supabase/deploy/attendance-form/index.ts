@@ -372,6 +372,8 @@ var positionShiftGroups = [{
 }];
 var positionShiftPairs = positionShiftGroups.flatMap(({ positions, shifts }) => positions.flatMap((position) => shifts.map((shift) => [position, shift])));
 var rotatingPositions = new Set(positionShiftPairs.map(([code]) => code));
+var nightShiftCode = "30003";
+var nightShiftPositions = Object.freeze([...new Set(positionShiftPairs.filter(([, shift]) => shift === nightShiftCode).map(([code]) => code))]);
 async function loadFixedSchedules(db, from, to, employeeId = null) {
   if (!await scheduleTablesReady(db)) return null;
   const placements = await all(db, `SELECT ep.employee_id, CAST(ep.valid_from AS TEXT) AS valid_from,
@@ -467,6 +469,7 @@ import { createHash as createHash2, webcrypto } from "node:crypto";
 var attendanceRules = Object.freeze({
   sessionHours: 16,
   checkoutHours: 9,
+  nightCheckInFromHour: 18,
   radiusDefault: 100,
   radiusMin: 20,
   radiusMax: 1e3,
@@ -612,6 +615,16 @@ async function verifySignature(publicKeyText, message, signature) {
     return false;
   }
 }
+function checkoutHoursFor({ anywhere = false, nightShiftPosition = false, since }) {
+  if (anywhere) return attendanceRules.sessionHours;
+  const hour = new Date(Date.parse(since) + 8 * 36e5).getUTCHours();
+  if (nightShiftPosition && hour >= attendanceRules.nightCheckInFromHour) return attendanceRules.sessionHours;
+  return attendanceRules.checkoutHours;
+}
+var withinCheckout = (since, hours, nowMs) => {
+  const t = Date.parse(since);
+  return t <= nowMs && Math.floor(nowMs / 6e4) * 6e4 <= t + hours * 36e5;
+};
 
 // supabase/functions/_shared/portal/attendance-form.mjs
 var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit"]);
@@ -946,42 +959,65 @@ async function openIn(db, employeeId, nowMs) {
   AND NOT EXISTS(SELECT 1 FROM attendance_current_pairs p WHERE p.in_event_id=e.id)
   AND ${effectiveEvent("e")} ORDER BY e.recorded_at DESC,e.id DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR - 6e4).toISOString()) || null;
 }
+async function checkoutLimits(db, { lock = false, employeeId = null } = {}) {
+  const anywhere = new Set((await outsideOfficePolicy(db, lock)).employee_ids);
+  const codes = nightShiftPositions.map(() => "?").join(",");
+  const placements = await all(db, `SELECT ep.employee_id,p.code,CAST(ep.valid_from AS TEXT) AS valid_from,CAST(ep.valid_to AS TEXT) AS valid_to
+  FROM employee_placements ep JOIN positions p ON p.id=ep.position_id
+  WHERE ep.is_primary=1 AND ep.employee_id IN (SELECT n.employee_id FROM employee_placements n JOIN positions np ON np.id=n.position_id
+   WHERE n.is_primary=1 AND np.code IN (${codes})${employeeId ? " AND n.employee_id=?" : ""})`, ...nightShiftPositions, ...employeeId ? [employeeId] : []);
+  const night = new Set(nightShiftPositions);
+  return (id, since) => {
+    const day = witaDate(Date.parse(since));
+    const current = placements.filter((p) => p.employee_id === id && p.valid_from <= day && (!p.valid_to || p.valid_to >= day));
+    return checkoutHoursFor({
+      anywhere: anywhere.has(id),
+      nightShiftPosition: current.length === 1 && night.has(current[0].code),
+      since
+    });
+  };
+}
 async function attendanceOrder(db, employeeId, nowMs, lock = false) {
   const today2 = witaDate(nowMs), open = await openIn(db, employeeId, nowMs);
   const days = open && open.work_date !== today2 ? [today2, open.work_date] : [today2];
   const marks = days.map(() => "?").join(",");
-  const events = await all(db, `SELECT kind,work_date FROM attendance_events e WHERE e.employee_id=? AND e.work_date IN (${marks}) AND ${effectiveEvent("e")}`, employeeId, ...days);
+  const events = await all(db, `SELECT kind,work_date,recorded_at FROM attendance_events e WHERE e.employee_id=? AND e.work_date IN (${marks}) AND ${effectiveEvent("e")} ORDER BY e.recorded_at,e.id`, employeeId, ...days);
   const corrections = await all(db, `SELECT work_date,in_at,out_at FROM attendance_corrections WHERE employee_id=? AND work_date IN (${marks}) AND revoked_at IS NULL ORDER BY created_at,id`, employeeId, ...days);
-  const anywhere = (await outsideOfficePolicy(db, lock)).employee_ids.includes(employeeId);
-  const checkoutHours = anywhere ? attendanceRules.sessionHours : attendanceRules.checkoutHours;
-  const deadline = (since) => Date.parse(since) + checkoutHours * HOUR;
-  const inTime = (since) => Date.parse(since) <= nowMs && Math.floor(nowMs / 6e4) * 6e4 <= deadline(since);
+  const limit = await checkoutLimits(db, {
+    lock,
+    employeeId
+  });
+  const inTime = (since) => withinCheckout(since, limit(employeeId, since), nowMs);
   const correctedOut = (day) => corrections.some((c) => c.work_date === day && c.out_at);
-  const correctedIn = corrections.filter((c) => c.work_date === today2 && c.in_at).at(-1)?.in_at || null;
-  const eventIn = events.some((e) => e.work_date === today2 && e.kind === "IN");
-  const checkedIn = eventIn || Boolean(correctedIn);
+  const correctedInOn = (day) => corrections.filter((c) => c.work_date === day && c.in_at).at(-1)?.in_at || null;
+  const correctedIn = correctedInOn(today2);
+  const firstIn = events.find((e) => e.work_date === today2 && e.kind === "IN")?.recorded_at || null;
+  const checkedIn = Boolean(firstIn || correctedIn);
   const checkedOut = events.some((e) => e.work_date === today2 && e.kind === "OUT") || correctedOut(today2);
   const openPending = Boolean(open) && !correctedOut(open?.work_date);
+  const openSince = open ? correctedInOn(open.work_date) || open.recorded_at : null;
   let session = null;
-  if (openPending && inTime(open.recorded_at)) session = {
+  if (openPending && inTime(openSince)) session = {
     work_date: open.work_date,
-    since: open.recorded_at,
+    since: openSince,
     in_event_id: open.id
   };
-  else if (correctedIn && !eventIn && !checkedOut && inTime(correctedIn)) session = {
+  else if (correctedIn && !firstIn && !checkedOut && inTime(correctedIn)) session = {
     work_date: today2,
     since: correctedIn,
     in_event_id: null
   };
   const state = session ? "OPEN" : checkedIn ? "DONE" : "NONE";
-  const expired = !session && (openPending && !inTime(open.recorded_at) || checkedIn && !checkedOut);
+  const expired = !session && (openPending && !inTime(openSince) || checkedIn && !checkedOut);
+  const basis = session?.since || (openPending ? openSince : null) || correctedIn || firstIn || new Date(nowMs).toISOString();
+  const checkoutHours = limit(employeeId, basis);
   return {
     state,
     session,
     checked_out: state === "DONE" && checkedOut,
     expired,
     checkout_hours: checkoutHours,
-    checkout_until: session ? new Date(deadline(session.since)).toISOString() : null,
+    checkout_until: session ? new Date(Date.parse(session.since) + checkoutHours * HOUR).toISOString() : null,
     allowed: {
       IN: state === "NONE",
       OUT: state === "OPEN"

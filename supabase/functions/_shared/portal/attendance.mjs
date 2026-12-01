@@ -5,8 +5,8 @@ import {Buffer} from 'node:buffer';
 import {randomBytes} from 'node:crypto';
 import {all, one, run, insert, update, tx, audit as localAudit, assert, date, instant, now, today} from './db.mjs';
 import {digest, has as localHas, can as localCan} from './auth.mjs';
-import {attendanceRules, witaDate, shiftDay, parseFlags, buildRecap, dayStatus} from './attendance-rules.mjs';
-import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey} from './attendance-form.mjs';
+import {attendanceRules, witaDate, shiftDay, parseFlags, buildRecap, dayStatus, withinCheckout} from './attendance-rules.mjs';
+import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey, checkoutLimits} from './attendance-form.mjs';
 const localDeps = {
   has: localHas,
   can: localCan,
@@ -314,11 +314,14 @@ async function reviewItems(db, scope, from, to, nowMs) {
   const leave = new Set(data.leaveDays.map(l => `${l.employee_id}\0${l.work_date}`));
   const reviews = new Map((await all(db, 'SELECT r.*,u.username reviewer FROM attendance_reviews r JOIN attendance_events e ON e.id=r.event_id LEFT JOIN users u ON u.id=r.reviewed_by WHERE e.work_date>=? AND e.work_date<=?', from, to)).map(r => [r.event_id, r]));
   const references = new Set((await all(db, 'SELECT employee_id FROM attendance_reference_photos')).map(r => r.employee_id));
+  const limit = await checkoutLimits(db);
+  const correctedIn = (id, day) => data.corrections.filter(c => c.employee_id === id && c.work_date === day && c.in_at).at(-1)?.in_at || null;
   const items = [];
   for (const e of data.events) {
     if (voided.has(e.id)) continue;
     const flags = new Set(parseFlags(e.flags));
-    if (e.kind === 'IN' && !e.paired && nowMs - Date.parse(e.recorded_at) > attendanceRules.sessionHours * 3600000) flags.add('TANPA_PULANG');
+    const since = e.kind === 'IN' ? correctedIn(e.employee_id, e.work_date) || e.recorded_at : null;
+    if (e.kind === 'IN' && !e.paired && !withinCheckout(since, limit(e.employee_id, since), nowMs)) flags.add('TANPA_PULANG');
     if (leave.has(`${e.employee_id}\0${e.work_date}`)) flags.add('SAAT_CUTI');
     if (references.has(e.employee_id)) flags.delete('TANPA_FOTO_ACUAN');
     if (!flags.size) continue;
@@ -458,7 +461,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
   if (p[1] === 'today' && p.length === 2 && method === 'GET') {
     const scope = await scopeOf(db, user, deps);
     const day = today(), ids = await filterUnit(db, scope, url), data = await loadRange(db, day, day, ids), owners = await ownerNames(db, data.events);
-    const calendar = await loadFixedSchedules(db, day, day);
+    const calendar = await loadFixedSchedules(db, day, day), limit = await checkoutLimits(db);
     const rows = [];
     for (const id of ids) {
       const person = scope.byId.get(id);
@@ -468,7 +471,8 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
         corrections: data.corrections.filter(c => c.employee_id === id),
         note: data.notes.find(n => n.employee_id === id) || null,
         leave: data.leaveDays.find(l => l.employee_id === id) || null,
-        nowMs
+        nowMs,
+        checkoutHours: inAt => limit(id, inAt)
       });
       const last = events.find(e => e.id === result.event_ids.at(-1));
       rows.push({
@@ -496,7 +500,8 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       ...data,
       from: r.from,
       to: r.to,
-      nowMs
+      nowMs,
+      checkoutLimit: await checkoutLimits(db)
     });
     const detail = url?.searchParams.get('detail') === '1';
     if (detail) {
@@ -525,7 +530,10 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       ...data,
       from: r.from,
       to: r.to,
-      nowMs
+      nowMs,
+      checkoutLimit: await checkoutLimits(db, {
+        employeeId: id
+      })
     });
     const calendar = await loadFixedSchedules(db, r.from, r.to, id);
     for (const day of recap.days) day.timing = arrivalTiming(calendar, id, day.date, day.in_at);

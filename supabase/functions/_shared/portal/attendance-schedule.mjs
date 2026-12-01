@@ -44,6 +44,8 @@ const positionShiftGroups = [{
 }];
 export const positionShiftPairs = positionShiftGroups.flatMap(({positions, shifts}) => positions.flatMap(position => shifts.map(shift => [position, shift])));
 const rotatingPositions = new Set(positionShiftPairs.map(([code]) => code));
+export const nightShiftCode = '30003';
+export const nightShiftPositions = Object.freeze([...new Set(positionShiftPairs.filter(([, shift]) => shift === nightShiftCode).map(([code]) => code))]);
 export async function loadFixedSchedules(db, from, to, employeeId = null) {
   if (!await scheduleTablesReady(db)) return null;
   const placements = await all(db, `SELECT ep.employee_id, CAST(ep.valid_from AS TEXT) AS valid_from,

@@ -567,5 +567,20 @@ try{
     const refused=await call('person',{employee_id:people.thl.id});
     assert.deepEqual([refused.status,refused.data.details?.code],[403,'NOT_DIRECT_SUPERVISOR']);
   });
+  await check('patched gateway: a check-in past 9 hours shows as without check-out; anywhere access keeps 16 hours',async()=>{
+    const position=await one(db,"SELECT id FROM positions WHERE code='ABS-thl'");
+    const late=await insert(db,'employees',{employee_no:'ABS-late',full_name:'Petugas Terlambat Pulang',employment_status:'Tetap',is_active:1,joined_on:'2020-01-01'});
+    await insert(db,'employee_placements',{employee_id:late.id,position_id:position.id,supervisor_employee_id:people.boss.id,valid_from:'2020-01-01',is_primary:1});
+    const at=new Date(Date.now()-10*3600000).toISOString(),day=witaDate(Date.parse(at));
+    await insert(db,'attendance_events',{employee_id:late.id,device_id:device.id,kind:'IN',recorded_at:at,work_date:day,client_key:randomUUID(),...POINT,accuracy_m:10,within_point:1,
+      photo_mime:'image/jpeg',photo_size:jpeg.length,photo_checksum:'0'.repeat(64),photo_deleted_at:at});
+    const statusOf=async()=>(await portal(manager,`attendance/recap/${late.id}`,'GET',{},`from=${day}&to=${day}`)).days[0].status;
+    assert.equal(await statusOf(),'TANPA_PULANG');
+    const review=await portal(manager,'attendance/review','GET',{},`from=${day}&to=${day}`);
+    assert(review.items.find(i=>i.employee.id===late.id)?.flags.includes('TANPA_PULANG'));
+    const version=(await portal(manager,'attendance/points')).outside_access.version;
+    await portal(manager,'attendance/outside-access/'+late.id,'PATCH',{allowed:true,version});
+    assert.equal(await statusOf(),'BELUM_PULANG');
+  });
   console.log(`${checks} attendance PostgreSQL checks passed.`);
 }finally{globalThis.fetch=realFetch;globalThis.Deno=priorDeno;globalThis.EdgeRuntime=priorRuntime;delete globalThis.__attendanceFixture;await pg.close();}

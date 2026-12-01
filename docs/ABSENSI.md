@@ -25,13 +25,16 @@ Tahap 1 mencatat jam **MASUK** dan **PULANG** dengan selfie dan lokasi GPS dari 
 7. **Urutan MASUK dan PULANG** (keputusan pemilik 1 Desember 2026):
    - **MASUK hanya sekali per hari kerja** (tanggal WITA), juga sesudah PULANG.
    - **PULANG hanya sesudah MASUK**, untuk sesi yang masih terbuka, dan **hanya sekali**.
-   - **Batas PULANG 9 jam sejak absen masuk.** Contoh: pegawai Sekretariat yang masuk pukul 08.00 bisa absen pulang paling lambat pukul 17.00; lewat dari itu PULANG ditolak. Batas dihitung per menit seperti jam di HP (pukul 17.00 lewat beberapa detik masih boleh). Pegawai di daftar **Absen di luar area kantor** ("absen dari mana saja") dikecualikan dan tetap memakai batas sesi 16 jam. Pengecualian mengikuti daftar saat PULANG dikirim. Bila jam masuk dicatat atasan lewat koreksi, batasnya dihitung dari jam masuk koreksi itu.
+   - **Batas PULANG 9 jam sejak absen masuk.** Contoh: pegawai Sekretariat yang masuk pukul 08.00 bisa absen pulang paling lambat pukul 17.00; lewat dari itu PULANG ditolak. Batas dihitung per menit seperti jam di HP (pukul 17.00 lewat beberapa detik masih boleh). Dikecualikan dan tetap memakai batas sesi 16 jam:
+     - pegawai di daftar **Absen di luar area kantor** ("absen dari mana saja"), mengikuti daftar saat PULANG dikirim;
+     - **Keamanan Shift 3** (keputusan pemilik 1 Desember): Shift 3 (`30003`, 22.00–07.00) panjangnya tepat 9 jam, sehingga petugas yang masuk sebelum 22.00 tidak bisa pulang di akhir shift. Karena belum ada penugasan harian, absen masuk pukul **18.00–23.59 WITA** oleh pegawai yang penempatan utamanya (pada tanggal masuk) di posisi beracuan Shift 3 dianggap Shift 3: Keamanan Wilayah `BPB_PLK_P048`, `P049`, `P074`–`P077`. Absen masuk pagi atau siang oleh posisi yang sama tetap 9 jam. Pegawai dengan penempatan utama ganda tidak dikecualikan.
+
+     Batas dihitung dari jam masuk yang berlaku: jam masuk koreksi atasan bila ada, sama dengan status di portal.
    - Di HP, tombol yang tidak boleh dinonaktifkan dengan keterangan singkat (*Sudah tercatat*, *Sesudah masuk*, *Lewat batas*). Sesudah masuk, pemilik HP melihat "Absen pulang paling lambat pukul …"; atasan yang mengabsenkan bawahan melihat lamanya batas saja, tanpa jam masuk bawahannya. Sesudah masuk dan pulang, kedua tombol nonaktif dan layar menulis "Absen hari ini selesai".
    - Server memeriksa urutan saat nama dibuka, saat lokasi dicek (sebelum kamera dibuka), sebelum selfie diunggah, dan sekali lagi di bawah kunci per pegawai saat absen dicatat. Dua HP yang mengirim MASUK bersamaan untuk orang yang sama hanya mencatat satu; selfie yang kalah dibuang. Penolakan memakai status 409 dengan kode `ALREADY_CHECKED_IN`, `NOT_CHECKED_IN`, `ALREADY_CHECKED_OUT`, atau `CHECKOUT_EXPIRED`, dan tidak pernah mengunggah selfie. Kiriman ulang absen yang sudah tercatat tetap dikenali seperti biasa.
    - **Koreksi atasan ikut dihitung.** Absen yang disisihkan atasan dianggap tidak ada, jadi orangnya bisa absen lagi (misalnya MASUK salah nama). Jam masuk dari koreksi untuk hari ini dianggap sudah masuk: pegawai yang lupa absen masuk minta atasan langsungnya mencatat jam masuk di portal, lalu bisa absen PULANG dari HP seperti biasa. Jam pulang dari koreksi untuk sesi itu dianggap sudah pulang.
    - **Shift malam**: sesudah tengah malam hanya PULANG yang bisa (tetap dalam batas 9 jam, misalnya masuk 21.00 → paling lambat 06.00), dan pulangnya ikut tanggal masuk. MASUK pada tanggal kerja berikutnya tetap bisa.
-   - Lewat batas tanpa pulang, PULANG ditolak (*CHECKOUT_EXPIRED*) dan MASUK hari itu juga tidak bisa lagi. Atasan langsung mencatat jam pulangnya di portal. Di portal, status **Masuk, belum pulang** tetap tampil sampai 16 jam, lalu menjadi **Hadir, tanpa absen pulang** dan masuk Perlu dicek.
-   - Shift terpanjang di master shift adalah Keamanan Shift 3 (`30003`, 22.00–07.00, 9 jam). Petugasnya yang absen masuk sebelum 22.00 tidak bisa absen pulang tepat 07.00 kecuali masuk daftar izin di luar area atau jam pulangnya dicatat atasan.
+   - Lewat batas tanpa pulang, PULANG ditolak (*CHECKOUT_EXPIRED*) dan MASUK hari itu juga tidak bisa lagi. Atasan langsung mencatat jam pulangnya di portal. Portal memakai batas yang sama: di Hari ini, Rekap, dan ekspor, status **Masuk, belum pulang** berubah menjadi **Hadir, tanpa absen pulang** begitu batasnya lewat, dan absen masuknya muncul di Perlu dicek dengan tanda *Tanpa absen pulang*.
    - Tanda **Tanpa absen masuk** tidak dibuat lagi untuk absen baru. Labelnya tetap untuk absen lama dan untuk pulang yang pasangan masuknya disisihkan.
 8. **Absen lebih awal.** Jam masuk yang tercatat mengikuti waktu aktual server. Untuk Sekretariat Senin–Jumat, absen pukul 07.30 WITA diterima di area yang diizinkan. Jadwalnya tetap 08.00–16.00, dengan batas mulai terlambat 08.16. Jika absen pulang pukul 16.00, rentang kehadirannya 8 jam 30 menit. Modul ini belum menghitung lembur.
 
@@ -141,19 +144,21 @@ Terbitkan bundel `attendance-form` dan aset `/absen/` untuk menampilkan daftar b
 
 ### Urutan MASUK/PULANG (cabang `claude/absensi-urutan-masuk-pulang`)
 
-Tanpa migrasi, tanpa mengubah data, dan `portal-api` tidak berubah. Edge berkas ini sudah memuat perubahan Kepala Urusan (PR #52), jadi bila PR #52 belum dideploy, langkah ini sekaligus merilisnya.
+Tanpa migrasi dan tanpa mengubah data. Edge berkas ini sudah memuat perubahan Kepala Urusan (PR #52), jadi bila PR #52 belum dideploy, langkah ini sekaligus merilisnya.
 
-1. Edge `attendance-form` → SHA-256 `a31e97949b66698a7a0326310e808de7bc73c5035454ea8510a96461905fc604`, `verify_jwt` tetap mati. Simpan dulu versi aktif sebagai titik kembali (`527a1fe1942f4dc639f1a8dce43c0beb18cad362c0e180f3dac491bc7b1e20a5` bila PR #52 sudah dideploy). Mulai saat ini server menerapkan urutan, juga untuk HP yang masih memuat halaman lama: halaman lama tetap menampilkan konfirmasi "Tetap absen?", tetapi kiriman yang salah urutan ditolak dengan pesan server sebelum selfie diunggah.
-2. Merge PR: cache `/absen/` `sph-absen-v1.6.0`, bundel `/app/` `portal-408d80894b82.js` (panduan penggunaan Absensi diperbarui) + CSS tetap.
-3. Uji di HP sungguhan:
+1. Edge `attendance-form` → SHA-256 `336f5edee39b3e8c9d9ec45893f2d4c38fdd8ace575877de5a787da944f1fee6`, `verify_jwt` tetap mati. Simpan dulu versi aktif sebagai titik kembali (`527a1fe1942f4dc639f1a8dce43c0beb18cad362c0e180f3dac491bc7b1e20a5` bila PR #52 sudah dideploy). Mulai saat ini server menerapkan urutan, juga untuk HP yang masih memuat halaman lama: halaman lama tetap menampilkan konfirmasi "Tetap absen?", tetapi kiriman yang salah urutan ditolak dengan pesan server sebelum selfie diunggah.
+2. `portal-api` (Hari ini, Rekap, ekspor, dan Perlu dicek memakai batas 9 jam): snapshot dasar `669fa2946e4700fe9cfbfb0bc2fd15efccb5ea79ba65d3e2c5bcee7db4e32c8e` (master `9b38bc8`) → `b60322f469c9e766a4df70ad6497c6de86b4d2f5646b264b0af0ad79225d5497`. Simpan dulu salinan versi aktif. Bila SHA-256 versi aktif berbeda, jalankan `node scripts/build-attendance-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya. Bila langkah ini tertunda, aturan di HP tetap berlaku; hanya status portal yang masih memakai 16 jam.
+3. Merge PR: cache `/absen/` `sph-absen-v1.6.0`, bundel `/app/` `portal-1a40e77d69e6.js` (panduan penggunaan Absensi diperbarui) + CSS tetap.
+4. Uji di HP sungguhan:
    - belum masuk: PULANG nonaktif (*Sesudah masuk*);
    - sesudah MASUK: MASUK nonaktif (*Sudah tercatat*), PULANG aktif, dan pemilik HP melihat "Absen pulang paling lambat pukul …" (9 jam sesudah masuk);
-   - lewat batas 9 jam: PULANG nonaktif (*Lewat batas*); pegawai dengan izin di luar area tetap bisa pulang sampai 16 jam;
+   - lewat batas 9 jam: PULANG nonaktif (*Lewat batas*); pegawai dengan izin di luar area, dan petugas Keamanan Wilayah yang masuk malam, tetap bisa pulang sampai 16 jam;
+   - portal Hari ini: pegawai yang lewat 9 jam tanpa pulang berstatus *Hadir, tanpa absen pulang*;
    - sesudah PULANG: kedua tombol nonaktif, "Absen hari ini selesai";
    - HP atasan: bawahan yang sudah masuk tidak bisa dimasukkan lagi.
-4. Beri tahu pegawai: MASUK dan PULANG masing-masing hanya sekali sehari, dan PULANG paling lambat 9 jam sesudah MASUK. Salah tekan PULANG terlalu cepat dikoreksi atasan langsung di portal. Lupa absen masuk: minta atasan mencatat jam masuk dulu, lalu absen pulang dari HP.
+5. Beri tahu pegawai: MASUK dan PULANG masing-masing hanya sekali sehari, dan PULANG paling lambat 9 jam sesudah MASUK (Keamanan Shift 3 dikecualikan). Salah tekan PULANG terlalu cepat dikoreksi atasan langsung di portal. Lupa absen masuk: minta atasan mencatat jam masuk dulu, lalu absen pulang dari HP.
 
-Urutan Edge lalu Pages dianjurkan. Bila Pages lebih dulu, halaman baru tetap berjalan seperti sebelumnya (tanpa `allowed` dari server, tombol kembali memakai konfirmasi lama).
+Urutan Edge → `portal-api` → Pages dianjurkan. Bila Pages lebih dulu, halaman baru tetap berjalan seperti sebelumnya (tanpa `allowed` dari server, tombol kembali memakai konfirmasi lama).
 
 ## Riwayat pemasangan awal Tahap 1 (November 2026)
 
@@ -183,7 +188,7 @@ Kembalikan per pembaruan, mulai dari yang terakhir dirilis. Migrasi Absensi adit
 
 | Pembaruan | Edge `attendance-form` | `portal-api` | Pages |
 |---|---|---|---|
-| Urutan MASUK/PULANG | salinan versi aktif sebelum deploy (`527a1fe1…` bila PR #52 sudah dideploy) | tidak berubah | revert PR urutan |
+| Urutan MASUK/PULANG dan batas 9 jam | salinan versi aktif sebelum deploy (`527a1fe1…` bila PR #52 sudah dideploy) | salinan versi aktif sebelum deploy (`669fa294…` bila itu yang aktif) | revert PR urutan |
 | PR #48 | `9c3db4bc…` | salinan versi aktif sebelum deploy (`62c82e42…` bila itu yang aktif) | revert PR #48 |
 | PR #47 | `7ee11ac2…` | salinan versi aktif sebelum deploy (`d09d5a36…` bila itu yang aktif) | revert PR #47, sesudah PR #48 di-revert |
 | PR #46 | `5624a7c0…` | salinan versi aktif sebelum deploy (`94eaa33e…` bila itu yang aktif) | revert PR #46, sesudah PR #47 di-revert |
@@ -250,7 +255,7 @@ Kepala Urusan Pengadaan & Pelayanan Internal (`BPB_S_P011`) dan Koordinator Pela
 ## Penyimpangan dari PRD / belum di tahap 1
 
 - **Absen untuk orang lain** (keputusan pemilik 27 November 2026) menggantikan bagian PRD tentang HP bersama dan menumpang di HP teman: ATR-AB-07 (satu HP untuk banyak pegawai), ATR-AB-09 (pencarian nama di luar unit), UJI-AB-03 (absen di HP pribadi teman), UJI-AB-17 dan tanda HP pribadi ramai di ATR-TD. Rincian akses lewat HP pribadi ada di **Cara kerja singkat**.
-- **Urutan MASUK/PULANG** (keputusan pemilik 1 Desember 2026) menggantikan bagian PRD yang membolehkan absen di luar urutan dengan konfirmasi: tombol yang tidak sesuai urutan tidak lagi "meminta konfirmasi" (bagian Absen harian), dan ATR-AB-03 kalimat "absen pulang tanpa sesi terbuka tercatat *tanpa absen masuk*" kini menjadi penolakan. Batas pulang 9 jam (kecuali izin di luar area) adalah aturan baru yang tidak ada di PRD. Rincian ada di **Cara kerja singkat** nomor 7.
+- **Urutan MASUK/PULANG** (keputusan pemilik 1 Desember 2026) menggantikan bagian PRD yang membolehkan absen di luar urutan dengan konfirmasi: tombol yang tidak sesuai urutan tidak lagi "meminta konfirmasi" (bagian Absen harian), dan ATR-AB-03 kalimat "absen pulang tanpa sesi terbuka tercatat *tanpa absen masuk*" kini menjadi penolakan. Batas pulang 9 jam (kecuali izin di luar area dan Keamanan Shift 3) adalah aturan baru yang tidak ada di PRD. Rincian ada di **Cara kerja singkat** nomor 7.
 - **Foto acuan** dipilih dari selfie absen (bukan unggah pas foto). Unggahan pas foto bisa ditambahkan bila diperlukan.
 - **Keterangan** Izin/Sakit/Dinas luar belum bisa diberi lampiran (surat dokter dan sebagainya).
 - **Antrean offline** belum ada: tanpa sinyal, absen ditolak dan HP meminta mencoba lagi (kiriman ulang aman, tidak tercatat dua kali).

@@ -11,7 +11,8 @@ import {audit} from '../lib/db.mjs';
 import {attendanceRoutes} from '../lib/attendance.mjs';
 import {attendanceFormRequest,attendanceFormLimits,runAttendanceRetention,attendanceSubmitted,attendanceRetentionDue} from '../lib/attendance-form.mjs';
 import {localAttendancePhotos} from '../lib/attendance-photos.mjs';
-import {attendanceRules,witaDate,shiftDay,distanceMeters,matchPoint,jumped,dayStatus,buildRecap,signatureMessage,cleanPublicKey,keyThumbprint,verifySignature,parseFlags} from '../lib/attendance-rules.mjs';
+import {attendanceRules,witaDate,shiftDay,distanceMeters,matchPoint,jumped,dayStatus,buildRecap,signatureMessage,cleanPublicKey,keyThumbprint,verifySignature,parseFlags,checkoutHoursFor,withinCheckout} from '../lib/attendance-rules.mjs';
+import {nightShiftPositions} from '../lib/attendance-schedule.mjs';
 import {createGpsWindow} from '../public/absen/absen-core.js';
 import {createApp} from '../server.mjs';
 
@@ -135,6 +136,28 @@ test('rules: distance, point matching, jumps, WITA dates and flag parsing',()=>{
  assert.equal(jumped(null,base),false);
  assert.equal(witaDate(Date.parse('2026-11-04T16:30:00.000Z')),'2026-11-05');assert.equal(shiftDay('2026-03-01',-1),'2026-02-28');
  assert.deepEqual(parseFlags('["DI_LUAR_TITIK","BUKAN_TANDA"]'),['DI_LUAR_TITIK']);assert.deepEqual(parseFlags('rusak'),[]);
+});
+test('rules: checkout limit is 9 hours from check-in, per minute; anywhere access and Keamanan night check-ins keep 16 hours',()=>{
+ const at=(day,clock)=>new Date(wita(day,clock)).toISOString(),day='2026-12-01';
+ assert.equal(checkoutHoursFor({since:at(day,'08:00')}),9);
+ assert.equal(checkoutHoursFor({anywhere:true,since:at(day,'08:00')}),16);
+ assert.equal(checkoutHoursFor({nightShiftPosition:true,since:at(day,'17:59')}),9,'Keamanan Wilayah siang/sore tetap 9 jam');
+ assert.equal(checkoutHoursFor({nightShiftPosition:true,since:at(day,'18:00')}),16);
+ assert.equal(checkoutHoursFor({nightShiftPosition:true,since:at(day,'23:59')}),16);
+ assert.equal(checkoutHoursFor({nightShiftPosition:true,since:at(day,'00:30')}),9,'sesudah tengah malam batas 9 jam sudah cukup');
+ assert.deepEqual(nightShiftPositions,['BPB_PLK_P048','BPB_PLK_P049','BPB_PLK_P074','BPB_PLK_P075','BPB_PLK_P076','BPB_PLK_P077']);
+ const since=at(day,'08:00');
+ assert.deepEqual([wita(day,'17:00')+59000,wita(day,'17:01')].map(now=>withinCheckout(since,9,now)),[true,false]);
+ assert.equal(withinCheckout(since,9,wita(day,'07:59')),false,'belum masuk');
+ const events=[{id:'1',employee_id:'e',kind:'IN',recorded_at:since,work_date:day,flags:'[]'}];
+ assert.equal(dayStatus({events,nowMs:wita(day,'17:30')}).status,'BELUM_PULANG','bawaan tetap 16 jam');
+ assert.equal(dayStatus({events,nowMs:wita(day,'17:30'),checkoutHours:()=>9}).status,'TANPA_PULANG');
+ assert.equal(dayStatus({events,nowMs:wita(day,'16:59'),checkoutHours:()=>9}).status,'BELUM_PULANG');
+ // Batas dihitung dari jam masuk yang berlaku (koreksi), sama dengan Edge.
+ const corrected=dayStatus({events,corrections:[{in_at:at(day,'09:00'),created_at:at(day,'10:00')}],nowMs:wita(day,'17:30'),checkoutHours:()=>9});
+ assert.equal(corrected.status,'BELUM_PULANG');
+ const recap=buildRecap({employees:[{id:'e'},{id:'x'}],events:[...events,{...events[0],id:'2',employee_id:'x'}],from:day,to:day,nowMs:wita(day,'17:30'),checkoutLimit:id=>id==='x'?16:9});
+ assert.deepEqual(recap.map(r=>r.days[0].status),['TANPA_PULANG','BELUM_PULANG']);
 });
 test('rules: day status from raw events, corrections, notes and leave; recap counts every day once',()=>{
  const day='2026-11-03',t=c=>new Date(wita(day,c)).toISOString(),later=wita(day,'23:00')+30*DAY;
@@ -564,6 +587,59 @@ test('order: night shift closes yesterday’s session; corrections by the superv
  await correct({work_date:today(),void_event_id:wrong.event_id});
  assert.deepEqual((await status(wita(today(),'00:02'))).allowed,{IN:true,OUT:false});
  assert.equal((await submit(f,device,submission(f.e.guard),wita(today(),'00:03'))).kind,'IN');
+});
+test('checkout limit: Keamanan Wilayah night check-ins (Shift 3) keep 16 hours; the limit counts from the corrected check-in time',async t=>{
+ const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard});await addPoint(f);
+ const status=async nowMs=>f.form('person',await sign(device,'person',{employee_id:f.e.guard.id},nowMs),{nowMs});
+ run(f.db,"UPDATE positions SET code='BPB_PLK_P074',name='Staf Keamanan Wilayah I' WHERE id=?",f.positions.guard.id);
+ // Shift 3: masuk 21.50, pulang 07.05 keesokan harinya (lebih dari 9 jam) tetap boleh.
+ // Tanggal berurutan supaya sesi terbuka selalu yang terakhir dicatat.
+ const night=shiftDay(today(),-5),morning=shiftDay(night,1);
+ await submit(f,device,submission(f.e.guard),wita(night,'21:50'));
+ const late=await status(wita(morning,'07:05'));
+ assert.deepEqual([late.state,late.allowed.OUT,late.checkout_hours,late.checkout_until],['OPEN',true,16,new Date(wita(night,'21:50')+16*HOUR).toISOString()]);
+ assert.equal((await submit(f,device,submission(f.e.guard,'OUT'),wita(morning,'07:05'))).work_date,night);
+ // Shift pagi oleh posisi yang sama tetap 9 jam.
+ const day=shiftDay(today(),-3);
+ await submit(f,device,submission(f.e.guard),wita(day,'07:00'));
+ const after=await status(wita(day,'16:01'));
+ assert.deepEqual([after.state,after.expired,after.checkout_hours],['DONE',true,9]);
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),wita(day,'16:01')),errorWith(409,'CHECKOUT_EXPIRED'));
+ // Penempatan utama ganda: posisinya tidak pasti, jadi masuk malam tetap 9 jam.
+ const other=shiftDay(today(),-2);
+ const extra=insert(f.db,'employee_placements',{employee_id:f.e.guard.id,position_id:f.positions.guard2.id,supervisor_employee_id:f.e.staff.id,valid_from:'2020-01-01',is_primary:1});
+ await submit(f,device,submission(f.e.guard),wita(other,'21:00'));
+ const unsure=await status(wita(other,'22:00'));
+ assert.deepEqual([unsure.state,unsure.checkout_hours],['OPEN',9]);
+ await submit(f,device,submission(f.e.guard,'OUT'),wita(other,'22:01'));
+ run(f.db,'DELETE FROM employee_placements WHERE id=?',extra.id);
+ // Batas dihitung dari jam masuk yang berlaku: absen 08.20 dikoreksi atasan menjadi 08.00 → paling lambat 17.00.
+ const fixedDay=shiftDay(today(),-1);
+ await submit(f,device,submission(f.e.guard),wita(fixedDay,'08:20'));
+ await f.route(f.users.staff,'corrections','POST',{employee_id:f.e.guard.id,work_date:fixedDay,in_at:new Date(wita(fixedDay,'08:00')).toISOString(),reason:'Jam masuk sebenarnya'});
+ const before=await status(wita(fixedDay,'16:59'));
+ assert.deepEqual([before.open_since,before.checkout_until],[new Date(wita(fixedDay,'08:00')).toISOString(),new Date(wita(fixedDay,'17:00')).toISOString()]);
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),wita(fixedDay,'17:10')),errorWith(409,'CHECKOUT_EXPIRED'));
+});
+test('portal: Hari ini, Rekap and Perlu dicek mark a check-in past 9 hours as without check-out; anywhere access keeps 16 hours',async t=>{
+ const f=fixture(t),boss=await registerDevice(f,{owner:f.e.staff});await addPoint(f);
+ const entered=Date.now()-10*HOUR,day=witaDate(entered),q=`from=${day}&to=${day}`;
+ await submit(f,boss,submission(f.e.guard),entered);
+ await submit(f,boss,submission(f.e.thl),entered);
+ await f.route(f.users.manager,'outside-access/'+f.e.thl.id,'PATCH',{version:0,allowed:true});
+ const recap=await f.route(f.users.manager,'recap','GET',{},q+'&detail=1');
+ const statusOf=id=>recap.employees.find(r=>r.employee.id===id).days[0].status;
+ assert.deepEqual([statusOf(f.e.guard.id),statusOf(f.e.thl.id)],['TANPA_PULANG','BELUM_PULANG']);
+ assert.equal((await f.route(f.users.manager,`recap/${f.e.guard.id}`,'GET',{},q)).days[0].status,'TANPA_PULANG');
+ assert.equal((await f.route(f.users.manager,`recap/${f.e.thl.id}`,'GET',{},q)).days[0].status,'BELUM_PULANG');
+ const review=await f.route(f.users.manager,'review','GET',{},q);
+ const flagged=id=>review.items.find(i=>i.employee.id===id)?.flags.includes('TANPA_PULANG')??false;
+ assert.deepEqual([flagged(f.e.guard.id),flagged(f.e.thl.id)],[true,false]);
+ // Hari ini memakai aturan yang sama (bila 10 jam lalu masih tanggal yang sama).
+ if(day===today()){
+  const rows=(await f.route(f.users.manager,'today')).rows,row=id=>rows.find(r=>r.employee.id===id).status;
+  assert.deepEqual([row(f.e.guard.id),row(f.e.thl.id)],['TANPA_PULANG','BELUM_PULANG']);
+ }
 });
 test('order is checked again under the per-employee lock: two phones sending MASUK together record only one',async t=>{
  const f=fixture(t),own=await registerDevice(f,{owner:f.e.guard}),boss=await registerDevice(f,{owner:f.e.staff});await addPoint(f);
