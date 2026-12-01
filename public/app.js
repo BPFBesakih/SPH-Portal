@@ -2,8 +2,8 @@ import './photo-slideshow.js';
 import {bindAnnouncements,syncAnnouncementBadges,announcementSummary,handleAnnouncementAction,unreadAnnouncementCount,loadAnnouncementSummary,invalidateAnnouncementSummary,resetAnnouncementSummary} from './announcements.js';
 import {showReportPhoto} from './field-reports.js';
 import {state,api,post,refresh,permitted} from './api.js';
-import {esc,icon,avatar,button,formDialog,dialog,toast,formatDate,localToday} from './ui.js';
-import {loadPage,pageTitles,employeeRows,importRows,documentRows,incidentRows,logbookRows,rosterPage,configPage,documentsPage,incidentsPage,trainingPage} from './pages.js';
+import {esc,icon,avatar,initials,button,formDialog,dialog,toast,formatDate,localToday} from './ui.js';
+import {loadPage,fetchLogbookPage,pageTitles,employeeRows,importRows,documentRows,incidentRows,logbookRows,rosterPage,configPage,documentsPage,incidentsPage,trainingPage} from './pages.js';
 import {showTrainingCalendarEvent} from './training-calendar.js';
 import {handleFormAction} from './forms.js';
 import {bindBriefings,handleBriefingAction} from './briefings.js';
@@ -18,17 +18,20 @@ import {purchasingNav,purchasingRoutes,purchasingAllowed,loadPurchasingOverview,
 import {merchandiseNav,merchandiseRoutes,bindMerchandisePage} from './merchandise.js';
 import {visitNav,visitRoutes,bindVisitsPage} from './visits.js';
 import {helpGuideHtml} from './help-guide.js';
+import {watchSession,stopSessionWatch,openRelogin,clearSessionLock} from './session-watch.js';
 import {createNavigationQueue} from './navigation-queue.js';
 import {registerServiceWorker} from './pwa.js';
 const app=document.querySelector('#app'),navigation=createNavigationQueue();
 let renderedWorkspace='',renderedNavigation='';
+let resumeNavigation=false;
+const sessionLocked=()=>document.body.hasAttribute('data-session-locked');
 function applyTheme(theme){
   document.documentElement.dataset.theme=theme;
   document.querySelector('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue('--besakih-theme-color').trim();
 }
-const navs={hr:[['dashboard','Dashboard','dashboard','hr.'],['employees','Data Pegawai & Organisasi','people','hr.employees.read'],['documents','Regulasi & SOP','document','hr.documents.read'],['training','Kegiatan & Pelatihan','training','training-calendar'],['coaching','Evaluasi & Coaching','coaching','hr.coaching.read']],security:[['security','Dashboard','dashboard','security.'],['roster','Jadwal & Penugasan','calendar','security.roster.read'],['logbook','Logbook & Patroli','log','security.logbook.read'],['incidents','Laporan Kejadian','incident','security.incidents.read'],['sop','SOP Keamanan','document','hr.documents.read']],purchasing:purchasingNav,merchandise:merchandiseNav,visits:visitNav,humas:archiveNav};
-const commonNav=[['announcements','Informasi Internal','bell','announcements'],['briefings','Briefing Pagi','coaching','briefings'],['leaves','Cuti','calendar','leaves'],['attendance','Absensi','clock','attendance']];
-const adminNav=[['accounts','Akun Pengguna','people','admin.users.read'],['roles','Role & Izin','key','admin.roles.read'],['audit','Riwayat Aktivitas','audit','admin.audit.read']];
+const navs={hr:[['dashboard','Dashboard','dashboard','hr.'],['employees','Data Pegawai & Organisasi','idcard','hr.employees.read'],['documents','Regulasi & SOP','document','hr.documents.read'],['training','Kegiatan & Pelatihan','training','training-calendar'],['coaching','Evaluasi & Coaching','coaching','hr.coaching.read']],security:[['security','Dashboard','dashboard','security.'],['roster','Jadwal & Penugasan','calendar','security.roster.read'],['logbook','Logbook & Patroli','log','security.logbook.read'],['incidents','Laporan Kejadian','incident','security.incidents.read'],['sop','SOP Keamanan','document','hr.documents.read']],purchasing:purchasingNav,merchandise:merchandiseNav,visits:visitNav,humas:archiveNav};
+const commonNav=[['announcements','Informasi Internal','megaphone','announcements'],['briefings','Briefing Pagi','sunrise','briefings'],['leaves','Cuti','umbrella','leaves'],['attendance','Absensi','clock','attendance']];
+const adminNav=[['accounts','Akun Pengguna','user','admin.users.read'],['roles','Role & Izin','key','admin.roles.read'],['audit','Riwayat Aktivitas','audit','admin.audit.read']];
 const hasHrDashboard=()=>state.permissions.some(p=>p.startsWith('hr.')&&(!state.permissions.some(x=>x.startsWith('security.'))||!['hr.documents.read','hr.documents.download'].includes(p)));
 const hasModule=module=>module==='hr'?Boolean(state.me):module==='humas'?archivesReadyFor():module==='purchasing'?state.permissions.some(p=>p.startsWith('purchasing.'))||state.me?.purchasing_pending>0||state.purchasing?.counts?.approvals>0:state.permissions.some(p=>p.startsWith(module+'.'));
 const visible=([,,,permission])=>permission==='training-calendar'?Boolean(state.me):permission==='attendance'?state.attendanceReady===true&&attendanceEligible():permission.startsWith('archives:')?archivesAllowed(permission.slice(9)):['announcements','briefings','leaves'].includes(permission)?true:permission.startsWith('purchasing:')?purchasingAllowed(permission.slice(11)):permission.endsWith('.')?state.permissions.some(p=>p.startsWith(permission)):permitted(permission)||(permission==='hr.coaching.read'&&permitted('hr.coaching.manage'));
@@ -37,7 +40,7 @@ function activeRoute(route){return ['organization','imports'].includes(route)?'e
 function navLink([route,label,ico]){return `<a href="#${route}" class="nav-link ${activeRoute(state.route)===route?'active':''}" ${activeRoute(state.route)===route?'aria-current="page"':''}>${icon(ico)}<span>${esc(label)}</span>${route==='announcements'?'<span class="badge-count" data-announcement-count hidden></span>':''}${route==='leaves'?`<span class="badge-count" data-leave-count ${leaveNoticeCount()?'':'hidden'}>${leaveNoticeCount()}</span>`:''}${route==='archive-requests'&&state.archives?.humas&&state.archives?.pending_delete_requests?`<span class="badge-count">${Number(state.archives.pending_delete_requests)}</span>`:''}${route==='pr-approvals'&&state.purchasing?.counts?.approvals?`<span class="badge-count">${Number(state.purchasing.counts.approvals)}</span>`:''}</a>`;}
 function workspaceSwitch(){
   const hr=hasModule('hr'),security=hasModule('security'),purchasing=hasModule('purchasing'),merchandise=hasModule('merchandise'),visits=hasModule('visits'),humas=hasModule('humas'),workspaces=[hr,security,purchasing,merchandise,visits,humas].filter(Boolean).length,module=state.module;
-  return `<div class="workspace-switch ${workspaces>4?'five':workspaces>3?'four':workspaces>2?'three':''}" aria-label="Pilih modul">${hr?`<button data-action="switch-hr" class="${module==='hr'?'active':''}">${icon('people')} SDM</button>`:''}${security?`<button data-action="switch-security" class="${module==='security'?'active':''}">${icon('shield')} Keamanan</button>`:''}${purchasing?`<button data-action="switch-purchasing" class="${module==='purchasing'?'active':''}">${icon('building')} Pengadaan</button>`:''}${merchandise?`<button data-action="switch-merchandise" class="${module==='merchandise'?'active':''}">${icon('folder')} Bisnis</button>`:''}${visits?`<button data-action="switch-visits" class="${module==='visits'?'active':''}">${icon('calendar')} Kunjungan</button>`:''}${humas?`<button data-action="switch-humas" class="${module==='humas'?'active':''}">${icon('document')} Humas</button>`:''}</div>`;
+  return `<div class="workspace-switch ${workspaces>4?'five':workspaces>3?'four':workspaces>2?'three':''}" aria-label="Pilih modul">${hr?`<button data-action="switch-hr" class="${module==='hr'?'active':''}">${icon('people')} SDM</button>`:''}${security?`<button data-action="switch-security" class="${module==='security'?'active':''}">${icon('shield')} Keamanan</button>`:''}${purchasing?`<button data-action="switch-purchasing" class="${module==='purchasing'?'active':''}">${icon('cart')} Pengadaan</button>`:''}${merchandise?`<button data-action="switch-merchandise" class="${module==='merchandise'?'active':''}">${icon('briefcase')} Bisnis</button>`:''}${visits?`<button data-action="switch-visits" class="${module==='visits'?'active':''}">${icon('map')} Kunjungan</button>`:''}${humas?`<button data-action="switch-humas" class="${module==='humas'?'active':''}">${icon('archive')} Humas</button>`:''}</div>`;
 }
 // Panduan hanya memuat modul dan menu yang tampil di sidebar akun ini.
 function openHelpGuide(){
@@ -47,7 +50,7 @@ function openHelpGuide(){
 function sidebarNavigation(){const module=state.module;return `<p class="nav-group">${module==='hr'?'MANAJEMEN SDM':module==='purchasing'?'PENGADAAN':module==='merchandise'?'BIDANG BISNIS':module==='visits'?'PENGELOLAAN KUNJUNGAN':module==='humas'?'HUMAS · E-ARSIP':'OPERASIONAL KEAMANAN'}</p>${commonNav.filter(visible).map(navLink).join('')}<div class="nav-divider"></div>${navs[module].filter(visible).map(navLink).join('')}${adminNav.some(visible)?`<div class="nav-divider"></div><p class="nav-group">PENGATURAN AKSES</p>${adminNav.filter(visible).map(navLink).join('')}`:''}`;}
 function shell(){
   const module=state.module;renderedWorkspace=workspaceSwitch();renderedNavigation=sidebarNavigation();
-  app.innerHTML=`<div class="mobile-backdrop" data-action="mobile-close"></div><aside class="sidebar" aria-label="Navigasi utama"><a class="brand" href="#${module==='hr'?'dashboard':module==='purchasing'?'purchasing':module==='merchandise'?'merchandise':module==='visits'?'visits':module==='humas'?'archives':'security'}"><img src="/assets/mark.svg" alt="Logo Badan Pengelola Besakih" width="42" height="42"><div><div class="brand-name">SPH-Portal</div><div class="brand-subtitle">SDM & Operasional</div></div></a>${renderedWorkspace}<nav class="sidebar-nav">${renderedNavigation}</nav><div class="sidebar-bottom"><button class="help-box" data-action="help">${icon('help')}<span>Panduan penggunaan</span></button><div class="sidebar-footnote">Badan Pengelola Besakih<span>Fasilitas Kawasan Suci Pura Agung Besakih</span></div></div></aside><div class="shell">${state.me.demo?`<div class="demo-banner">${icon('incident')}Mode demonstrasi · Data fiktif dan aturan contoh · Bukan data operasional</div>`:''}<header class="topbar"><button class="icon-button mobile-menu" data-action="mobile-menu" aria-label="Buka navigasi">${icon('menu')}</button><div class="breadcrumb"><span>Ruang kerja</span>${icon('chevron')}<strong>${state.route==='accounts'||state.route==='roles'||state.route==='audit'?'Pengaturan Akses':module==='hr'?'Sumber Daya Manusia':module==='purchasing'?'Pengadaan':module==='merchandise'?'Bisnis':module==='visits'?'Pengelolaan Kunjungan':module==='humas'?'Humas':'Keamanan'}</strong></div><div class="topbar-spacer"></div>${permitted('hr.employees.read')?`<form id="global-search" class="global-search">${icon('search')}<input aria-label="Cari pegawai" placeholder="Cari pegawai…"><span class="keyboard-key">↵</span></form>`:''}<div class="top-date">${icon('calendar')}${formatDate(localToday(),{day:'numeric',month:'short',year:'numeric'})}</div><button class="icon-button" data-action="theme" aria-label="Ganti tema">${icon('moon')}</button><button class="icon-button" data-action="notifications" aria-label="Buka notifikasi" aria-haspopup="true" aria-expanded="false">${icon('bell')}<span class="notification-dot" data-bell-count hidden></span></button><button class="top-profile" data-action="profile" aria-label="Menu akun">${avatar(state.me.name)}${icon('down')}</button></header><main id="main" tabindex="-1"><div class="loading-panel"><span class="spinner"></span>Memuat data…</div></main></div>`;
+  app.innerHTML=`<div class="mobile-backdrop" data-action="mobile-close"></div><aside class="sidebar" aria-label="Navigasi utama"><a class="brand" href="#${module==='hr'?'dashboard':module==='purchasing'?'purchasing':module==='merchandise'?'merchandise':module==='visits'?'visits':module==='humas'?'archives':'security'}"><img src="/assets/mark.svg" alt="Logo Badan Pengelola Besakih" width="42" height="42"><div><div class="brand-name">SPH-Portal</div><div class="brand-subtitle">SDM & Operasional</div></div></a>${renderedWorkspace}<nav class="sidebar-nav">${renderedNavigation}</nav><div class="sidebar-bottom"><button class="help-box" data-action="help">${icon('help')}<span>Panduan penggunaan</span></button><div class="sidebar-footnote">Badan Pengelola Besakih<span>Fasilitas Kawasan Suci Pura Agung Besakih</span></div></div></aside><div class="shell">${state.me.demo?`<div class="demo-banner">${icon('incident')}Mode demonstrasi · Data fiktif dan aturan contoh · Bukan data operasional</div>`:''}<header class="topbar"><button class="icon-button mobile-menu" data-action="mobile-menu" aria-label="Buka navigasi">${icon('menu')}</button><div class="breadcrumb"><span>Ruang kerja</span>${icon('chevron')}<strong>${state.route==='accounts'||state.route==='roles'||state.route==='audit'?'Pengaturan Akses':commonNav.some(([route])=>route===state.route)?'Umum':module==='hr'?'Sumber Daya Manusia':module==='purchasing'?'Pengadaan':module==='merchandise'?'Bisnis':module==='visits'?'Pengelolaan Kunjungan':module==='humas'?'Humas':'Keamanan'}</strong></div><div class="topbar-spacer"></div>${permitted('hr.employees.read')?`<form id="global-search" class="global-search">${icon('search')}<input aria-label="Cari pegawai" placeholder="Cari pegawai…"><span class="keyboard-key">↵</span></form>`:''}<div class="top-date">${icon('calendar')}${formatDate(localToday(),{day:'numeric',month:'short',year:'numeric'})}</div><button class="icon-button" data-action="theme" aria-label="Ganti tema">${icon('moon')}</button><button class="icon-button" data-action="notifications" aria-label="Buka notifikasi" aria-haspopup="true" aria-expanded="false">${icon('bell')}<span class="notification-dot" data-bell-count hidden></span></button><button class="top-profile" data-action="profile" aria-label="Menu akun ${esc(initials(state.me.name))}">${avatar(state.me.name)}${icon('down')}</button></header><main id="main" tabindex="-1"><div class="loading-panel"><span class="spinner"></span>Memuat data…</div></main></div>`;
   app.querySelector('#global-search')?.addEventListener('submit',async e=>{e.preventDefault();state.pendingSearch=e.target.querySelector('input').value.trim();if(location.hash==='#employees')await navigate();else location.hash='employees';});
 }
 function refreshSummaryUI(){
@@ -72,7 +75,7 @@ function refreshBackgroundSummaries(route){
   if(!archiveRoutes.includes(route)&&archivesEligible())loadArchiveSummary({background:true}).then(changed=>{if(changed)update();}).catch(()=>{});
 }
 function navigate(){return navigation.run(async isCurrent=>{
-  if(!state.me){await loginPage();return;}
+  if(!state.me){if(!sessionLocked())await loginPage();return;}
   if(state.me.user.must_change_password){passwordForm(true);return;}
   // Only purchasing pages need capabilities before routing. Other menus load
   // first, then refresh notification summaries in the background.
@@ -80,9 +83,13 @@ function navigate(){return navigation.run(async isCurrent=>{
   if(needsPurchasingOverview()&&(purchasingRoutes.includes(requested)||(!requested&&!hasModule('hr')&&!hasModule('security'))))try{await loadPurchasingOverview();}catch{state.purchasing=null;}
   if(requested==='attendance'&&state.attendanceReady===undefined&&attendanceEligible())await probeAttendance();
   if(archiveRoutes.includes(requested))try{await refreshArchivesForRoute();}catch{}
-  if(!isCurrent()||!state.me)return;
+  if(!isCurrent())return;
+  if(!state.me){resumeNavigation=true;return;}
   if(!hasModule(state.module))state.module=hasModule('security')?'security':hasHrDashboard()?'hr':hasModule('purchasing')?'purchasing':hasModule('merchandise')?'merchandise':hasModule('visits')?'visits':'hr';
   const route=currentRoute();
+  // Halaman yang dikenal tetapi tidak tersedia untuk akun ini (misalnya dari penanda atau tautan lama)
+  // tetap dialihkan, kini dengan keterangan supaya pengguna tahu sebabnya.
+  if(requested&&requested!==route&&pageTitles[requested])toast(`Halaman ${pageTitles[requested]} tidak tersedia untuk akun Anda. Ditampilkan ${pageTitles[route]}.`);
   if(location.hash&&location.hash.split('?')[0]!==`#${route}`)history.replaceState(null,'',`#${route}`);
   if(['security','roster','roster-settings','logbook','incidents','sop'].includes(route))state.module='security';else if(['dashboard','employees','organization','imports','documents','training','coaching'].includes(route))state.module='hr';else if(purchasingRoutes.includes(route)&&route!=='pr-verify')state.module='purchasing';else if(merchandiseRoutes.includes(route))state.module='merchandise';else if(visitRoutes.includes(route))state.module='visits';else if(archiveRoutes.includes(route))state.module='humas';
   state.route=route;shell();document.title=`${pageTitles[route]} — SPH-Portal`;
@@ -143,10 +150,21 @@ function bindPage(){
   bindLeavesPage();
   bindBriefings();
   bindAnnouncements();syncAnnouncementBadges();syncBell();
-  document.querySelector('#list-search')?.addEventListener('input',e=>{state.filter=e.target.value.toLowerCase();state.page=1;updateList();});
+  document.querySelector('#list-search')?.addEventListener('input',e=>{state.filter=e.target.value.toLowerCase();state.page=1;if(state.route==='logbook'){clearTimeout(logbookSearchTimer);logbookSearchTimer=setTimeout(refreshLogbookList,200);}else updateList();});
   document.querySelector('#unit-filter')?.addEventListener('change',e=>{state.unit=e.target.value;state.page=1;updateList();});
   document.querySelector('#dashboard-date')?.addEventListener('change',async e=>{state.date=e.target.value;await navigate();});
   document.querySelector('#revision-selector')?.addEventListener('change',async e=>{state.revisionId=e.target.value;await rerenderRoster();});
+}
+let logbookSearchTimer;
+async function refreshLogbookList(){
+  if(state.route!=='logbook')return;
+  try {
+    if(await fetchLogbookPage()){
+      const count=document.querySelector('#logbook-count');
+      if(count)count.textContent=state.logbookTotal;
+      updateList();
+    }
+  }catch(err){if(state.route==='logbook')toast(err.message,true);}
 }
 function updateList(){const list=document.querySelector('#data-list');if(!list)return;const renderer={employees:employeeRows,imports:importRows,documents:documentRows,sop:documentRows,incidents:incidentRows,logbook:logbookRows}[state.route];if(renderer)list.innerHTML=renderer();}
 async function rerenderRoster(){document.querySelector('#main').innerHTML=await rosterPage();bindPage();}
@@ -157,9 +175,10 @@ function passwordForm(required=false){
   form.dataset.password='true';if(required){form.querySelectorAll('[data-close]').forEach(b=>b.remove());form.addEventListener('cancel',e=>e.preventDefault());}
 }
 async function loginPage(){
-  navigation.invalidate();state.me=null;state.permissions=[];state.items=[];state.trainingCalendarItems=[];state.trainingSelectedDay=null;closeDetails();closeBell();resetPurchasingState();resetLeaves();resetAttendance();resetArchives();resetLeaveNotifications();resetAnnouncementSummary();state.bellShown=false;state.leaveNoticeSeen=null;document.querySelectorAll('dialog').forEach(d=>d.close());document.title='Masuk — SPH-Portal';
+  clearSessionLock();resumeNavigation=false;
+  stopSessionWatch();navigation.invalidate();state.me=null;state.permissions=[];state.items=[];state.trainingCalendarItems=[];state.trainingSelectedDay=null;closeDetails();closeBell();resetPurchasingState();resetLeaves();resetAttendance();resetArchives();resetLeaveNotifications();resetAnnouncementSummary();state.bellShown=false;state.leaveNoticeSeen=null;document.querySelectorAll('dialog').forEach(d=>d.close());document.title='Masuk — SPH-Portal';
   app.innerHTML=`<div class="login-page"><section class="login-brand-panel"><a class="brand" href="/"><img src="/assets/mark.svg" alt="Logo Badan Pengelola Besakih" width="42" height="42"><div><div class="brand-name">SPH-Portal</div><div class="brand-subtitle">SDM & Operasional</div></div></a><div class="login-story"><div class="eyebrow">Portal internal BP Besakih</div><h1>Bersama merawat kawasan suci.</h1><p>Satu ruang untuk mengelola tim, mengembangkan pelayanan, dan menjaga kawasan Besakih.</p></div><besakih-photo-slideshow></besakih-photo-slideshow></section><section class="login-form-panel"><div class="login-form-box"><div class="eyebrow">Selamat datang kembali</div><h2>Masuk ke portal</h2><p>Gunakan akun yang diberikan oleh administrator.</p><form id="login-form"><label class="field"><span>Username</span><input name="username" autocomplete="username" placeholder="Masukkan username" required maxlength="64"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" placeholder="Masukkan password" required maxlength="128"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Masuk ke portal ${icon('arrow')}</button></form><button class="button text" data-action="recover">Pulihkan password</button><p class="login-footer">Akses terbatas untuk pengguna yang diberi izin.<br>© ${new Date().getFullYear()} Badan Pengelola Besakih</p></div></section></div>`;
-  document.querySelector('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.target,button=form.querySelector('[type=submit]');button.disabled=true;form.querySelector('.form-error').textContent='';try{await post('auth/login',Object.fromEntries(new FormData(form)));state.me=await api('auth/me');state.permissions=state.me.permissions;await navigate();}catch(err){form.querySelector('.form-error').textContent=err.message;button.disabled=false;}});
+  document.querySelector('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.target,button=form.querySelector('[type=submit]');button.disabled=true;form.querySelector('.form-error').textContent='';try{await post('auth/login',Object.fromEntries(new FormData(form)));state.me=await api('auth/me');state.permissions=state.me.permissions;watchSession(state.me);await navigate();}catch(err){form.querySelector('.form-error').textContent=err.message;button.disabled=false;}});
 }
 document.addEventListener('click',async event=>{
   const el=event.target.closest('[data-action]');if(!el)return;const action=el.dataset.action;
@@ -208,7 +227,7 @@ document.addEventListener('click',async event=>{
     if(action==='logout'){await post('auth/logout',{});state.me=null;await loginPage();return;}
     if(action==='help'){openHelpGuide();return;}
     if(action==='notifications'){if(document.querySelector('.bell-panel'))closeBell();else openBell();return;}
-    if(action==='prev-page'||action==='next-page'){state.page+=action==='next-page'?1:-1;updateList();return;}
+    if(action==='prev-page'||action==='next-page'){state.page+=action==='next-page'?1:-1;if(state.route==='logbook')await refreshLogbookList();else updateList();return;}
     if(action==='category'){state.category=el.dataset.value;state.page=1;document.querySelectorAll('[data-action=category]').forEach(c=>c.classList.toggle('active',c===el));updateList();return;}
     if(action==='select-period'){state.periodId=el.dataset.id;state.revisionId=null;await rerenderRoster();return;}
     if(action==='config-tab'){state.configKey=el.dataset.key;state.items=(await api(`config/${state.configKey}`)).items;document.querySelector('#main').innerHTML=configPage();return;}
@@ -217,8 +236,38 @@ document.addEventListener('click',async event=>{
   }catch(err){toast(err.message,true);}
 });
 document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();invalidateLeaveNotifications();pollLeaveNotifications();});
-document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});document.addEventListener('session-ended',()=>loginPage());window.addEventListener('hashchange',()=>{closeDetails();closeBell();navigate();});
+document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});
+document.addEventListener('session-ended',event=>{
+  const {account,again}=event.detail||{};
+  if(!again)stopSessionWatch();
+  if(account&&app.querySelector('.shell'))openRelogin(account,{onLeave:loginPage});
+  else if(!again)loginPage();
+});
+document.addEventListener('session-restored',()=>{
+  if(!resumeNavigation&&!app.querySelector('#main > .loading-panel'))return;
+  resumeNavigation=false;
+  navigate();
+});
+window.addEventListener('hashchange',()=>{
+  if(sessionLocked()){resumeNavigation=true;return;}
+  closeDetails();closeBell();navigate();
+});
 const preferred=localStorage.getItem('besakih-theme');applyTheme(preferred==='dark'?'dark':'light');
 document.querySelector('.skip-link').addEventListener('click',event=>{event.preventDefault();(document.querySelector('#main')||document.querySelector('#login-form input'))?.focus();});
+// Tabel yang lebih lebar dari wadahnya harus bisa digeser dengan keyboard (WCAG 2.1.1).
+// Wadah .table-wrap yang benar-benar meluap diberi tabindex, role region, dan label; atribut
+// itu dilepas lagi bila tabel sudah muat (misalnya setelah jendela diperlebar).
+const tableLabel=wrap=>wrap.closest('section,.card')?.querySelector('h2,h3')?.textContent.trim()||'Tabel';
+function markScrollableTables(){
+  for(const wrap of document.querySelectorAll('#main .table-wrap, dialog[open] .table-wrap')){
+    const overflowing=wrap.scrollWidth>wrap.clientWidth+1;
+    if(overflowing&&!wrap.hasAttribute('tabindex')){wrap.tabIndex=0;wrap.setAttribute('role','region');wrap.setAttribute('aria-label',`${tableLabel(wrap)}, geser ke samping untuk melihat semua kolom`);wrap.dataset.autoRegion='1';}
+    else if(!overflowing&&wrap.dataset.autoRegion){wrap.removeAttribute('tabindex');wrap.removeAttribute('role');wrap.removeAttribute('aria-label');delete wrap.dataset.autoRegion;}
+  }
+}
+let tableCheck;const scheduleTableCheck=()=>{clearTimeout(tableCheck);tableCheck=setTimeout(markScrollableTables,150);};
+// Dialog (mis. detail PR di HP) ditambahkan ke body, bukan ke #app.
+new MutationObserver(scheduleTableCheck).observe(document.body,{childList:true,subtree:true});
+window.addEventListener('resize',scheduleTableCheck);
 registerServiceWorker();
-try{state.me=await api('auth/me');state.permissions=state.me.permissions;await navigate();}catch{await loginPage();}
+try{state.me=await api('auth/me');state.permissions=state.me.permissions;watchSession(state.me);await navigate();}catch{await loginPage();}

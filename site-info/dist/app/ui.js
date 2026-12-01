@@ -25,7 +25,31 @@ const paths={
  moon:'M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10',menu:'M4 6h16M4 12h16M4 18h16',filter:'M4 7h16M7 12h10M10 17h4',
  folder:'M3 7h7l2 2h9v12H3zM3 7V4h7l2 3h9v2',location:'M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
  spark:'m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z',trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
- eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0'
+ eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+ // Ikon menu: satu ikon untuk satu arti, tidak dipakai dua kali dalam satu sidebar.
+ megaphone:'M4 9.5h3.5L16 5v14l-8.5-4.5H4zM6.5 14.5V20h3v-4.5M19 9a4 4 0 0 1 0 6',
+ sunrise:'M2 18h20M7 18a5 5 0 0 1 10 0M12 3v5M9 6l3-3 3 3M4.5 10.5 6 12M19.5 10.5 18 12M6 21h12',
+ umbrella:'M12 2v1M3 12a9 9 0 0 1 18 0zM12 12v6.5a2 2 0 0 1-4 0',
+ idcard:'M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2M11 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0M6 16a3 3 0 0 1 6 0M14 10h4M14 14h3',
+ user:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6.2 18.4a7 7 0 0 1 11.6 0',
+ usercheck:'M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M2 21v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M16 11l2 2 4-4',
+ cart:'M3 4h2l2.4 11h11l2-8H6.2M10 19.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0M18.5 19.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0',
+ inbox:'M3 13h5l1.5 3h5l1.5-3h5M5.5 5h13L21 13v6H3v-6z',
+ wallet:'M17 9V5H5a2 2 0 0 0 0 4h15v11H5a2 2 0 0 1-2-2V7M16 14.5h1',
+ chart:'M4 4v16h16M8 16v-4M12 16V8M16 16V9',
+ briefcase:'M4 7h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 13h18',
+ store:'M4 4h16l1.5 5h-19zM5 9v11h14V9M10 20v-5h4v5',
+ tag:'M3 3h9l9 9-9 9-9-9zM9 7.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0',
+ receipt:'M5 3h14v18l-2.5-1.5L14 21l-2-1.5-2 1.5-2.5-1.5L5 21zM9 8h6M9 12h6M9 16h3',
+ package:'M12 3 3 7.5v9l9 4.5 9-4.5v-9zM3 7.5l9 4.5 9-4.5M12 12v9M7.5 5.3l9 4.5',
+ map:'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14',
+ star:'m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z',
+ flag:'M5 21V4M5 4h11l-2 4 2 4H5',
+ link:'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
+ sliders:'M4 6h9M17 6h3M15 4v4M4 12h3M11 12h9M9 10v4M4 18h11M19 18h1M17 16v4',
+ archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
+ filex:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M9.5 12.5l5 5M14.5 12.5l-5 5',
+ category:'M12 3l4.5 7.5h-9zM3 14h7v7H3zM17.5 14a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7'
 };
 export const icon=(name,cls='')=>`<svg class="icon ${cls}" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]||paths.document}"/></svg>`;
 export const initials=name=>String(name||'?').split(' ').filter(Boolean).slice(0,2).map(s=>s[0]).join('').toUpperCase();
@@ -65,6 +89,6 @@ export function formDialog(title,fields,onSubmit,{wide=false,note='',submit='Sim
     for(const select of form.querySelectorAll('select[multiple]'))data[select.name]=[...select.selectedOptions].map(o=>o.value);
     for(const input of form.querySelectorAll('[name$="[]"]'))data[input.name.slice(0,-2)]=fd.getAll(input.name);
     const controls=[...form.querySelectorAll('input,select,textarea,button')].map(control=>({control,disabled:control.disabled}));controls.forEach(({control})=>control.disabled=true);
-    try{await onSubmit(data,form);el.close();}catch(err){error.textContent=err.message;form.dataset.busy='';controls.forEach(({control,disabled})=>control.disabled=disabled);form.querySelectorAll('[type=submit]').forEach(button=>button.disabled=false);submitButton.textContent=submit;}
+    try{await onSubmit(data,form);el.close();}catch(err){error.textContent=err.message;error.toggleAttribute('data-session-ended',err.status===401);form.dataset.busy='';controls.forEach(({control,disabled})=>control.disabled=disabled);form.querySelectorAll('[type=submit]').forEach(button=>button.disabled=false);submitButton.textContent=submit;}
   });return el;
 }

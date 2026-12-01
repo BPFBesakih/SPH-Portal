@@ -19,7 +19,7 @@ const check=async(name,fn)=>{await fn();console.log(`PASS ${name}`);checks++;};
 const permissions=['admin.users.read','admin.users.manage','admin.users.reset','admin.roles.read','admin.roles.manage','admin.audit.read'];
 const me={user:{id:'fixture-user',username:'itadmin',status:'ACTIVE',row_version:1,must_change_password:false,employee_id:null},name:'itadmin',permissions,csrfToken:'fixture-csrf',demo:false};
 const contexts=[];const errors=[];
-async function fixture({signedIn=true,required=false,roleEditor=false,grantEditor=false,accountGrants=[],mayManage=true,employees=[],clock=false,reducedMotion='no-preference',viewport={width:1440,height:960},delays={},failures={},purchasingAccess=false,documentsAccess=false,documentManager=true,trainingAccess=false,archiveGate=null,initialHash=''}={}){
+async function fixture({signedIn=true,required=false,roleEditor=false,grantEditor=false,accountGrants=[],mayManage=true,employees=[],clock=false,reducedMotion='no-preference',viewport={width:1440,height:960},delays={},failures={},purchasingAccess=false,documentsAccess=false,documentManager=true,trainingAccess=false,logbookAccess=false,archiveGate=null,initialHash='',sessionExpiresIn}={}){
  // page.route cannot serve service-worker scripts on the synthetic origin.
  // Real worker registration and offline behavior are checked by verify-pwa-ui.mjs.
  const context=await browser.newContext({viewport,baseURL:origin,reducedMotion,serviceWorkers:'block'});contexts.push(context);const page=await context.newPage();let active=0,maximum=0;const calls=[];let authenticated=signedIn;
@@ -29,6 +29,7 @@ async function fixture({signedIn=true,required=false,roleEditor=false,grantEdito
  if(archiveGate)currentPermissions.push('security.roster.read','merchandise.catalog.read','visits.dashboard.read','archives.humas.manage');
  if(documentsAccess)currentPermissions.push('hr.documents.read','hr.documents.manage','hr.documents.publish','hr.documents.download');
  if(trainingAccess)currentPermissions.push('hr.training.read','hr.training.participants');
+ if(logbookAccess)currentPermissions.push('security.logbook.read','security.logbook.create');
  const units=['Badan Pengelola Besakih','Bisnis & Pengembangan Usaha','Operasional & Pelayanan','Pengelolaan Lingkungan & Keamanan Kawasan Besakih','Satuan Pengawas Internal & Manajemen Risiko','Sekretariat'].map((name,index)=>({id:`document-unit-${index}`,name}));
  const documents=[{id:'fixture-document',document_code:'SOP-001',title:'SOP Keamanan Kawasan',category:'SOP_SECURITY',unit_name:units[3].name,row_version:1,active_version:'1.0',effective_on:'2026-10-19',versions:[],targets:[]}];
  const training={id:'fixture-training',title:'Pelatihan Layanan',topic:'Layanan',organizer_org_unit_id:'fixture-unit',organizer_name:'Sekretariat',status:'PLANNED',starts_at:'2099-01-01T01:00:00Z',ends_at:'2099-01-01T03:00:00Z',location:'Besakih',row_version:1,participants:employees.slice(0,1).map(e=>({...e,id:`participant-${e.id}`,employee_id:e.id,attendance_status:'NOT_RECORDED'})),materials:[],documentation:[],certificates:[]};
@@ -50,7 +51,9 @@ async function fixture({signedIn=true,required=false,roleEditor=false,grantEdito
    if(url.pathname==='/api/auth/login'){const sent=req.postDataJSON();assert.equal(sent.username,'itadmin');authenticated=true;body={ok:true};}
    else if(url.pathname==='/api/auth/logout'){assert.equal(req.headers()['x-csrf-token'],'fixture-csrf');authenticated=false;body={ok:true};}
    else if(!authenticated){status=401;body={error:'SESSION_ENDED',message:'Sesi berakhir. Silakan masuk kembali.'};}
-   else if(url.pathname==='/api/portal/me')body={...me,permissions:currentPermissions,user:{...me.user,must_change_password:required}};
+   else if(url.pathname==='/api/portal/me')body={...me,permissions:currentPermissions,user:{...me.user,must_change_password:required,employee_id:logbookAccess?'fixture-employee':null},...(sessionExpiresIn===undefined?{}:{sessionExpiresIn})};
+   else if(logbookAccess&&url.pathname==='/api/logbook')body={items:[],total:0};
+   else if(logbookAccess&&['/api/attendance/overview','/api/archives/overview'].includes(url.pathname)){status=404;body={error:'Modul belum tersedia.'};}
    else if(url.pathname==='/api/users'&&req.method()==='POST'){const sent=req.postDataJSON();const user={...me.user,id:`fixture-created-${users.length}`,username:sent.username,employee_id:sent.employee_id||null,must_change_password:true,grants:[]};users.push(user);body=user;}
    else if(grantEditor&&url.pathname===`/api/users/${me.user.id}/grants`&&req.method()==='POST'){const sent=req.postDataJSON();users[0].grants=sent.grants.map((g,index)=>({...g,id:`fixture-grant-${index}`,role_name:g.role_id===grantRole.id?grantRole.name:'Petugas Keamanan'}));users[0].row_version++;body={ok:true};}
    else if(url.pathname==='/api/users')body={items:users};
@@ -84,7 +87,7 @@ async function fixture({signedIn=true,required=false,roleEditor=false,grantEdito
    await route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
   }finally{call.completedAt=Date.now();active--;}
  });
- await page.goto(`/app/${initialHash?'#'+initialHash:''}`);return {page,calls,get maximum(){return maximum;},async idle(){while(active)await new Promise(r=>setTimeout(r,10));}};
+ await page.goto(`/app/${initialHash?'#'+initialHash:''}`);return {page,calls,get maximum(){return maximum;},async idle(){while(active)await new Promise(r=>setTimeout(r,10));},endSession(){authenticated=false;}};
 }
 try{
  await check('full app boots with the six existing admin permissions and serializes session-bound API calls',async()=>{
@@ -224,6 +227,127 @@ try{
  async function accountCredentials(f,username='pegawai.fixture'){
   await f.dialog.getByLabel('Username',{exact:true}).fill(username);await f.dialog.getByLabel('Password sementara (minimal 6 karakter)',{exact:true}).fill('123456');
  }
+ await check('the expired session keeps the open form private until the same user signs in again',async()=>{
+  const f=await accountForm({sessionExpiresIn:240});await f.dialog.locator('.session-warning').waitFor();
+  assert.match(await f.dialog.locator('.session-warning').textContent(),/Sesi berakhir pukul \d\d\.\d\d/);
+  await accountCredentials(f);f.endSession();await f.dialog.getByRole('button',{name:'Simpan',exact:true}).click();
+  const relogin=f.page.locator('dialog[data-relogin][open]');await relogin.waitFor();
+  assert.equal(await relogin.locator('h2').textContent(),'Sesi berakhir');assert.equal(await relogin.locator('[name=username]').inputValue(),'itadmin');
+  const form=f.page.locator('dialog[aria-label="Buat akun pengguna"]');
+  const lock=f.page.locator('dialog[data-session-lock]');
+  assert.equal(await form.isVisible(),false);
+  // Browsers differ in how many Esc presses dismiss a modal. Exercise its native close event directly.
+  await relogin.evaluate(dialog=>dialog.close());
+  const retry=lock.getByRole('button',{name:'Masuk kembali',exact:true});
+  await retry.waitFor();
+  for(let i=0;i<3;i++)await f.page.keyboard.press('Escape');
+  await retry.waitFor();
+  assert.equal(await lock.evaluate(dialog=>dialog.matches(':modal')),true);
+  assert.equal(await form.isVisible(),false);
+  assert.equal(await f.page.locator('#main').isVisible(),false);
+  assert.equal(await lock.getByRole('button',{name:'Keluar',exact:true}).isVisible(),true);
+  await retry.click();await relogin.waitFor();
+  await relogin.locator('[name=password]').fill('FixturePassword!2026');await relogin.getByRole('button',{name:'Masuk',exact:true}).click();await relogin.waitFor({state:'detached'});
+  await form.waitFor();assert.equal(await lock.isVisible(),false);
+  assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');assert.match(await form.locator('.form-error').textContent(),/sudah masuk lagi\. Tekan "Simpan"/);
+  const login=f.calls.filter(c=>c.path==='/api/auth/login');assert.equal(login.length,1);assert.equal(login[0].body.username,'itadmin');
+  await form.getByRole('button',{name:'Simpan',exact:true}).click();await form.waitFor({state:'detached'});
+  await f.page.getByRole('dialog',{name:'pegawai.fixture',exact:true}).waitFor();
+ });
+ await check('signing in again resumes navigation interrupted by an expired session',async()=>{
+  const f=await fixture({initialHash:'accounts',delays:{'/api/roles':300}});
+  await f.page.getByRole('heading',{name:'Akun Pengguna',exact:true}).waitFor();await f.idle();
+  // Sesi diakhiri setelah permintaan menu terkirim. Bila diakhiri sebelum klik, permintaan latar
+  // belakang bisa lebih dulu menerima 401 dan mengunci layar sebelum tautan menu sempat diklik.
+  const request=f.page.waitForRequest(request=>new URL(request.url()).pathname==='/api/roles');
+  const response=f.page.waitForResponse(response=>new URL(response.url()).pathname==='/api/roles');
+  await f.page.getByRole('link',{name:'Role & Izin',exact:true}).click();
+  await request;f.endSession();
+  const interrupted=await response;
+  assert.equal(interrupted.status(),401);
+  const relogin=f.page.getByRole('dialog',{name:'Sesi berakhir',exact:true});
+  await relogin.getByLabel('Password',{exact:true}).fill('FixturePassword!2026');
+  await relogin.getByRole('button',{name:'Masuk',exact:true}).click();
+  await f.page.getByRole('heading',{name:'Role & Izin',exact:true}).waitFor();
+  assert.equal(new URL(f.page.url()).hash,'#roles');
+  assert.equal(f.calls.filter(call=>call.path==='/api/roles').length,2);
+ });
+ await check('leaving the locked session discards the draft and opens the normal login',async()=>{
+  const f=await accountForm();
+  await accountCredentials(f);f.endSession();
+  await f.dialog.getByRole('button',{name:'Simpan',exact:true}).click();
+  const relogin=f.page.getByRole('dialog',{name:'Sesi berakhir',exact:true});
+  await relogin.evaluate(dialog=>dialog.close());
+  const lock=f.page.getByRole('dialog',{name:'Portal terkunci',exact:true});
+  await lock.getByRole('button',{name:'Keluar',exact:true}).click();
+  await f.page.getByRole('heading',{name:'Masuk ke portal',exact:true}).waitFor();
+  assert.equal(await f.page.locator('dialog[open]').count(),0);
+  // Formulir yang ditutup baru dilepas dari DOM pada event close berikutnya; cari isian di formulir masuk saja.
+  const login=f.page.locator('#login-form');
+  await login.getByLabel('Username',{exact:true}).fill('itadmin');
+  await login.getByLabel('Password',{exact:true}).fill('FixturePassword!2026');
+  await f.page.getByRole('button',{name:'Masuk ke portal'}).click();
+  await f.page.getByRole('heading',{name:'Akun Pengguna',exact:true}).waitFor();
+  await f.page.getByRole('button',{name:'Buat akun',exact:true}).click();
+  assert.equal(await f.dialog.getByLabel('Username',{exact:true}).inputValue(),'');
+  assert.equal(await f.dialog.getByLabel('Password sementara (minimal 6 karakter)',{exact:true}).inputValue(),'');
+ });
+ await check('clicking and pressing Esc after a renewal dialog expires never closes the hidden form',async()=>{
+  // "Masuk ulang sekarang" dibuka lalu sesi habis: dialog kunci baru dibuat setelah dialog password tertutup,
+  // di belakang formulir yang sudah terbuka. Klik lalu Esc (atau Kembali di HP) tidak boleh menembus dialog
+  // kunci ke formulir di bawahnya.
+  const f=await accountForm({sessionExpiresIn:1});await f.dialog.locator('.session-warning').waitFor();
+  await accountCredentials(f);
+  await f.dialog.getByRole('button',{name:'Masuk ulang sekarang',exact:true}).click();
+  const relogin=f.page.locator('dialog[data-relogin][open]');await relogin.waitFor();
+  f.endSession();await f.page.waitForTimeout(1100);
+  await f.page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await f.page.waitForFunction(()=>document.querySelector('dialog[data-relogin] h2')?.textContent==='Sesi berakhir');
+  const form=f.page.locator('dialog[aria-label="Buat akun pengguna"]'),lock=f.page.locator('dialog[data-session-lock]');
+  for(let i=0;i<6;i++){
+   const password=relogin.locator('[name=password]');
+   if(await password.count())await password.click();else await lock.locator('.dialog-body p').click();
+   await f.page.keyboard.press('Escape');await f.page.waitForTimeout(100);
+  }
+  assert.equal(await form.count(),1,'formulir tetap ada di bawah layar kunci');
+  assert.equal(await form.isVisible(),false);
+  if(!await relogin.count()){assert.equal(await lock.evaluate(dialog=>dialog.matches(':modal')),true);await lock.getByRole('button',{name:'Masuk kembali',exact:true}).click();await relogin.waitFor();}
+  await relogin.locator('[name=password]').fill('FixturePassword!2026');await relogin.getByRole('button',{name:'Masuk',exact:true}).click();await relogin.waitFor({state:'detached'});
+  await form.waitFor();assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');
+  assert.deepEqual(await form.evaluate(dialog=>[dialog.getAttribute('closedby'),dialog.dataset.lockClosedby??null]),[null,null]);
+  // Setelah masuk lagi, Esc kembali menutup formulir seperti biasa.
+  await form.locator('[name=username]').click();await f.page.keyboard.press('Escape');await form.waitFor({state:'detached'});
+ });
+ await check('browser Back while the portal is locked preserves the field report until sign-in',async()=>{
+  const f=await fixture({initialHash:'accounts',logbookAccess:true,sessionExpiresIn:1,viewport:{width:390,height:844}});
+  await f.page.getByRole('heading',{name:'Akun Pengguna',exact:true}).waitFor();
+  await f.page.evaluate(()=>{location.hash='logbook';});
+  await f.page.getByRole('button',{name:'Catat kegiatan',exact:true}).click();
+  const report=f.page.locator('dialog[aria-label="Catat kegiatan lapangan"]');
+  await report.locator('[name=activity_notes]').fill('Catatan patroli yang belum dikirim.');
+  f.endSession();
+  await f.page.waitForTimeout(1100);
+  await f.page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  const relogin=f.page.locator('dialog[data-relogin][open]');
+  await relogin.waitFor();
+  await relogin.evaluate(dialog=>dialog.close());
+  const lock=f.page.getByRole('dialog',{name:'Portal terkunci',exact:true});
+  await lock.waitFor();
+
+  await f.page.goBack();
+  await f.page.waitForURL('**/#accounts');
+  assert.equal(await report.isVisible(),false);
+  await lock.getByRole('button',{name:'Masuk kembali',exact:true}).click();
+  await relogin.locator('[name=password]').fill('FixturePassword!2026');
+  await relogin.getByRole('button',{name:'Masuk',exact:true}).click();
+  await relogin.waitFor({state:'detached'});
+  await report.waitFor();
+  assert.equal(await report.locator('[name=activity_notes]').inputValue(),'Catatan patroli yang belum dikirim.');
+
+  await f.page.goForward();
+  await f.page.waitForURL('**/#logbook');
+  await report.waitFor({state:'detached'});
+ });
  await check('account employee search starts empty, matches partial names and limits long result lists',async()=>{
   const f=await accountForm(),list=f.dialog.getByRole('listbox');assert.equal(await list.isVisible(),false);
   await f.search.fill('p');assert.equal(await list.isVisible(),false);

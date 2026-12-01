@@ -65,7 +65,7 @@ function fixture(options = {}) {
     }
     if (path === '/auth/v1/user' && init.method === 'PUT') {
       if (options.updateThrows) throw new Error('fixture-sensitive-upstream-error');
-      return answer({ id: options.updatedUser ?? userId, error_code: 'fixture-private-error' }, options.updateStatus ?? 200);
+      return answer(options.updateData ?? { id: options.updatedUser ?? userId, error_code: 'fixture-private-error' }, options.updateStatus ?? 200);
     }
     if (path === '/rest/v1/rpc/portal_current_account') {
       assert.equal(headers.get('apikey'), env.SUPABASE_PUBLISHABLE_KEY);
@@ -161,6 +161,13 @@ test('operational mutations enforce origin, CSRF and the mandatory password boun
  r=await f.handler(operationRequest('employees',{method:'POST',cookie:session.cookie,csrf:session.csrf,origin:'https://attacker.invalid'}),f.env);assert.equal(r.status,403);
  r=await f.handler(operationRequest('employees',{method:'PATCH',cookie:session.cookie,csrf:session.csrf,body:{access_token:'forged',session_hash:'forged'}}),f.env);assert.equal(r.status,200);
  assert.equal(f.called('portal-api').at(-1).body.access_token,originalToken);
+});
+test('portal/me reports the seconds left in the absolute portal session, not a server clock time',async()=>{
+ const f=fixture({operations:true});const session=await login(f);
+ const r=await f.handler(operationRequest('portal/me',{cookie:session.cookie}),f.env);assert.equal(r.status,200);
+ const data=await r.json();assert.equal(data.sessionExpiresIn,Math.floor((Date.parse(f.stored.expires_at)-clock)/1000));assert.ok(data.sessionExpiresIn>0);
+ f.stored.expires_at=new Date(clock+90500).toISOString();
+ assert.equal((await (await f.handler(operationRequest('portal/me',{cookie:session.cookie}),f.env)).json()).sessionExpiresIn,90);
 });
 test('private file proxy sends bytes and cannot forward an arbitrary content type or redirect',async()=>{
  const f=fixture({operations:true,operationData:{ok:true,result:{binary:true,data:Buffer.from('fixture-file').toString('base64'),mime_type:'image/png',name:'bukti.png',inline:true}}});
@@ -459,6 +466,17 @@ test('password change sends current_password to user Auth before clearing the fl
   assert.ok(f.calls.indexOf(complete) < f.calls.indexOf(f.called('/auth/v1/logout?scope=global')[0]));
   const rate = f.called('portal_take_login_slot')[0].body;
   assert.deepEqual(rate, { p_username_hash: hash('username\0itadmin'), p_ip_hash: hash('ip\0' + '192.0.2.1') });
+});
+
+test('a leaked password rejection leaves the session and account flag available for another choice', async () => {
+  const f = fixture({updateStatus: 422, updateData: {error_code: 'weak_password', weak_password: {reasons: ['pwned']}}});
+  const session = await login(f);
+  const result = await f.handler(request('password', {...session, body: changed}), f.env);
+  assert.equal(result.status, 422);
+  assert.equal((await result.json()).error, 'PASSWORD_COMPROMISED');
+  assert.equal(f.called('portal_complete_password_change').length, 0);
+  assert.equal(f.called('/auth/v1/logout?scope=global').length, 0);
+  assert.equal(result.headers.getSetCookie().length, 0);
 });
 
 test('six-character passwords reach Auth and complete the required password change', async () => {

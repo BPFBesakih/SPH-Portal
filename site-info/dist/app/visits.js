@@ -28,12 +28,12 @@ export const visitTitles={
 export const visitRoutes=Object.keys(visitTitles);
 export const visitNav=[
  ['visits','Dashboard','dashboard','visits.dashboard.read'],
- ['visits-guides','Data Guide','people','visits.guides.read'],
- ['visits-records','Penilaian','log','visits.records.read'],
- ['visits-flags','Verifikasi','check','visits.dashboard.read'],
- ['visits-links','Tautan Pos','key','visits.forms.read'],
- ['visits-scoring','Aturan Nilai','settings','visits.dashboard.read'],
- ['visits-reports','Laporan & Ekspor','document','visits.reports.read']
+ ['visits-guides','Data Guide','idcard','visits.guides.read'],
+ ['visits-records','Penilaian','star','visits.records.read'],
+ ['visits-flags','Verifikasi','flag','visits.dashboard.read'],
+ ['visits-links','Tautan Pos','link','visits.forms.read'],
+ ['visits-scoring','Aturan Nilai','sliders','visits.dashboard.read'],
+ ['visits-reports','Laporan & Ekspor','chart','visits.reports.read']
 ];
 const firstOfMonth=()=>localToday().slice(0,8)+'01';
 const shiftDay=(day,days)=>new Date(Date.parse(day+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
@@ -44,7 +44,7 @@ const regu=['A1','A2','D1','D2'];
 const head=(title,note,actions='')=>`<div class="page-heading"><div><h1>${esc(title)}</h1><p>${esc(note)}</p></div><div class="actions">${actions}</div></div>`;
 const btn=(label,visit,ico='plus',kind='primary',extra='')=>`<button type="button" class="button ${kind}" data-visit="${visit}" ${extra}>${icon(ico)}<span>${esc(label)}</span></button>`;
 const card=(title,sub,body,actions='')=>`<section class="card"><header class="card-header"><div><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>${actions?`<div class="actions">${actions}</div>`:''}</header>${body}</section>`;
-const table=(heads,rows,empty='Belum ada data sesuai saringan.')=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+const table=(heads,rows,empty='Belum ada data sesuai saringan.')=>`<div class="table-wrap"><table><thead><tr>${heads.map(h=>`<th scope="col">${h?esc(h):'<span class="sr-only">Aksi</span>'}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 const stat=(label,value,detail='')=>`<section class="stat-card visit-stat"><div class="stat-top"><span>${esc(label)}</span></div><div class="stat-value">${value==null?'—':esc(String(value))}</div>${detail?`<div class="stat-bottom"><span>${esc(detail)}</span></div>`:''}</section>`;
 const pct=v=>v==null?'—':`${(v*100).toLocaleString('id-ID',{maximumFractionDigits:1})}%`;
 const dec=(v,d=2)=>v==null?'—':Number(v).toLocaleString('id-ID',{minimumFractionDigits:d,maximumFractionDigits:d});
@@ -133,10 +133,10 @@ function dashboard(){
  const petugas=(d.perPetugas||[]).map(r=>`<tr><td>${r.petugas?esc(r.petugas):'<span class="muted">Tanpa nama petugas</span>'}</td><td>${esc(r.pos.map(x=>'Pos '+x).join(', '))}</td>${figureCells(r)}${withReports?assessorReportCells(r):''}</tr>`);
  return `${head('Dashboard Kunjungan',`Penilaian guide ${formatDate(d.from)} – ${formatDate(d.to)}. ${ruleNote(d)}`)}${filters()}
  ${waiting?`<div class="notice warning">${icon('incident')}<div><strong>${number(waiting)} laporan menunggu verifikasi</strong><p>${esc(waitingText(s))} dari HP pos belum diputuskan Pengelola Kunjungan. Semuanya baru berdampak setelah disetujui: komplain dan pelanggaran berat menghapus nilai bulan itu, review negatif memotong nilai akhir.</p><p><a href="#visits-flags">Buka Verifikasi</a></p></div></div>`:''}
- <div class="stats-grid">${stat('Pengantaran',number(s.pengantaran),`${number(s.hariDinilai)} hari berpenilaian`)}${stat('Guide dinilai',number(s.guideDinilai),`dari ${number(s.guideAktif)} guide aktif`)}${stat('Nilai rata-rata',score(s.nilai),'100 − potongan + Etika per pengantaran')}${stat('ID terpasang',pct(s.persenId),`${number(s.tanpaId)} kali tanpa ID`)}${stat('Seragam lengkap',pct(s.persenSeragam),`${number(s.kurangLengkap)} kurang · ${number(s.tidakBerseragam)} tidak`)}${stat('Etika rata-rata',etikaAvg(s.etikaRata),`jumlah ${etikaSum(s.etika)} · ${number(s.berat.disetujui)} pelanggaran berat terverifikasi`)}${reportStatsCards(s,stat)}${a?.satu_bulan?stat('Layak reward',number(s.layak),`nilai akhir ≥ ${a.ambang}, ≥ ${a.minimal} antar, tanpa komplain atau pelanggaran berat`):''}</div>
- <div class="visit-grid">${card('Per pos','Pos 1 dan Pos 3 dihitung masing-masing. Selisih besar biasanya tanda patokan antarpos belum sama.',table(['Pos','Guide',...figureHeads],d.perPos.map(r=>`<tr><td>Pos ${esc(r.pos)}</td><td>${number(r.guideDinilai)}</td>${figureCells(r)}</tr>`)))}
+ <div class="stats-grid balance-last">${stat('Pengantaran',number(s.pengantaran),`${number(s.hariDinilai)} hari berpenilaian`)}${stat('Guide dinilai',number(s.guideDinilai),`dari ${number(s.guideAktif)} guide aktif`)}${stat('Nilai rata-rata',score(s.nilai),'100 − potongan + Etika per pengantaran')}${stat('ID terpasang',pct(s.persenId),`${number(s.tanpaId)} kali tanpa ID`)}${stat('Seragam lengkap',pct(s.persenSeragam),`${number(s.kurangLengkap)} kurang · ${number(s.tidakBerseragam)} tidak`)}${stat('Etika rata-rata',etikaAvg(s.etikaRata),`jumlah ${etikaSum(s.etika)} · ${number(s.berat.disetujui)} pelanggaran berat terverifikasi`)}${reportStatsCards(s,stat)}${a?.satu_bulan?stat('Layak reward',number(s.layak),`nilai akhir ≥ ${a.ambang}, ≥ ${a.minimal} antar, tanpa komplain atau pelanggaran berat`):''}</div>
+ <div class="visit-grid visit-grid-wide">${card('Per pos','Pos 1 dan Pos 3 dihitung masing-masing. Selisih besar biasanya tanda patokan antarpos belum sama.',table(['Pos','Guide',...figureHeads],d.perPos.map(r=>`<tr><td>Pos ${esc(r.pos)}</td><td>${number(r.guideDinilai)}</td>${figureCells(r)}</tr>`)))}
  ${card('Per regu','',table(['Regu','Kategori',...figureHeads],d.perRegu.map(r=>`<tr><td>${esc(r.regu)}</td><td>${esc(r.kategori)}</td>${figureCells(r)}</tr>`)))}</div>
- ${petugas.length?card('Per petugas penilai',`Penilaian dari rincian 6 minggu terakhir. Petugas yang jauh lebih longgar atau ketat dari yang lain perlu dikalibrasi, termasuk patokan Etika (rata-rata jauh dari 0)${withReports?'; begitu juga yang jauh lebih sering mencatat review negatif atau komplain, atau sering ditolak':''}.`,table(['Petugas','Pos',...figureHeads,...(withReports?assessorReportHeads:[])],petugas)):''}
+ ${petugas.length?card('Per petugas penilai',`Penilaian dari rincian 6 minggu terakhir. Petugas yang jauh lebih longgar atau ketat dari yang lain perlu dikalibrasi, termasuk patokan Etika (rata-rata jauh dari 0)${withReports?'; begitu juga yang jauh lebih sering mencatat review negatif atau komplain, atau sering ditolak':''}.`,`<div class="visit-wrap-heads">${table(['Petugas','Pos',...figureHeads,...(withReports?assessorReportHeads:[])],petugas)}</div>`):''}
  ${M.activity?card('Kiriman dari HP pos','Kiriman terakhir yang diterima tiap pos dan jumlahnya dalam 24 jam terakhir.',table(['Pos','Kiriman terakhir','Diterima 24 jam','Ditolak 24 jam'],activity)):''}
  <p class="muted visit-note">Peringkat memakai rata-rata nilai per pengantaran${a?.satu_bulan&&s.laporan?' dikurangi potongan review negatif (nilai akhir)':''}, minimal ${number(d.minimalPengantaran)} pengantaran (${number(d.diperingkat)} guide diperingkat, ${number(d.belumCukup)} belum cukup).${s.laporan?' Guide dengan komplain atau pelanggaran berat yang disetujui nilainya dihapus dan tidak diperingkat.':''} Nilai sama mendapat peringkat sama; apresiasi terverifikasi menjadi penentu, bukan jumlah pengantaran. Guide nonaktif ikut di total, tidak di peringkat.${esc(periodNote(d))} Diperbarui ${when(d.diperbarui)}.</p>
  ${sheetLine(M.sheet)}
@@ -311,7 +311,7 @@ function recordRow(r){
  const teguran=v2&&r.teguran.length?`<br><span class="muted text-small">dari teguran: ${r.teguran.map(k=>esc(typeLabel(k))).join(', ')}</span>`:'';
  const etika=`<strong>${esc(signed(r.etika))}</strong>${teguran}`;
  const laporan=[r.berat?`<span class="badge negative">Pelanggaran berat</span><br><span class="text-small">${esc(typeLabel(r.berat))}</span>`:'',r.apresiasi?`<span class="badge positive">Apresiasi</span><br><span class="text-small">${esc(typeLabel(r.apresiasi))}</span>`:''].filter(Boolean).join('<br>')||'—';
- return `<tr class="${replaced?'visit-dim':''}"><td>${when(r.timestamp)}</td><td>Pos ${esc(r.pos)}</td><td><strong>${esc(r.guideName)}</strong><br><span class="muted text-small">${esc(r.guideId)} · ${esc(r.regu||'—')}</span></td><td>${r.idCard?'Terpasang':'<strong>Tidak</strong>'}</td><td>${esc(seragamLabel[r.seragam]||r.seragam)}${lama}</td><td>${etika}</td><td>${laporan}</td><td>${esc(r.petugas||'—')}</td><td><strong>${score(r.nilai)}</strong></td><td>${esc(r.catatan||'')}</td><td>${replaced?`Diganti${r.digantiOleh?`<br><span class="muted text-small">oleh ${esc(r.digantiOleh.slice(0,8))}</span>`:''}`:r.koreksiDari?`Koreksi<br><span class="muted text-small">dari ${esc(r.koreksiDari.slice(0,8))}</span>`:'Aktif'}</td></tr>`;
+ return `<tr class="${replaced?'visit-dim':''}"><td class="nowrap">${when(r.timestamp)}</td><td class="nowrap">Pos ${esc(r.pos)}</td><td class="visit-guide-cell"><strong>${esc(r.guideName)}</strong><br><span class="muted text-small nowrap">${esc(r.guideId)} · ${esc(r.regu||'—')}</span></td><td>${r.idCard?'Terpasang':'<strong>Tidak</strong>'}</td><td>${esc(seragamLabel[r.seragam]||r.seragam)}${lama}</td><td>${etika}</td><td>${laporan}</td><td>${esc(r.petugas||'—')}</td><td><strong>${score(r.nilai)}</strong></td><td>${esc(r.catatan||'')}</td><td>${replaced?`Diganti${r.digantiOleh?`<br><span class="muted text-small">oleh ${esc(r.digantiOleh.slice(0,8))}</span>`:''}`:r.koreksiDari?`Koreksi<br><span class="muted text-small">dari ${esc(r.koreksiDari.slice(0,8))}</span>`:'Aktif'}</td></tr>`;
 }
 // Label jenis temuan dari Aturan Nilai (dimuat bersama halaman), atau kodenya.
 const typeLabel=code=>(M.scoring?.jenis||[]).find(t=>t.kode===code)?.label||code;
@@ -322,9 +322,32 @@ function recordsPage(){
  return `${head('Penilaian Guide',`${number(M.recordsTotal)} penilaian ${formatDate(M.from)} – ${formatDate(M.to)}, terbaru dulu. Hanya baca; salah pencet hari ini dibetulkan dari HP pos.`,exportButton)}
  ${filters(sel('pos','Pos',[['1','Pos 1'],['3','Pos 3']])+sel('regu','Regu',regu.map(r=>[r,r]))+sel('status','Status',[['aktif','Aktif'],['diganti','Diganti koreksi']]))}
  ${folded}${table(['Waktu WITA','Pos','Guide','ID-Card','Seragam','Etika','Laporan','Petugas','Nilai','Catatan','Status'],M.records.map(recordRow))}
- ${M.recordsMore?`<div class="actions visit-more">${btn(`Muat ${number(Math.min(1000,M.recordsTotal-M.records.length))} berikutnya`,'records-more','arrow','outlined')}</div>`:''}`;
+ ${M.recordsMore?`<div class="actions visit-more"><span class="muted">Menampilkan ${number(M.records.length)} dari ${number(M.recordsTotal)} penilaian</span>${btn(`Muat ${number(Math.min(RECORDS_PAGE,M.recordsTotal-M.records.length))} berikutnya`,'records-more','arrow','outlined')}</div>`:''}`;
 }
-const recordQuery=offset=>{const f=M.recordFilter,q=new URLSearchParams({from:M.from,to:M.to,limit:'1000',offset:String(offset)});for(const k of ['pos','regu','status'])if(f[k])q.set(k,f[k]);return q.toString();};
+// Penilaian dimuat 100 baris per halaman; sebulan bisa ratusan sampai ribuan baris dan
+// semuanya sekaligus membuat halaman sangat panjang dan berat di HP. Ekspor tetap mengambil semua.
+const RECORDS_PAGE=100,EXPORT_PAGE=1000;
+const recordQuery=(offset,limit=RECORDS_PAGE)=>{const f=M.recordFilter,q=new URLSearchParams({from:M.from,to:M.to,limit:String(limit),offset:String(offset)});for(const k of ['pos','regu','status'])if(f[k])q.set(k,f[k]);return q.toString();};
+// Bekukan saringan dan periksa integritas daftar sebelum menulis berkas Excel.
+export async function recordsForExport(read=api,filters=recordQuery(0,EXPORT_PAGE)){
+ const query=new URLSearchParams(filters),rows=[],ids=new Set();
+ const changed=()=>new Error('Daftar penilaian berubah saat diekspor. Muat ulang lalu ekspor kembali.');
+ let total;
+ query.set('limit',String(EXPORT_PAGE));
+ do{
+  query.set('offset',String(rows.length));
+  const page=await read(`visits/records?${query}`);
+  total??=page.total;
+  if(!Number.isSafeInteger(total)||total<0||page.total!==total||!Array.isArray(page.items))throw changed();
+  if(total>50000)throw new Error('Lebih dari 50.000 baris. Persempit rentang tanggal.');
+  for(const row of page.items){
+   if(!row.evaluationId||ids.has(row.evaluationId))throw changed();
+   ids.add(row.evaluationId);rows.push(row);
+  }
+  if(rows.length>total||page.more!==(rows.length<total)||(!page.items.length&&page.more))throw changed();
+ }while(rows.length<total);
+ return rows;
+}
 async function loadRecords(append=false){
  const data=await api(`visits/records?${recordQuery(append?M.records.length:0)}`);
  M.records=append?[...M.records,...data.items]:data.items;M.recordsMore=data.more;M.recordsTotal=data.total;M.recordsFolded=data.folded_through;
@@ -582,15 +605,42 @@ function summaryRows(d,mode){
 const recordColumns=['evaluationId','timestamp','tanggal','pos','guideId','guideName','regu','versi','idCard','seragam','etika','teguran','berat','apresiasi','petugas','nilai','uniform','catatan','receivedAt','koreksiDari','status','digantiOleh'].map(key=>({header:key,key,kind:['pos','versi','uniform','idCard','etika','nilai'].includes(key)?'number':key==='catatan'?'notes':'text',width:key==='catatan'?40:undefined}));
 const recordExportRow=r=>({...r,teguran:r.teguran.join(', ')});
 async function exportRecords(){
- const rows=[];
- for(let offset=0;;offset+=1000){const page=await api(`visits/records?${recordQuery(offset)}`);rows.push(...page.items);if(!page.more)break;if(offset>=49000)throw new Error('Lebih dari 50.000 baris. Persempit rentang tanggal.');}
+ const {from,to}=M;
+ const rows=await recordsForExport();
  if(!rows.length)throw new Error('Tidak ada penilaian pada saringan ini.');
  // Rentang yang memotong data lama (422) tetap bisa diekspor rinciannya, tanpa ringkasan.
- const summary=await api(`visits/overview?${range()}`).catch(error=>{if(error.status===422)return null;throw error;});
- download(createXlsx([{name:'Penilaian',columns:recordColumns,rows:rows.map(recordExportRow)},...(summary?[{name:'Ringkasan per guide',columns:guideColumnsFor(summary.aturan?.satu_bulan,Boolean(summary.ringkasan.laporan)),rows:guideRows(summary.perGuide)}]:[])]),`penilaian-guide-${M.from}-sd-${M.to}.xlsx`);
- await post('visits/exports',{kind:'records',from:M.from,to:M.to,rows:rows.length});
+ const summary=await api(`visits/overview?${new URLSearchParams({from,to})}`).catch(error=>{if(error.status===422)return null;throw error;});
+ download(createXlsx([{name:'Penilaian',columns:recordColumns,rows:rows.map(recordExportRow)},...(summary?[{name:'Ringkasan per guide',columns:guideColumnsFor(summary.aturan?.satu_bulan,Boolean(summary.ringkasan.laporan)),rows:guideRows(summary.perGuide)}]:[])]),`penilaian-guide-${from}-sd-${to}.xlsx`);
+ await post('visits/exports',{kind:'records',from,to,rows:rows.length});
  toast(`${number(rows.length)} penilaian diekspor.`);
 }
+// Check the same period and version as the summary on every page. A decision
+// taken during export can move a record between pages or change a reward.
+export async function guestRowsForReport(report,read=api){
+ const expected=report.rincian_laporan,rows=[],ids=new Set();
+ const changed=()=>new Error('Rincian review dan komplain belum cocok dengan ringkasan. Muat ulang laporan lalu ekspor kembali.');
+ if(!Number.isSafeInteger(expected?.jumlah)||!Number.isSafeInteger(expected?.versi))throw changed();
+ let versions=0;
+ do {
+  const query=new URLSearchParams({from:report.from,to:report.to,limit:'500',offset:String(rows.length)});
+  const page=await read(`visits/guest-reports?${query}`);
+  if(page.total!==expected.jumlah||page.versi!==expected.versi||!Array.isArray(page.items))throw changed();
+  for(const row of page.items){
+   if(!row.id||ids.has(row.id)||!Number.isSafeInteger(row.row_version))throw changed();
+   ids.add(row.id);versions+=row.row_version;rows.push(row);
+  }
+  if(page.more!==(rows.length<page.total)||(!page.items.length&&page.more)||rows.length>page.total)throw changed();
+ }while(rows.length<expected.jumlah);
+ if(versions!==expected.versi)throw changed();
+ const summary=report.ringkasan.laporan;
+ for(const kind of ['review','komplain']){
+  for(const status of ['disetujui','menunggu']){
+   if(rows.filter(r=>r.jenis===kind&&r.status===status).length!==summary[kind][status])throw changed();
+  }
+ }
+ return rows;
+}
+
 async function exportReport(){
  const d=M.report,L=d.laporan,mode=L?.jenis||d.jenis,daily=mode==='hari',monthly=mode==='bulan',sheets=[];
  if(L){
@@ -612,13 +662,12 @@ async function exportReport(){
  sheets.push({name:'Ringkasan per guide',columns:guideColumnsFor(monthly,Boolean(d.ringkasan.laporan)),rows:guideRows(d.perGuide)});
  // Review negatif & komplain periode ini beserta keputusannya (arsip dasar reward).
  if(d.ringkasan.laporan){
-  const guest=await api(`visits/guest-reports?from=${d.from}&to=${d.to}`).catch(()=>null);
-  if(guest?.items.length)sheets.push({name:'Review & komplain',columns:guestColumns,rows:guest.items.map(guestExportRow)});
+  const guest=await guestRowsForReport(d);
+  if(guest.length)sheets.push({name:'Review & komplain',columns:guestColumns,rows:guest.map(guestExportRow)});
  }
  // Laporan harian ikut memuat rincian tiap penilaian hari itu (selama rinciannya masih ada).
  if(daily&&permitted('visits.records.read')){
-  const rows=[];
-  for(let offset=0;;offset+=1000){const page=await api(`visits/records?from=${d.from}&to=${d.to}&limit=1000&offset=${offset}`);rows.push(...page.items);if(!page.more||offset>=49000)break;}
+  const rows=await recordsForExport(api,{from:d.from,to:d.to});
   if(rows.length)sheets.push({name:'Penilaian',columns:recordColumns,rows:rows.map(recordExportRow)});
  }
  const from=d.from;

@@ -352,5 +352,33 @@ try {
     await denied(call('portal_acquire_web_session', [hash('cookie'), hash('lease')], 'authenticated'));
   });
 
+  await verify('scheduled expiry clears only expired envelopes, preserves metadata and can run twice', async () => {
+    // PGlite has no cron worker. Capture the scheduled SQL and execute the same command.
+    await db.exec(`CREATE SCHEMA cron;
+      CREATE TABLE cron.plan(name text PRIMARY KEY, schedule text, command text);
+      CREATE FUNCTION cron.schedule(text,text,text) RETURNS void LANGUAGE sql AS
+      'INSERT INTO cron.plan VALUES ($1,$2,$3) ON CONFLICT (name) DO UPDATE SET command=excluded.command'`);
+    const cleanup = sqlFile('20261129060000_expire_web_session_tokens.sql');
+    await db.exec(cleanup);
+    await db.exec(cleanup);
+    const job = (await db.query("SELECT schedule,command FROM cron.plan WHERE name='portal-expire-web-session-tokens'")).rows[0];
+    assert.equal(job.schedule, '*/5 * * * *');
+    const expired = await fixture('cleanup-expired'), live = await fixture('cleanup-live');
+    await create(expired); await create(live);
+    await acquire(expired, hash('cleanup-lease'));
+    await db.query("UPDATE portal_auth_private.web_sessions SET created_at=now()-interval '2 hours',expires_at=now()-interval '1 hour' WHERE token_hash=$1", [expired.token]);
+    const beforeExpired = await row(expired), beforeLive = await row(live);
+    await db.query(job.command);
+    const after = await row(expired);
+    assert.equal(after.id, beforeExpired.id);
+    assert.deepEqual(after.revoked_at, beforeExpired.expires_at);
+    assert.equal(after.token_box, null);
+    assert.equal(after.lease_hash, null);
+    assert.equal(after.lease_until, null);
+    assert.equal(Number(after.version), Number(beforeExpired.version) + 1);
+    assert.deepEqual(await row(live), beforeLive);
+    assert.equal((await db.query(job.command)).rows[0].expire_web_session_tokens, 0);
+    for (const role of ['anon', 'authenticated', 'service_role']) await denied(asRole(role, job.command));
+  });
   console.log(`${checks} PostgreSQL web-session checks passed in memory. No real data was accessed.`);
 } finally { await db.close(); }

@@ -25,13 +25,15 @@ const check=async(name,work)=>{await work();console.log('PASS '+name);checks++;}
 const cronShim=`CREATE SCHEMA IF NOT EXISTS cron;CREATE TABLE IF NOT EXISTS cron.job(jobid bigserial PRIMARY KEY,jobname text UNIQUE,schedule text NOT NULL,command text NOT NULL);
 CREATE OR REPLACE FUNCTION cron.schedule(job_name text,schedule text,command text) RETURNS bigint LANGUAGE sql AS $shim$ INSERT INTO cron.job(jobname,schedule,command) VALUES(job_name,schedule,command) ON CONFLICT(jobname) DO UPDATE SET schedule=EXCLUDED.schedule,command=EXCLUDED.command RETURNING jobid $shim$;`;
 const pgliteSql=sql=>sql.replace(/^\s*CREATE EXTENSION IF NOT EXISTS pg_cron\b[^;]*;\s*$/im,cronShim).replace(/^\s*COMMENT ON EXTENSION pg_cron\b[^;]*;\s*$/im,'');
-const tables=['attendance_points','attendance_registration_sessions','attendance_devices','attendance_events','attendance_corrections','attendance_day_notes','attendance_reviews','attendance_reference_photos','attendance_rate_limits','attendance_state','attendance_schedule_shifts','attendance_schedule_units','attendance_schedule_weekdays','attendance_schedule_holidays'];
+const tables=['attendance_points','attendance_registration_sessions','attendance_devices','attendance_events','attendance_corrections','attendance_current_pairs','attendance_day_notes','attendance_reviews','attendance_reference_photos','attendance_rate_limits','attendance_state','attendance_schedule_shifts','attendance_schedule_units','attendance_schedule_weekdays','attendance_schedule_holidays'];
 const DAY=86400000,globalLock='734829610160009',POINT={latitude:-8.3741,longitude:115.4512};
 const jpeg=Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]),Buffer.alloc(2048,9)]);
 try{
   await pg.exec(`CREATE ROLE anon NOLOGIN;CREATE ROLE authenticated NOLOGIN;CREATE ROLE service_role NOLOGIN BYPASSRLS;CREATE SCHEMA auth;CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,encrypted_password text);CREATE TABLE auth.sessions(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id));CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;GRANT USAGE ON SCHEMA auth TO authenticated;`);
   const directory=new URL('../supabase/migrations/',import.meta.url);
+  const pairMigration = '20261129040000_attendance_effective_pairs.sql';
   for(const name of readdirSync(directory).filter(n=>n.endsWith('.sql')).sort()){
+    if(name===pairMigration)continue; // Exercise the upgrade after seeding the pre-upgrade schema.
     if(name.endsWith('_attendance_fixed_schedules.sql')){
       await pg.exec("INSERT INTO portal.org_units (id,code,name,is_active,created_at,updated_at,row_version) VALUES ('abs-fixture-sekretariat','BPB_S','Sekretariat',1,now()::text,now()::text,1)");
     }
@@ -64,6 +66,27 @@ try{
   const deps={has,can,audit,readPhoto:null};
   const route=(user,path,method='GET',body={},query='')=>atomic(()=>attendanceRoutes({db,user,p:['attendance',...path.split('/').filter(Boolean)],method,body,url:new URL('https://x.invalid/?'+query)},deps));
 
+  await check('upgrading historical PostgreSQL checkouts backfills effective pairs and preserves immutable events',async()=>{
+    const migration=readFileSync(new URL(pairMigration,directory),'utf8');
+    await pg.exec('BEGIN');
+    try{
+      const phone=await insert(db,'attendance_devices',{kind:'PERSONAL',owner_employee_id:people.guard.id,status:'PENDING'});
+      const rows=[];
+      for(const day of ['2026-01-01','2026-01-02']){
+        const event={employee_id:people.guard.id,device_id:phone.id,work_date:day,...POINT,accuracy_m:10,within_point:1,
+          photo_mime:'image/jpeg',photo_size:jpeg.length,photo_checksum:'0'.repeat(64),photo_deleted_at:now()};
+        const entered=await insert(db,'attendance_events',{...event,client_key:randomUUID(),kind:'IN',recorded_at:day+'T00:00:00.000Z'});
+        const left=await insert(db,'attendance_events',{...event,client_key:randomUUID(),kind:'OUT',recorded_at:day+'T08:00:00.000Z',pair_event_id:entered.id});
+        rows.push([entered,left]);
+      }
+      await insert(db,'attendance_corrections',{employee_id:people.guard.id,work_date:rows[1][1].work_date,
+        void_event_id:rows[1][1].id,reason:'Salah waktu',created_by:manager.id});
+      await pg.exec(migration.replace(/^BEGIN;\s*/,'').replace(/COMMIT;\s*$/,''));
+      assert.deepEqual(Array.from(await all(db,'SELECT * FROM attendance_current_pairs')),[{in_event_id:rows[0][0].id,out_event_id:rows[0][1].id}]);
+      assert.equal((await one(db,'SELECT count(*)::int n FROM attendance_events')).n,4);
+    }finally{await pg.exec('ROLLBACK');}
+    await pg.exec(migration);
+  });
   await check('attendance tables use RLS and grant nothing to API roles; state row seeded',async()=>{
     for(const name of tables){
       assert.equal((await pg.query("SELECT rowsecurity FROM pg_tables WHERE schemaname='portal' AND tablename=$1",[name])).rows[0]?.rowsecurity,true,name);
@@ -467,6 +490,31 @@ try{
     assert.equal(refusedRows.filter(r=>r.hasil.startsWith('2 absen')).length,1);
     assert(rows.some(r=>r.bagian.startsWith('3.')&&r.item.endsWith('Atasan Fiktif')),'pucuk organisasi tampil tanpa atasan');
     assert.equal((await one(db,'SELECT count(*)::int n FROM attendance_events')).n,before);
+  });
+  await check('voided checkouts can be replaced through the Edge and restoration conflicts leave audit history intact',async()=>{
+    const send=async kind=>{
+      const result=await invoke('submit',await sign(device,'submit',submission(people.thl,kind)));
+      assert.equal(result.status,200,JSON.stringify(result.data));
+      await Promise.all(background.splice(0));
+      return result.data.result;
+    };
+    const entered=await send('IN'),original=await send('OUT');
+    const correct=out=>portal(manager,'attendance/corrections','POST',{employee_id:people.thl.id,
+      work_date:out.work_date,void_event_id:out.event_id,reason:'Jam pulang keliru'});
+    const revoke=c=>portal(manager,`attendance/corrections/${c.id}/revoke`,'POST',{row_version:c.row_version});
+    const firstCorrection=await correct(original);
+    const status=await invoke('person',await sign(device,'person',{employee_id:people.thl.id}));
+    assert.equal(status.data.result.suggested,'OUT');
+    const replacement=await send('OUT');
+    const paired=()=>one(db,'SELECT out_event_id FROM attendance_current_pairs WHERE in_event_id=?',entered.event_id);
+    assert.deepEqual(await paired(),{out_event_id:replacement.event_id});
+    assert(!JSON.parse((await one(db,'SELECT flags FROM attendance_events WHERE id=?',replacement.event_id)).flags).includes('TANPA_MASUK'));
+    await assert.rejects(revoke(firstCorrection),e=>e.status===409);
+    assert.equal((await one(db,'SELECT revoked_at FROM attendance_corrections WHERE id=?',firstCorrection.id)).revoked_at,null);
+    await correct(replacement);
+    await revoke(firstCorrection);
+    assert.deepEqual(await paired(),{out_event_id:original.event_id});
+    assert.equal((await one(db,'SELECT count(*)::int n FROM attendance_events WHERE pair_event_id=?',entered.event_id)).n,2);
   });
   console.log(`${checks} attendance PostgreSQL checks passed.`);
 }finally{globalThis.fetch=realFetch;globalThis.Deno=priorDeno;globalThis.EdgeRuntime=priorRuntime;delete globalThis.__attendanceFixture;await pg.close();}

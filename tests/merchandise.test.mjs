@@ -2,17 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {Worker} from 'node:worker_threads';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {openDb,insert,one,all,now} from '../lib/db.mjs';
 import {seedPermissions,merchandiseRoleCodes} from '../lib/auth.mjs';
 import {merchandiseRoutes} from '../lib/merchandise.mjs';
-import {paymentSummary} from '../public/merchandise.js';
+import {cashierCheckout,paymentSummary} from '../public/merchandise.js';
 import {merchandiseSalesData} from '../public/merchandise-sales-xlsx.js';
 import {merchandiseMonthlyWorkbook} from '../public/merchandise-report-xlsx.js';
 
-function fixture(t){
-  const db=openDb(':memory:');t.after(()=>db.close());seedPermissions(db);
+function fixture(t,path=':memory:'){
+  const db=openDb(path);t.after(()=>db.close());seedPermissions(db);
   const users={};
   for(const [key,role] of [['manager','BISNIS_MANAGER'],['leader','BISNIS_PIMPINAN'],['coordinator','BISNIS_KOORDINATOR'],['cashier','BISNIS_PETUGAS'],['outsider','EMPLOYEE']]){
     users[key]=insert(db,'users',{username:key,password_hash:'test',status:'ACTIVE',must_change_password:0,failed_login_count:0,password_changed_at:now()});
@@ -102,6 +105,114 @@ test('pembatalan hanya manager, stok kembali dan transaksi tetap tersimpan',t=>{
   assert.equal(one(f.db,'SELECT status FROM merchandise_sales WHERE id=?',sale.id).status,'VOID');
   assert.equal(all(f.db,'SELECT * FROM merchandise_stock_movements').length,3);
   assert.throws(()=>f.call('manager',`sales/${sale.id}/void`,'POST',{row_version:2,reason:'Sekali lagi'}),/sudah dibatalkan/);
+});
+
+test('kasir mengulang nota yang sama meski stok habis atau nota dibatalkan; isi berbeda ditolak',t=>{
+  const f=fixture(t);
+  const second=insert(f.db,'merchandise_products',{sku:'MER-002',name:'Kedua',buy_price:25,sell_price:50,stock_qty:1,is_active:1});
+  const route='products/'+f.product.id+'/stock';
+  f.call('cashier',route,'POST',{kind:'INITIAL',quantity:1,reason:'Opname',row_version:1});
+  const items=[{product_id:f.product.id,quantity:1},{product_id:second.id,quantity:1}];
+  const body={payment_method:'TUNAI',note:'Asli',idempotency_key:randomUUID(),items};
+  const submit=b=>f.call('cashier','sales','POST',b);
+  const sale=submit(body);
+  assert.deepEqual(submit({...body,items:items.toReversed()}),sale);
+  for(const change of [{note:'Berbeda'},{payment_method:'CARD'},{items:[{product_id:second.id,quantity:2}]}]){
+    assert.throws(()=>submit({...body,...change}),e=>e.status===409);
+  }
+  assert.throws(()=>submit({...body,idempotency_key:'tidak-valid'}),e=>e.status===422);
+  const failed={...body,idempotency_key:randomUUID()};
+  assert.throws(()=>submit(failed),e=>e.status===409 && e.details?.checkout_rejected===true);
+  assert.equal(one(f.db,'SELECT count(*) n FROM merchandise_checkouts').n,1);
+  assert.equal(one(f.db,"SELECT count(*) n FROM audit_events WHERE action='SALE'").n,1);
+  f.call('manager','sales/'+sale.id+'/void','POST',{reason:'Batal',row_version:1});
+  assert.deepEqual(submit(body),sale);
+  assert.notEqual(f.call('manager','sales','POST',body).id,sale.id,'kasir lain memiliki ruang kunci terpisah');
+});
+
+test('dua koneksi kasir serentak memakai satu nota, satu mutasi dan satu audit',async t=>{
+  const directory=mkdtempSync(resolve(tmpdir(),'besakih-kasir-')),path=resolve(directory,'portal.sqlite');
+  const f=fixture(t,path);t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  f.call('cashier','products/'+f.product.id+'/stock','POST',{kind:'INITIAL',quantity:2,reason:'Opname',row_version:1});
+  const body={idempotency_key:randomUUID(),payment_method:'QRIS',items:[{product_id:f.product.id,quantity:1}]};
+  const workerSource=`
+    import {parentPort,workerData} from 'node:worker_threads';
+    import {DatabaseSync} from 'node:sqlite';
+    import {merchandiseRoutes} from ${JSON.stringify(new URL('../lib/merchandise.mjs',import.meta.url).href)};
+    const db=new DatabaseSync(workerData.path);
+    db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000');
+    parentPort.once('message',()=>{
+      const result=merchandiseRoutes({db,user:workerData.user,p:['merchandise','sales'],method:'POST',body:workerData.body});
+      db.close();parentPort.postMessage(result);
+    });
+    parentPort.postMessage('ready');`;
+  const workers=[1,2].map(()=>new Worker(new URL('data:text/javascript,'+encodeURIComponent(workerSource)),{workerData:{path,body,user:f.users.cashier}}));
+  await Promise.all(workers.map(w=>once(w,'message')));
+  const receipts=await Promise.all(workers.map(async w=>{
+    const receipt=once(w,'message');w.postMessage('go');return (await receipt)[0];
+  }));
+  assert.deepEqual(receipts[0],receipts[1]);
+  assert.equal(one(f.db,'SELECT count(*) n FROM merchandise_sales').n,1);
+  assert.equal(one(f.db,"SELECT count(*) n FROM merchandise_stock_movements WHERE kind='SALE'").n,1);
+  assert.equal(one(f.db,"SELECT count(*) n FROM audit_events WHERE action='SALE'").n,1);
+  assert.equal(one(f.db,'SELECT stock_qty FROM merchandise_products WHERE id=?',f.product.id).stock_qty,1);
+});
+
+test('klik ganda, gagal menerima balasan dan muat ulang mempertahankan kunci kasir',async()=>{
+  const values=new Map(),writes=[];
+  const storage={get length(){return values.size;},key:i=>[...values.keys()][i],getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+  const body={payment_method:'TUNAI',note:'',items:[{product_id:'p',quantity:1}]};
+  let reject;
+  const checkout=cashierCheckout('kasir',storage,payload=>{writes.push(payload);return new Promise((_,r)=>{reject=r;});});
+  const first=checkout.submit(body);
+  assert.equal(checkout.submit(body),first);
+  reject(new Error('Jaringan terputus'));
+  await assert.rejects(first,/Kirim ulang/);
+  assert.throws(()=>checkout.submit({...body,note:'baru'}),/kiriman sebelumnya/);
+  assert.equal(cashierCheckout('kasir-lain',storage,()=>{}).pending,null);
+  const busy=cashierCheckout('kasir',storage,async()=>{throw Object.assign(new Error('Sesi sibuk'),{status:409});});
+  await assert.rejects(busy.submit(body),/Kirim ulang/);
+  // Setelah muat ulang, pemeriksaan akun dapat gagal sebelum fetch. Kasir tetap bisa
+  // mencoba lagi dari formulir yang sama setelah masuk ulang dengan nomor transaksi semula.
+  let loggedIn=false;
+  const resumed=cashierCheckout('kasir',storage,payload=>{
+    if(!loggedIn)throw Object.assign(new Error('Sesi berakhir.'),{status:401});
+    writes.push(payload);return Promise.resolve({sale_no:'MR-1'});
+  });
+  assert.deepEqual(resumed.pending,writes[0]);
+  await assert.rejects(resumed.submit(body),e=>e.status===401&&/Kirim ulang/.test(e.message));
+  assert.equal(storage.length,1);
+  loggedIn=true;
+  assert.deepEqual(await resumed.submit(body),{sale_no:'MR-1'});
+  assert.deepEqual(writes[0],writes[1]);
+  assert.equal(storage.length,0);
+  const next=cashierCheckout('kasir',storage,async payload=>{assert.notEqual(payload.idempotency_key,writes[0].idempotency_key);throw Object.assign(new Error('Stok habis'),{status:409,checkoutRejected:true});});
+  await assert.rejects(next.submit(body),/Stok habis/);
+  assert.equal(storage.length,0);
+});
+
+test('laporan dan ringkasan kasir memakai batas WITA serta jumlah kueri tetap',t=>{
+  const f=fixture(t);
+  f.call('cashier','products/'+f.product.id+'/stock','POST',{kind:'INITIAL',quantity:5,reason:'Opname',row_version:1});
+  const stamps=['2026-11-27T15:59:59.999Z','2026-11-27T16:00:00.000Z','2026-11-28T15:59:59.999Z','2026-11-28T16:00:00.000Z'];
+  for(const stamp of stamps){
+    const sale=f.call('cashier','sales','POST',{payment_method:'QRIS',items:[{product_id:f.product.id,quantity:1}]});
+    f.db.prepare('UPDATE merchandise_sales SET sold_on=? WHERE id=?').run('2026-11-28',sale.id);
+    f.db.prepare('UPDATE merchandise_stock_movements SET created_at=? WHERE sale_id=?').run(stamp,sale.id);
+  }
+  const sql=[],prepare=f.db.prepare.bind(f.db);
+  f.db.prepare=statement=>{sql.push(statement);return prepare(statement);};
+  const query='from=2026-11-28&to=2026-11-28';
+  const report=f.call('manager','reports','GET',{},query);
+  assert.deepEqual(report.movements.filter(m=>m.kind==='SALE').map(m=>m.created_at).sort(),stamps.slice(1,3));
+  assert.equal(report.sales.length,4);
+  assert.equal(sql.filter(q=>/FROM merchandise_sale_items/i.test(q)).length,1);
+  sql.length=0;
+  const overview=f.call('manager','overview','GET',{},query);
+  for(const [key,value] of Object.entries(report.summary))assert.equal(overview[key],value);
+  assert.equal(sql.filter(q=>/SELECT i\.\*|SELECT \* FROM merchandise_sales/i.test(q)).length,0);
+  const daily=f.call('cashier','overview','GET',{},'today=1').today_sales;
+  assert.deepEqual(Object.keys(daily).sort(),['count','revenue','units']);
 });
 test('laporan menghitung laba dari harga snapshot dan dapat difilter per periode',t=>{
   const f=fixture(t);

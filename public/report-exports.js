@@ -1,5 +1,5 @@
 import {createXlsx} from './xlsx-export.js';
-import {state} from './api.js';
+import {api,state} from './api.js';
 import {formDialog,toast} from './ui.js';
 
 const witaDay=value=>{
@@ -48,10 +48,10 @@ export function exportBriefings(items){saveWorkbook(reportWorkbook('briefings',i
 
 export function openReportExport(type){
   if(!['patroli','coaching'].includes(type))throw new Error('Jenis laporan tidak dikenal.');
-  const items=[...state.items];
+  const items=type==='coaching'?[...state.items]:null;
   const title=type==='patroli'?'Ekspor Data Patroli':'Ekspor Data Coaching';
   const fields=`<label class="field"><span>Dari tanggal (WITA)</span><input type="date" name="from"></label><label class="field"><span>Sampai tanggal (WITA)</span><input type="date" name="to"></label>`;
-  formDialog(title,fields,async values=>saveWorkbook(reportWorkbook(type,items,values)),{
+  formDialog(title,fields,async values=>saveWorkbook(reportWorkbook(type,items ?? (await api('logbook')).items,values)),{
     submit:'Unduh Excel',
     note:type==='patroli'?'Kosongkan tanggal untuk seluruh laporan berjenis Patroli dalam cakupan akses Anda.':'Kosongkan tanggal untuk seluruh sesi coaching dalam cakupan akses Anda. Foto dan berkas privat tetap tersedia melalui portal.'
   });

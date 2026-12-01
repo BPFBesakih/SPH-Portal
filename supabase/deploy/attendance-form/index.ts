@@ -917,15 +917,15 @@ async function admitDeviceAction(db, action, deviceId) {
     allowed: await takeDeviceSlot(db, action, d)
   };
 }
+var effectiveEvent = (alias) => `NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=${alias}.id AND c.revoked_at IS NULL)`;
 async function openIn(db, employeeId, nowMs) {
   return await one(db, `SELECT * FROM attendance_events e WHERE e.employee_id=? AND e.kind='IN' AND e.recorded_at>=?
-  AND NOT EXISTS(SELECT 1 FROM attendance_events o WHERE o.pair_event_id=e.id)
-  AND NOT EXISTS(SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)
-  ORDER BY e.recorded_at DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR).toISOString()) || null;
+  AND NOT EXISTS(SELECT 1 FROM attendance_current_pairs p WHERE p.in_event_id=e.id)
+  AND ${effectiveEvent("e")} ORDER BY e.recorded_at DESC,e.id DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR).toISOString()) || null;
 }
 var firstCheckInSql = (employee, day) => `SELECT i.id FROM attendance_events i
  WHERE i.employee_id=${employee} AND i.work_date=${day} AND i.kind='IN'
- AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=i.id AND c.revoked_at IS NULL)
+ AND ${effectiveEvent("i")}
  ORDER BY i.recorded_at,i.id LIMIT 1`;
 async function deviceContext(db, deviceId, nowMs = Date.now(), peopleFormat) {
   const d = await one(db, "SELECT * FROM attendance_devices WHERE id=?", deviceId);
@@ -962,7 +962,7 @@ async function deviceContext(db, deviceId, nowMs = Date.now(), peopleFormat) {
   const since = new Date(nowMs - 30 * 24 * HOUR).toISOString();
   const history = (await all(db, `SELECT e.kind,e.recorded_at,e.work_date,e.point_name,e.within_point,
  CASE WHEN e.kind='IN' AND e.id=(${firstCheckInSql("e.employee_id", "e.work_date")}) THEN 1 ELSE 0 END AS first_in
- FROM attendance_events e WHERE e.employee_id=? AND e.recorded_at>=? ORDER BY e.recorded_at DESC LIMIT 80`, d.owner_employee_id, since)).map((r) => ({
+ FROM attendance_events e WHERE e.employee_id=? AND e.recorded_at>=? ORDER BY e.recorded_at DESC,e.id DESC LIMIT 80`, d.owner_employee_id, since)).map((r) => ({
     ...r,
     within_point: Number(r.within_point) === 1
   }));
@@ -991,7 +991,7 @@ async function personStatus(db, deviceId, employeeId, nowMs = Date.now()) {
   assert(typeof employeeId === "string" && employeeId.length <= 100, "Pilih nama terlebih dahulu.", 422);
   const person = await recordablePerson(db, d, employeeId);
   const open = await openIn(db, employeeId, nowMs);
-  const last = await one(db, "SELECT kind,recorded_at FROM attendance_events WHERE employee_id=? AND work_date=? ORDER BY recorded_at DESC LIMIT 1", employeeId, witaDate(nowMs));
+  const last = await one(db, `SELECT kind,recorded_at FROM attendance_events e WHERE employee_id=? AND work_date=? AND ${effectiveEvent("e")} ORDER BY recorded_at DESC,id DESC LIMIT 1`, employeeId, witaDate(nowMs));
   const own = d.owner_employee_id === person.id;
   const state = open ? "OPEN" : last?.kind === "OUT" ? "DONE" : "NONE";
   return {
@@ -1136,7 +1136,7 @@ async function recordSubmission(db, deviceId, input, stored, nowMs = Date.now())
     longitude: input.location.longitude,
     accuracy_m: input.location.accuracy
   };
-  const previous = await one(db, "SELECT recorded_at,latitude,longitude,accuracy_m FROM attendance_events WHERE employee_id=? AND recorded_at>=? ORDER BY recorded_at DESC LIMIT 1", person.id, new Date(nowMs - attendanceRules.jumpWindowHours * HOUR).toISOString());
+  const previous = await one(db, `SELECT recorded_at,latitude,longitude,accuracy_m FROM attendance_events e WHERE employee_id=? AND recorded_at>=? AND ${effectiveEvent("e")} ORDER BY recorded_at DESC,id DESC LIMIT 1`, person.id, new Date(nowMs - attendanceRules.jumpWindowHours * HOUR).toISOString());
   const flags = [];
   if (!match) flags.push("TITIK_BELUM_ADA");
   else if (!match.within) flags.push("DI_LUAR_TITIK");

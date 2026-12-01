@@ -13,6 +13,7 @@
   const META = 'meta';
   const KEY_STORAGE = 'bpb.pg.cryptoKey';
   const BACKUP_KEY = 'bpb.pg.backup';
+  const RESTORE_STATE = 'backupRestoreState';
   const BACKUP_INTERVAL_MS = 5 * 60 * 1000; // §10: backup tiap 5 menit
   const STORAGE_LIMIT_BYTES = 10 * 1024 * 1024; // §10: batas 10 MB
   const DRAFT_KEY = 'bpb.pg.draft';
@@ -67,6 +68,7 @@
 
   let dbPromise = null;
   let cryptoKey = null;
+  let openingKey = null;
   let encryptionEnabled = true;
 
   /* ---------------------- Enkripsi ---------------------- */
@@ -89,47 +91,39 @@
       if (saved) jwk = JSON.parse(saved);
     } catch { jwk = null; }
 
-    if (jwk) {
-      await simpanKunciKeMeta(jwk);         // pastikan salinan cadangan ada
-      return jwk;
+    let rec;
+    try { rec = await tx('readonly', s => wrap(s.get('cryptoKey')), META); }
+    catch (err) { if (jwk) return jwk; throw err; }
+    if (rec?.v) {
+      try { localStorage.setItem(KEY_STORAGE, JSON.stringify(rec.v)); } catch {}
+      return rec.v;
     }
-
-    // localStorage kosong — coba salinan yang berdampingan dengan data
-    try {
-      const rec = await tx('readonly', s => wrap(s.get('cryptoKey')), META);
-      if (rec && rec.v) {
-        try { localStorage.setItem(KEY_STORAGE, JSON.stringify(rec.v)); } catch {}
-        console.warn('[db] kunci enkripsi dipulihkan dari IndexedDB');
-        return rec.v;
-      }
-    } catch (e) { console.warn('[db] gagal membaca kunci cadangan', e); }
-
-    return null;
-  }
-
-  async function simpanKunciKeMeta(jwk) {
-    try { await tx('readwrite', s => wrap(s.put({ k: 'cryptoKey', v: jwk })), META); }
-    catch (e) { console.warn('[db] gagal menyimpan kunci cadangan', e); }
+    if (!jwk) {
+      const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+      jwk = await crypto.subtle.exportKey('jwk', key);
+    }
+    // Dua tab yang dibuka bersamaan harus memakai kunci yang sama.
+    let stored;
+    await tx('readwrite', store => {
+      const read = store.get('cryptoKey');
+      read.onsuccess = () => {
+        stored = read.result?.v || jwk;
+        if (!read.result?.v) store.put({ k: 'cryptoKey', v: stored });
+      };
+    }, META);
+    try { localStorage.setItem(KEY_STORAGE, JSON.stringify(stored)); } catch {}
+    return stored;
   }
 
   async function getKey() {
     if (cryptoKey) return cryptoKey;
-    if (!canCrypto()) return null;
-    try {
-      const jwk = await bacaKunciTersimpan();
-      if (jwk) {
-        cryptoKey = await crypto.subtle.importKey('jwk', jwk, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
-      } else {
-        cryptoKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
-        const baru = await crypto.subtle.exportKey('jwk', cryptoKey);
-        try { localStorage.setItem(KEY_STORAGE, JSON.stringify(baru)); } catch {}
-        await simpanKunciKeMeta(baru);
-      }
-      return cryptoKey;
-    } catch (e) {
-      console.warn('[db] enkripsi tidak tersedia:', e);
-      return null;
-    }
+    if (!canCrypto()) throw new Error('Enkripsi perangkat tidak tersedia.');
+    if (!openingKey) openingKey = bacaKunciTersimpan().then(jwk =>
+      crypto.subtle.importKey('jwk', jwk, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt'])
+    ).then(key => (cryptoKey = key)).catch(() => {
+      throw new Error('Kunci enkripsi perangkat tidak dapat digunakan.');
+    }).finally(() => { openingKey = null; });
+    return openingKey;
   }
 
   const enc = new TextEncoder();
@@ -137,9 +131,9 @@
   const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
   const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
-  async function encryptObject(obj) {
-    const key = encryptionEnabled ? await getKey() : null;
-    if (!key) return { enc: false, payload: obj };
+  async function encryptObject(obj, required = false) {
+    if (!encryptionEnabled && !required) return { enc: false, payload: obj };
+    const key = await getKey();
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj)));
     return { enc: true, iv: b64(iv), payload: b64(data) };
@@ -148,7 +142,6 @@
   async function decryptObject(rec) {
     if (!rec.enc) return rec.payload;
     const key = await getKey();
-    if (!key) throw new Error('Kunci enkripsi hilang');
     const plain = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: unb64(rec.iv) }, key, unb64(rec.payload)
     );
@@ -157,9 +150,9 @@
 
   /* ---------------------- IndexedDB ---------------------- */
   function openDB() {
+    if (!global.indexedDB) return Promise.reject(new Error('IndexedDB tidak didukung'));
     if (dbPromise) return dbPromise;
     dbPromise = new Promise((resolve, reject) => {
-      if (!global.indexedDB) return reject(new Error('IndexedDB tidak didukung'));
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
@@ -171,17 +164,17 @@
         if (!db.objectStoreNames.contains(META)) db.createObjectStore(META, { keyPath: 'k' });
       };
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onerror = () => { dbPromise = null; reject(req.error); };
     });
     return dbPromise;
   }
 
-  function tx(mode, fn, storeName = STORE) {
+  function tx(mode, fn, storeNames = STORE) {
     return openDB().then(db => new Promise((resolve, reject) => {
-      const t = db.transaction(storeName, mode);
-      const store = t.objectStore(storeName);
+      const t = db.transaction(storeNames, mode);
+      const store = t.objectStore(Array.isArray(storeNames) ? storeNames[0] : storeNames);
       let result;
-      try { result = fn(store); } catch (e) { reject(e); return; }
+      try { result = fn(store, t); } catch (e) { reject(e); return; }
       t.oncomplete = () => resolve(result && result.__req ? result.__req.result : result);
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error);
@@ -189,6 +182,120 @@
   }
 
   const wrap = req => { const o = { __req: req }; return o; };
+
+  const isLegacyReport = record => !!(!record?.enc && record?.payload?.laporan);
+
+  async function protectLegacyReport(record) {
+    if (!isLegacyReport(record)) return record;
+    return { ...record, ...await encryptObject(record.payload, true) };
+  }
+
+  async function protectStoredReports(records) {
+    const legacy = records.filter(isLegacyReport);
+    if (!legacy.length) return false;
+
+    // Web Crypto berjalan di luar transaksi. Baca ulang sebelum mengganti payload
+    // agar perubahan status kirim, koreksi, atau penghapusan dari tab lain tetap berlaku.
+    const updates = await Promise.all(legacy.map(async record => ({
+      id: record.evaluationId,
+      original: JSON.stringify(record.payload),
+      packed: await encryptObject(record.payload, true),
+    })));
+    await tx('readwrite', store => {
+      for (const { id, original, packed } of updates) {
+        const read = store.get(id);
+        read.onsuccess = () => {
+          const current = read.result;
+          if (isLegacyReport(current) && JSON.stringify(current.payload) === original) {
+            store.put({ ...current, ...packed });
+          }
+        };
+      }
+    });
+    return true;
+  }
+
+  async function restoreBackup(resumeOnly) {
+    // Catat bahwa antrean sempat kosong sebelum menunggu kunci. Pada pembukaan
+    // berikutnya antrean mungkin sudah berisi penilaian baru dari petugas.
+    let restore = false;
+    await tx('readwrite', (store, t) => {
+      const meta = t.objectStore(META);
+      const state = meta.get(RESTORE_STATE);
+      const count = store.count();
+      count.onsuccess = () => {
+        // beforeunload di tab lain dapat memulai backup sebelum init berjalan.
+        const pending = state.result?.v === 'pending';
+        restore = pending || (count.result === 0 && (!resumeOnly || !state.result));
+        if (restore && !pending) meta.put({ k: RESTORE_STATE, v: 'pending' });
+        if (!restore && !state.result) meta.put({ k: RESTORE_STATE, v: 'ready' });
+      };
+    }, [STORE, META]);
+    if (!restore) return 0;
+
+    const backup = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null');
+    const records = await Promise.all((backup?.records || []).map(protectLegacyReport));
+    let restored = 0;
+    await tx('readwrite', (store, t) => {
+      const meta = t.objectStore(META);
+      const state = meta.get(RESTORE_STATE);
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        if (state.result?.v !== 'pending') return; // Pemulihan sudah selesai di tab lain.
+        const present = new Set(keys.result);
+        for (const record of records) {
+          if (present.has(record.evaluationId)) continue;
+          store.put(record);
+          present.add(record.evaluationId);
+          restored++;
+        }
+        meta.put({ k: RESTORE_STATE, v: 'ready' });
+      };
+    }, [STORE, META]);
+    return restored;
+  }
+
+  const draftWrites = new Map();
+  const draftSnapshots = new Map();
+  async function writeDraft(key, value) {
+    const version = Symbol();
+    draftWrites.set(key, version);
+    const previous = draftSnapshots.get(key) ?? null;
+    try {
+      const packed = value ? await encryptObject(value, key === DRAFT_LAPORAN_KEY) : null;
+      if (draftWrites.get(key) !== version) return false;
+      // Baca draf lama ke formulir dahulu. Autosave saat layar ditutup juga
+      // berjalan ketika kunci baru saja pulih dan formulir masih kosong.
+      if (localStorage.getItem(key) !== previous) {
+        DB.onDraftStatus?.(key === DRAFT_LAPORAN_KEY, 'unread', 'Simpan isian saat ini ke antrean, lalu muat ulang halaman.');
+        return false;
+      }
+      const next = packed ? JSON.stringify(packed) : null;
+      if (next !== null) localStorage.setItem(key, next);
+      else localStorage.removeItem(key);
+      draftSnapshots.set(key, next);
+      DB.onDraftStatus?.(key === DRAFT_LAPORAN_KEY, packed ? 'saved' : 'empty');
+      return true;
+    } catch (error) {
+      if (draftWrites.get(key) === version) DB.onDraftStatus?.(key === DRAFT_LAPORAN_KEY, 'failed', error.message);
+      return false;
+    }
+  }
+  async function readDraft(key) {
+    try {
+      const snapshot = localStorage.getItem(key);
+      const raw = JSON.parse(snapshot || 'null');
+      if (!raw || typeof raw !== 'object') { draftSnapshots.set(key, snapshot); return null; }
+      const value = raw.enc === undefined ? raw : await decryptObject(raw);
+      draftSnapshots.set(key, snapshot);
+      if (!raw.enc && (encryptionEnabled || key === DRAFT_LAPORAN_KEY)) await writeDraft(key, value);
+      return value;
+    } catch (error) {
+      draftSnapshots.delete(key);
+      DB.onDraftStatus?.(key === DRAFT_LAPORAN_KEY, 'unread', error.message);
+      return null;
+    }
+  }
 
   /* ---------------------- API publik ---------------------- */
   // Harus SAMA dengan JEDA_TOLAK_MENIT di server (00_Konstanta.gs). Kalau
@@ -206,7 +313,7 @@
     MAKS_TOLAKAN,
 
     setEncryption(on) { encryptionEnabled = !!on; },
-    isEncryptionActive() { return encryptionEnabled && canCrypto(); },
+    isEncryptionActive() { return encryptionEnabled && !!cryptoKey; },
 
     /**
      * Simpan satu entri antrean (status awal pending): penilaian, atau catatan review
@@ -215,7 +322,7 @@
      * hitungan Beranda dan pemeriksaan jeda bisa memisahkannya tanpa mendekripsi.
      */
     async save(evaluation) {
-      const packed = await encryptObject(evaluation);
+      const packed = await encryptObject(evaluation, !!evaluation.laporan);
       const record = {
         evaluationId: evaluation.evaluationId,
         timestamp: evaluation.timestamp,
@@ -603,7 +710,7 @@
       if (!lama) return false;
       if (lama.syncState === 1) throw new Error('penilaian ini sudah terkirim');
 
-      const packed = await encryptObject({ ...isiBaru, evaluationId });
+      const packed = await encryptObject({ ...isiBaru, evaluationId }, !!isiBaru.laporan);
       const record = {
         ...lama,
         timestamp: isiBaru.timestamp,
@@ -790,7 +897,11 @@
     async backupNow() {
       let semua = [];
       try {
-        semua = (await tx('readonly', s => wrap(s.getAll()))) || [];
+        await restoreBackup(true);
+        semua = await DB._mentah(false);
+        if (await protectStoredReports(semua)) {
+          semua = await Promise.all((await DB._mentah(false)).map(protectLegacyReport));
+        }
       } catch (e) {
         DB._catatStatusCadangan({ gagal: true, pesan: 'Data lokal tidak terbaca: ' + e.message });
         return false;
@@ -857,16 +968,17 @@
         return raw && typeof raw === 'object' ? raw : null;
       } catch { return null; }
     },
-    /** Pulihkan dari backup bila object store kosong tapi backup ada. */
+    /** Pulihkan antrean kosong dan lindungi laporan yang tersimpan di perangkat lama. */
     async restoreIfEmpty() {
+      let restored = 0;
       try {
-        const existing = await tx('readonly', s => wrap(s.count()));
-        if (existing > 0) return 0;
-        const raw = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null');
-        if (!raw || !raw.records || !raw.records.length) return 0;
-        await tx('readwrite', s => { raw.records.forEach(r => s.put(r)); });
-        return raw.records.length;
-      } catch { return 0; }
+        restored = await restoreBackup(false);
+        const upgraded = await protectStoredReports(await DB._mentah(false));
+        if (restored || upgraded) await DB.backupNow();
+      } catch (e) {
+        DB._catatStatusCadangan({ gagal: true, pesan: 'Cadangan atau antrean lama belum dapat diproses: ' + e.message });
+      }
+      return restored;
     },
 
     /** Estimasi pemakaian penyimpanan. */
@@ -902,53 +1014,20 @@
       }, 400);
     },
 
-    async simpanDraftSegera(obj) {
-      if (!obj) return;
-      try {
-        localStorage.setItem(DRAFT_KEY, JSON.stringify(await encryptObject(obj)));
-      } catch (e) { console.warn('[db] draft gagal disimpan', e); }
-    },
-
-    async bacaDraft() {
-      let raw;
-      try { raw = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); }
-      catch { return null; }
-      if (!raw || typeof raw !== 'object') return null;
-
-      // Draft polos dari versi sebelumnya: dibaca sekali lalu langsung ditulis
-      // ulang dalam bentuk terenkripsi, jadi tidak ada yang hilang saat
-      // aplikasi diperbarui.
-      if (raw.enc === undefined) {
-        DB.simpanDraftSegera(raw);
-        return raw;
-      }
-      try { return await decryptObject(raw); }
-      catch (e) { console.warn('[db] draft tidak terbaca', e); return null; }
-    },
+    simpanDraftSegera(obj) { return writeDraft(DRAFT_KEY, obj); },
+    bacaDraft() { return readDraft(DRAFT_KEY); },
 
     hapusDraft() {
       clearTimeout(DB._draftTimer);
       DB._draftTimer = null;
       DB._draftTerakhir = null;
-      try { localStorage.removeItem(DRAFT_KEY); } catch {}
+      return writeDraft(DRAFT_KEY, null);
     },
 
     /* Draf Review Negatif / Komplain: isinya keterangan wisatawan, jadi dikunci sama seperti draf penilaian. */
-    async simpanDraftLaporan(obj) {
-      try {
-        if (!obj) { localStorage.removeItem(DRAFT_LAPORAN_KEY); return; }
-        localStorage.setItem(DRAFT_LAPORAN_KEY, JSON.stringify(await encryptObject(obj)));
-      } catch (e) { console.warn('[db] draf laporan gagal disimpan', e); }
-    },
-    async bacaDraftLaporan() {
-      try {
-        const raw = JSON.parse(localStorage.getItem(DRAFT_LAPORAN_KEY) || 'null');
-        return raw && typeof raw === 'object' ? await decryptObject(raw) : null;
-      } catch (e) { console.warn('[db] draf laporan tidak terbaca', e); return null; }
-    },
-    hapusDraftLaporan() {
-      try { localStorage.removeItem(DRAFT_LAPORAN_KEY); } catch {}
-    },
+    simpanDraftLaporan(obj) { return writeDraft(DRAFT_LAPORAN_KEY, obj); },
+    bacaDraftLaporan() { return readDraft(DRAFT_LAPORAN_KEY); },
+    hapusDraftLaporan() { return writeDraft(DRAFT_LAPORAN_KEY, null); },
 
     async exportJson() {
       return JSON.stringify({ exportedAt: new Date().toISOString(), evaluations: await DB.all() }, null, 2);

@@ -14,6 +14,7 @@ const messages = {
   INVALID_REQUEST: 'Periksa kembali isian permintaan.',
   FORBIDDEN: 'Permintaan tidak diizinkan. Muat ulang halaman.',
   PASSWORD_REJECTED: 'Password saat ini tidak cocok atau password baru belum memenuhi ketentuan.',
+  PASSWORD_COMPROMISED: 'Password ini pernah ditemukan dalam kebocoran data. Pilih password lain.',
   PASSWORD_CHANGE_REQUIRED: 'Anda wajib mengganti password sementara terlebih dahulu.',
   PASSWORD_UPDATE_INCOMPLETE: 'Perubahan belum dapat dikonfirmasi. Coba masuk kembali dengan password baru.',
   AUTH_UNAVAILABLE: 'Layanan masuk belum tersedia. Coba lagi nanti.',
@@ -324,11 +325,15 @@ export function createAuthHandler({ fetchImpl = globalThis.fetch.bind(globalThis
           requireValue(result.data?.ok === false && typeof result.data?.request_id === 'string');
           if (result.status === 401) throw new Failure('SESSION_ENDED', 401);
           requireValue([400,403,404,405,409,413,415,422,428,429,503].includes(result.status));
-          return response({ error: typeof result.data.error === 'string' ? result.data.error : 'Modul portal belum dapat diakses.', request_id: result.data.request_id }, result.status);
+          return response({ error: typeof result.data.error === 'string' ? result.data.error : 'Modul portal belum dapat diakses.', request_id: result.data.request_id, ...(path==='merchandise/sales' && result.data.details?.checkout_rejected===true ? {details:{checkout_rejected:true}} : {}) }, result.status);
         }
         requireValue(result.data?.ok === true && result.data.result && typeof result.data.result === 'object');
         const data = result.data.result;
-        if (path === 'portal/me') data.csrfToken = values[CSRF_COOKIE];
+        if (path === 'portal/me') {
+          data.csrfToken = values[CSRF_COOKIE];
+          // Sisa umur sesi dalam detik (bukan jam server) agar portal bisa memperingatkan sebelum sesi berakhir.
+          data.sessionExpiresIn = Math.max(0, Math.floor((Date.parse(held.expires_at) - now()) / 1000));
+        }
         if (path.startsWith('files/') && data.binary === true) {
           requireValue(typeof data.data === 'string' && data.data.length <= 14 * 1024 * 1024 && /^[A-Za-z0-9+/]*={0,2}$/.test(data.data)
             && typeof data.name === 'string' && data.name.length <= 180
@@ -354,7 +359,12 @@ export function createAuthHandler({ fetchImpl = globalThis.fetch.bind(globalThis
         updated = await api('/auth/v1/user', { method: 'PUT', token: pair.access_token,
           body: { password: body.new_password, current_password: body.current_password } });
       } catch { clear = true; throw new Failure('PASSWORD_UPDATE_INCOMPLETE', 503); }
-      if ([400, 422].includes(updated.status)) throw new Failure('PASSWORD_REJECTED', 422);
+      if ([400, 422].includes(updated.status)) {
+        const weak = updated.data?.weak_password;
+        const leaked = updated.data?.error_code === 'weak_password'
+          && Array.isArray(weak?.reasons) && weak.reasons.includes('pwned');
+        throw new Failure(leaked ? 'PASSWORD_COMPROMISED' : 'PASSWORD_REJECTED', 422);
+      }
       if (updated.status === 429) throw new Failure('LOGIN_LIMITED', 429);
       if ([401, 403].includes(updated.status)) throw new Failure('SESSION_ENDED', 401);
       clear = true;

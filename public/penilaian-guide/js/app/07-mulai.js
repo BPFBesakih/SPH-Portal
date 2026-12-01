@@ -79,8 +79,12 @@
     });
     $('#btnMuatUlang').addEventListener('click', async () => {
       // Draf disimpan dulu, jadi isian formulir pulih setelah dimuat ulang.
-      await DB.simpanDraftSegera(App.state.form);
-      if (App.simpanDraftLaporan) await App.simpanDraftLaporan();
+      const saved = await DB.simpanDraftSegera(App.state.form);
+      const reportSaved = await App.simpanDraftLaporan();
+      if (!saved || !reportSaved) {
+        App.toast('Pembaruan ditunda. Draf belum tersimpan. Pertahankan halaman ini terbuka.', 'warn');
+        return;
+      }
       location.reload();
     });
 
@@ -110,7 +114,6 @@
       // sebelumnya tidak boleh ikut terbawa.
       App.state.form.lanjutJeda = null;
       App.saveDraft();
-      $('#draftNote').hidden = false;
       if (App.tampilkanSaran) App.tampilkanSaran();
     });
 
@@ -169,7 +172,7 @@
 
     $('#catatan').addEventListener('input', e => { App.state.form.catatan = e.target.value; App.saveDraft(); });
 
-    const berubah = () => { App.applyCritUI(); App.saveDraft(); App.haptic(15); $('#draftNote').hidden = false; };
+    const berubah = () => { App.applyCritUI(); App.saveDraft(); App.haptic(15); };
     $$('.criterion').forEach(c => {
       c.querySelectorAll('.seg').forEach(btn => btn.addEventListener('click', () => {
         // ID-Card disimpan true/false; Seragam disimpan kodenya (lengkap/kurang/tidak).
@@ -376,6 +379,7 @@
       App.renderPenilaianForm();
       App.toast(`Tautan ${data.label} tersimpan · ${data.guides.length} guide`, 'ok', '🔗');
       App.go('home');
+      App.showTutorial(false);
       Sync.syncNow({ force: true });
       return true;
     } catch (e) {
@@ -447,6 +451,15 @@
     $('#optEncrypt').checked = s.encrypt !== false;
     $('#optHaptic').checked = s.haptic !== false;
     DB.setEncryption(s.encrypt !== false);
+    DB.onDraftStatus = (report, status, reason) => {
+      const note = $(report ? '#lapDraftNote' : '#draftNote');
+      const failed = status === 'failed' || status === 'unread';
+      note.className = failed ? 'notice' : 'draft-note';
+      note.hidden = status === 'empty';
+      if (status === 'unread') note.textContent = 'Draf sebelumnya belum dapat dibuka. ' + reason;
+      else if (failed) note.textContent = 'Draf belum tersimpan. Pertahankan halaman ini terbuka. ' + reason;
+      else if (!note.hidden) note.textContent = 'Draf tersimpan di perangkat.';
+    };
     App.state.tautan = await DB.bacaTautan();
     App.state.form.pos = App.posBawaan();
     App.tampilkanPos();
@@ -477,7 +490,9 @@
     App.renderPenilaianForm();
     App.go((location.hash || '#home').slice(1));
     if (tokenAlamat) await App.pakaiTautan(tokenAlamat);
-    App.showTutorial(false);
+    // Panduan singkat baru tampil bila sudah ada tautan pos. Tanpa tautan, layar Tautan Pos
+    // (petunjuk menempel tautan) harus terlihat dulu, tidak tertutup panduan.
+    if (App.state.tautan.length) App.showTutorial(false);
     Sync.start();
     DB.pangkasTerkirim().catch(e => console.warn('[db] gagal memangkas entri lama', e));
 

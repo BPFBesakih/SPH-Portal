@@ -426,6 +426,69 @@ test('check-in and check-out: inside the point, paired by the server, selfie sto
  assert.equal(f.photos.files.get(rows[0].photo_storage_key).length,jpeg.length);
  assert.equal(one(f.db,'SELECT last_seen_at FROM attendance_devices WHERE id=?',device.id).last_seen_at,new Date(outAt).toISOString());
 });
+test('a voided checkout releases its check-in for a replacement without changing either raw checkout',async t=>{
+ const f=fixture(t),person=f.e.guard,device=await registerDevice(f,{owner:person});
+ await addPoint(f);
+ const day=shiftDay(today(),-2),start=wita(day,'08:00'),end=wita(day,'16:00');
+ const first=await submit(f,device,submission(person),start);
+ const original=await submit(f,device,submission(person,'OUT'),end);
+ const voidOut=id=>f.route(f.users.manager,'corrections','POST',{employee_id:person.id,work_date:day,void_event_id:id,reason:'Jam pulang keliru'});
+ const revoke=correction=>f.route(f.users.manager,`corrections/${correction.id}/revoke`,'POST',{row_version:correction.row_version});
+ const current=()=>one(f.db,'SELECT out_event_id FROM attendance_current_pairs WHERE in_event_id=?',first.event_id)?.out_event_id;
+ const correction=await voidOut(original.event_id);
+ assert.equal(current(),undefined);
+ const open=await f.form('person',await sign(device,'person',{employee_id:person.id},end+60000),{nowMs:end+60000});
+ assert.deepEqual([open.state,open.suggested],['OPEN','OUT']);
+ const review=await f.route(f.users.manager,'review','GET',{},`from=${day}&to=${day}`);
+ assert(review.items.find(i=>i.id===first.event_id)?.flags.includes('TANPA_PULANG'));
+ const replacementBody=submission(person,'OUT');
+ const replacement=await submit(f,device,replacementBody,end+120000);
+ assert.equal((await submit(f,device,replacementBody,end+123000)).event_id,replacement.event_id);
+ assert.equal(current(),replacement.event_id);
+ const replacementEvent=one(f.db,'SELECT pair_event_id,flags FROM attendance_events WHERE id=?',replacement.event_id);
+ assert.equal(replacementEvent.pair_event_id,first.event_id);
+ assert(!parseFlags(replacementEvent.flags).includes('TANPA_MASUK'));
+ const recap=await f.route(f.users.manager,`recap/${person.id}`,'GET',{},`from=${day}&to=${day}`);
+ assert.deepEqual(recap.days[0].event_ids,[first.event_id,replacement.event_id]);
+ assert.equal(recap.days[0].minutes,482);
+ await assert.rejects(revoke(correction),errorWith(409));
+ assert.equal(one(f.db,'SELECT revoked_at FROM attendance_corrections WHERE id=?',correction.id).revoked_at,null);
+ await voidOut(replacement.event_id);
+ await revoke(correction);
+ assert.equal(current(),original.event_id);
+ assert.equal(one(f.db,'SELECT count(*) n FROM attendance_events WHERE pair_event_id=?',first.event_id).n,2);
+ const raw=await f.form('context',await sign(device,'context',{},end+180000),{nowMs:end+180000});
+ assert.deepEqual(raw.history.map(e=>e.kind),['OUT','OUT','IN']);
+});
+
+test('SQLite upgrade backfills only effective historic pairs and preserves the existing Kunjungan migration',async t=>{
+ const dir=mkdtempSync(resolve(tmpdir(),'absen-pairs-')),path=resolve(dir,'portal.sqlite');
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const f=fixture(t,openDb(path)),person=f.e.guard,device=await registerDevice(f,{owner:person});
+ await addPoint(f);
+ const days=[shiftDay(today(),-3),shiftDay(today(),-2)],pairs=[];
+ for(const day of days){
+  const start=await submit(f,device,submission(person),wita(day,'08:00'));
+  const end=await submit(f,device,submission(person,'OUT'),wita(day,'16:00'));
+  pairs.push([start.event_id,end.event_id]);
+ }
+ await f.route(f.users.manager,'corrections','POST',{employee_id:person.id,work_date:days[1],void_event_id:pairs[1][1],reason:'Jam keliru'});
+ f.db.exec(`DROP TRIGGER attendance_claim_pair; DROP TRIGGER attendance_void_pair;
+  DROP TRIGGER attendance_update_pair; DROP TRIGGER attendance_restore_pair; DROP TABLE attendance_current_pairs;
+  CREATE UNIQUE INDEX attendance_events_one_pair ON attendance_events(pair_event_id) WHERE pair_event_id IS NOT NULL;
+  DELETE FROM schema_migrations WHERE version=12;`);
+ assert(one(f.db,'SELECT 1 FROM schema_migrations WHERE version=8'));
+ f.db.close();
+ for(let boot=0;boot<2;boot++){
+  const upgraded=openDb(path);
+  try{
+   assert.deepEqual(all(upgraded,'SELECT in_event_id,out_event_id FROM attendance_current_pairs').map(Object.values),[pairs[0]]);
+   assert.equal(one(upgraded,'SELECT count(*) n FROM attendance_events').n,4);
+   assert(!one(upgraded,"SELECT 1 FROM sqlite_master WHERE name='attendance_events_one_pair'"));
+  }finally{upgraded.close();}
+ }
+});
+
 test('night shift: check-out after midnight belongs to the check-in work date',async t=>{
  const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard});await addPoint(f);
  const day=shiftDay(today(),-2),inAt=wita(day,'21:00'),outAt=wita(shiftDay(day,1),'05:30');

@@ -13,7 +13,7 @@
 }
 
 body { font-weight: 400; line-height: 1.6; }
-h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
+h1, h2, h3, .page-heading h1, .hero h2 { font-weight: 700; }
 .page-heading > div:first-child { min-width: 0; }
 .page-heading h1, .record-info strong { overflow-wrap: anywhere; }
 /* Penjelasan judul halaman memakai lebar yang tersedia, supaya sisi kanannya tidak kosong di desktop.
@@ -39,7 +39,7 @@ h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
 .help-box > span { flex: 1; min-width: 0; font-size: .6875rem; font-weight: 600; line-height: 1.3; }
 .help-box > .icon { width: 13px; height: 13px; flex-shrink: 0; }
 .sidebar-footnote { padding-inline: 12px; font-size: .625rem; line-height: 1.3; }
-.sidebar-footnote span { font-size: .625rem; }
+.sidebar-footnote span { font-size: .625rem; opacity: 1; }
 /* Di layar sentuh area ketuk sedikit lebih tinggi tanpa membesarkan tulisan. */
 @media (pointer: coarse) { .help-box { min-height: 32px; } }
 
@@ -107,9 +107,9 @@ h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
 }
 .hero-photo::after { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--besakih-hero-scrim); }
 .hero-photo .hero-content { width: 100%; max-width: 640px; padding: 36px 40px; }
-.hero-photo h1 { font-size: clamp(1.875rem, 2.7vw, 2.5rem); line-height: 1.2; letter-spacing: -.8px; margin: 12px 0 16px; }
+.hero-photo h2 { font-size: clamp(1.875rem, 2.7vw, 2.5rem); line-height: 1.2; letter-spacing: -.8px; margin: 12px 0 16px; }
 .hero-photo p { max-width: 42ch; font-size: 1rem; line-height: 1.75; margin-bottom: 24px; }
-.hero-photo h1, .hero-photo .eyebrow { color: var(--besakih-color-on-photo); }
+.hero-photo h2, .hero-photo .eyebrow { color: var(--besakih-color-on-photo); }
 .hero-photo p { color: var(--besakih-color-photo-muted); }
 .hero-photo .eyebrow { font-size: .8125rem; font-weight: 700; letter-spacing: 1.2px; }
 .hero-photo .button { font-size: .9375rem; min-height: 48px; padding: 12px 20px; }
@@ -165,7 +165,7 @@ h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
   .hero.hero-photo { min-height: 320px; --besakih-hero-scrim: linear-gradient(180deg, #171415b3 0%, #171415cc 50%, #171415e6 100%); }
   .hero-photo .hero-art { object-position: 60% center; }
   .hero-photo .hero-content { max-width: 100%; padding: 28px 24px; }
-  .hero-photo h1 { max-width: none; font-size: 1.875rem; }
+  .hero-photo h2 { max-width: none; font-size: 1.875rem; }
   .hero-photo p { max-width: none; }
   .stat-card { padding: 16px; }
   .stat-top { font-size: .875rem; }
@@ -187,7 +187,7 @@ h1, h2, h3, .page-heading h1, .hero h1 { font-weight: 700; }
 }
 /* Cuti: follows the existing responsive portal theme. */
 .bell-panel{max-height:calc(100dvh - 100px);overflow-y:auto}
-.leave-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 18px}.leave-tabs .chip{flex-shrink:0}.leave-stats{margin-bottom:24px}.leave-dashboard-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:24px}.leave-section{margin-bottom:24px}.leave-rule{padding:14px 0;border-bottom:1px solid var(--outline-variant,#e7e0dc)}.leave-rule:last-child{border:0}.leave-rule b{font-size:20px;color:var(--primary,#7b1e34)}.leave-rule p{margin:6px 0;color:var(--on-surface-variant,#665b5c)}.leave-block{display:block;margin-top:4px}.leave-chart{display:grid;gap:9px;margin-top:18px}.leave-chart-row{display:grid;grid-template-columns:30px 1fr 30px;gap:12px;align-items:center;font-size:12px}.leave-chart-row>div{height:12px;background:var(--surface-container,#eee7e7);border-radius:10px;overflow:hidden}.leave-chart-row i{height:100%;display:block;background:var(--primary,#7b1e34);border-radius:10px}.leave-status{display:inline-block;padding:5px 9px;border-radius:20px;font-size:12px;white-space:nowrap;background:var(--surface-container,#eee7e7)}.leave-status-pending,.leave-status-cancellation_pending{background:#fff0d0;color:#75500e}.leave-status-approved{background:#dceee1;color:#265b38}.leave-status-rejected,.leave-status-cancelled{background:#f6dfdf;color:#873b3b}.leave-day-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-height:260px;overflow:auto;padding:10px 0}.leave-date-options{margin:16px 0}.leave-review{padding:18px;background:var(--surface-container,#f6eeee);border-radius:12px;margin-top:18px}.leave-detail-head{display:flex;flex-direction:column;gap:10px}.leave-detail-head strong{font-size:20px}.leave-detail-head .leave-status{align-self:flex-start}.leave-report-columns{border:1px solid var(--outline-variant,#ddd);border-radius:10px;padding:14px}.leave-report-columns>div{display:grid;grid-template-columns:1fr 1fr;gap:10px}#leave-send[hidden],#leave-review[hidden]{display:none!important}#leave-request-form>.field{margin-top:16px}.leave-section h2{margin:0}.leave-section .card-body{padding:20px}
+.leave-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 18px}.leave-tabs .chip{flex-shrink:0}.leave-stats{margin-bottom:24px}.leave-dashboard-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:24px}.leave-section{margin-bottom:24px}.leave-rule{padding:14px 0;border-bottom:1px solid var(--md-sys-color-outline-variant)}.leave-rule:last-child{border:0}.leave-rule b{font-size:20px;color:var(--md-sys-color-primary)}.leave-rule p{margin:6px 0;color:var(--md-sys-color-on-surface-variant)}.leave-block{display:block;margin-top:4px}.leave-chart{display:grid;gap:9px;margin-top:18px}.leave-chart-row{display:grid;grid-template-columns:30px 1fr 30px;gap:12px;align-items:center;font-size:12px}.leave-chart-row progress{height:12px}.leave-status{display:inline-block;padding:5px 9px;border-radius:20px;font-size:12px;white-space:nowrap;background:var(--md-sys-color-surface-container)}.leave-status-pending,.leave-status-cancellation_pending{background:var(--md-sys-color-tertiary-container);color:var(--md-sys-color-on-tertiary-container)}.leave-status-approved{background:var(--status-success-container);color:var(--status-success)}.leave-status-rejected{background:var(--md-sys-color-error-container);color:var(--md-sys-color-error)}.leave-status-cancelled{background:var(--md-sys-color-surface-container-low);color:var(--md-sys-color-on-surface-variant)}.leave-day-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-height:260px;overflow:auto;padding:10px 0}.leave-date-options{margin:16px 0}.leave-review{padding:18px;background:var(--md-sys-color-surface-container);border-radius:12px;margin-top:18px}.leave-detail-head{display:flex;flex-direction:column;gap:10px}.leave-detail-head strong{font-size:20px}.leave-detail-head .leave-status{align-self:flex-start}.leave-report-columns{border:1px solid var(--md-sys-color-outline-variant);border-radius:10px;padding:14px}.leave-report-columns>div{display:grid;grid-template-columns:1fr 1fr;gap:10px}#leave-send[hidden],#leave-review[hidden]{display:none!important}#leave-request-form>.field{margin-top:16px}.leave-section h2{margin:0}.leave-section .card-body{padding:20px}
 @media(max-width:800px){.leave-dashboard-grid{grid-template-columns:1fr}.leave-day-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.leave-report-columns>div{grid-template-columns:1fr}.leave-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.leave-tabs{margin-right:-16px}.leave-section .card-body{padding:14px}}
 
 /* Merchandise: keep full currency amounts readable in narrow cards. */
@@ -257,6 +257,11 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
 .mm-umkm-sheet .pg-print-table td:nth-child(n+4) { text-align: right; white-space: nowrap; }
 /* Aturan global tr:last-child td menghapus garis bawah baris jumlah; tabel cetak tetap tertutup. */
 .mm-umkm-sheet .pg-print-table tr:last-child td { border-bottom: 1px solid #444; }
+/* Catat Penjualan: baris barang dipisah garis, tombol hapus disembunyikan bila tinggal satu baris, total sementara. */
+.mm-sale-line + .mm-sale-line { padding-top: 14px; border-top: 1px solid var(--md-sys-color-outline-variant); margin-top: 14px; }
+.mm-sale-line .mm-umkm-line-actions[hidden] { display: none; }
+.mm-sale-total { margin: 0; padding: 12px 14px; border-radius: var(--md-sys-shape-corner-small); background: var(--md-sys-color-surface-container-low); font-variant-numeric: tabular-nums; }
+.mm-sale-total strong { font-size: 1.125rem; }
 /* Catat Penjualan: pilihan barang (dengan stok display · gudang) lebih lebar dari jumlah. */
 @media (min-width: 600px) {
   .mm-sale-line { grid-template-columns: minmax(0, 3fr) minmax(96px, 1fr); }
@@ -323,6 +328,7 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
   outline-offset: 2px;
 }
 .attendance-nav-picker { display: none; }
+.attendance-point-actions { gap: 4px 20px; }
 @container (max-width: 50rem) {
   .attendance-nav-groups { display: none; }
   .attendance-nav-picker {
@@ -343,16 +349,18 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
     font-size: .75rem;
     pointer-events: none;
   }
+  /* Pilihan menutupi seluruh kotak (62 px), jadi ketukan di mana pun membuka daftar menu. */
   .attendance-nav-picker select {
-    grid-column: 1 / -1;
-    grid-row: 2;
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     appearance: none;
     border: 0;
     background: transparent;
     color: var(--md-sys-color-on-surface);
     min-height: 0;
     width: 100%;
-    padding: 0 24px 0 0;
+    padding: 27px 44px 9px 14px;
     font: inherit;
     font-size: 1rem;
     font-weight: 650;
@@ -427,4 +435,61 @@ button.mm-stat-link:focus-visible { outline: 3px solid var(--md-sys-color-primar
   .attendance-detail .button { min-height: 44px; }
   .attendance-today .badge { max-width: 100%; white-space: normal; }
 }
+/* Penilaian Guide: nama guide hanya pindah baris di antara kata, tidak di tengah kode seperti A1-04. */
+.visit-guide-cell { min-width: 11rem; }
+/* Dashboard Kunjungan: tabel Per pos dan Per regu baru berdampingan bila masing-masing muat ±720 px. */
+.visit-grid-wide { grid-template-columns: repeat(auto-fit, minmax(min(100%, 720px), 1fr)); }
+.visit-grid-wide th, .visit-wrap-heads th { white-space: normal; }
+/* Teks tersembunyi "Aksi" di judul kolom (position: absolute) tetap di dalam tabel yang digeser,
+   sehingga tidak melebarkan halaman di HP. */
+th:has(> .sr-only) { position: relative; }
+/* Kartu angka yang tersisa sendirian di baris terakhir dibuat selebar baris. */
+.stats-grid.balance-last > :last-child:nth-child(4n+1) { grid-column: 1 / -1; }
+@media (max-width: 599px) {
+  .stats-grid.balance-last > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .mm-stats > .stat-card:first-child:not(.mm-stat-money) { grid-column: 1 / -1; }
+}
+/* Layar sentuh: tombol teks (misalnya "Lihat semua") setinggi minimal 44 px. */
+@media (pointer: coarse) {
+  .button.text, .card-header .button.text { min-height: 44px; }
+}
+/* HP: deret chip (kategori Regulasi & SOP, tab Cuti) turun baris, tidak terpotong di tepi kanan. */
+@media (max-width: 599px) {
+  .chips, .leave-tabs { flex-wrap: wrap; overflow: visible; }
+  .leave-tabs { margin-right: 0; }
+}
+/* Dashboard SDM/Keamanan: kartu angka di atas, banner foto ringkas di bawahnya. */
+.hero.hero-photo.hero-compact { min-height: 0; margin-bottom: 24px; }
+.hero-photo.hero-compact .hero-content { max-width: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 22px 28px; }
+.hero-compact .hero-text { flex: 1 1 340px; min-width: 0; }
+.hero-photo.hero-compact h2 { font-size: clamp(1.25rem, 1.7vw, 1.625rem); letter-spacing: -.3px; margin: 4px 0 6px; }
+.hero-photo.hero-compact p { max-width: 60ch; margin: 0; font-size: .9375rem; line-height: 1.55; }
+.hero-photo.hero-compact .button { flex: 0 0 auto; }
+.announcement-summary-empty .card-header { padding-bottom: 20px; }
+@media (max-width: 599px) {
+  .hero.hero-photo.hero-compact { min-height: 0; }
+  .hero-photo.hero-compact .hero-content { padding: 20px; }
+  .hero-photo.hero-compact h2 { font-size: 1.25rem; }
+  .hero-photo.hero-compact p { display: none; }
+}
 
+/* Peringatan 5 menit sebelum sesi berakhir. Saat dialog terbuka, peringatan ikut di kepala dialog. */
+.session-warning { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 8px 10px 14px; border-radius: var(--md-sys-shape-corner-medium); background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); font-size: var(--md-sys-typescale-body-medium-size); line-height: 1.5; }
+.session-warning > .icon { flex: 0 0 auto; width: 18px; height: 18px; }
+.session-warning p { flex: 1 1 260px; margin: 0; }
+.session-warning .actions { flex-wrap: nowrap; gap: 4px; margin-left: auto; }
+.session-warning .button.text { color: inherit; text-decoration: underline; padding-inline: 8px; }
+.session-warning .icon-button { color: inherit; width: 36px; height: 36px; }
+body > .session-warning { position: fixed; z-index: 210; top: 12px; left: 50%; transform: translateX(-50%); width: min(640px, calc(100vw - 24px)); border: 1px solid var(--md-sys-color-outline-variant); box-shadow: 0 10px 30px #0003; }
+.dialog-header:has(.session-warning) { flex-wrap: wrap; }
+.dialog-header .session-warning { order: 3; flex: 1 0 100%; }
+.relogin-note { margin: 0; color: var(--md-sys-color-on-surface-variant); line-height: 1.6; }
+
+/* Keep the page and any underlying dialogs hidden even if the password dialog is dismissed. */
+body[data-session-locked] > :is(#app, .skip-link, #toast-region, dialog:not([data-relogin], [data-session-lock])) {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+body[data-session-locked] > dialog:not([data-relogin], [data-session-lock])::backdrop { visibility: hidden; }
+dialog[data-session-lock]::backdrop, body[data-session-locked] > dialog[data-relogin]::backdrop { background: var(--md-sys-color-surface); }

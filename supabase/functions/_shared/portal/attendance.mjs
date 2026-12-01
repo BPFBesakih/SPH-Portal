@@ -127,9 +127,23 @@ async function leaveDays(db, from, to) {
 }
 async function loadRange(db, from, to, ids) {
   const keep = r => ids.has(r.employee_id);
+  const events = (await all(db, `${eventSql} WHERE e.work_date>=? AND e.work_date<=? ORDER BY e.recorded_at,e.id`, from, to)).filter(keep);
+  const corrections = (await all(db, 'SELECT * FROM attendance_corrections WHERE revoked_at IS NULL AND work_date>=? AND work_date<=? ORDER BY created_at,id', from, to)).filter(keep);
+  const voided = new Set(corrections.map(c => c.void_event_id));
+  const paired = new Set();
+  for (const e of events) {
+    if (e.pair_event_id && !voided.has(e.id) && !voided.has(e.pair_event_id)) {
+      paired.add(e.id);
+      paired.add(e.pair_event_id);
+    }
+  }
+  for (const e of events) {
+    e.paired = paired.has(e.id);
+    if (e.kind === 'OUT' && e.pair_event_id && !e.paired && !voided.has(e.id)) e.flags = [...new Set([...parseFlags(e.flags), 'TANPA_MASUK'])];
+  }
   return {
-    events: (await all(db, `${eventSql} WHERE e.work_date>=? AND e.work_date<=? ORDER BY e.recorded_at`, from, to)).filter(keep),
-    corrections: (await all(db, 'SELECT * FROM attendance_corrections WHERE revoked_at IS NULL AND work_date>=? AND work_date<=? ORDER BY created_at', from, to)).filter(keep),
+    events,
+    corrections,
     notes: (await all(db, 'SELECT * FROM attendance_day_notes WHERE revoked_at IS NULL AND work_date>=? AND work_date<=?', from, to)).filter(keep),
     leaveDays: (await leaveDays(db, from, to)).filter(keep)
   };
@@ -146,7 +160,7 @@ function eventView(e, owners) {
     kind: e.kind,
     recorded_at: e.recorded_at,
     work_date: e.work_date,
-    paired: Boolean(e.pair_event_id),
+    paired: e.paired,
     flags: parseFlags(e.flags),
     within_point: Number(e.within_point) === 1,
     point_name: e.point_name || null,
@@ -297,7 +311,6 @@ function workDate(value, label = 'Tanggal kerja') {
 async function reviewItems(db, scope, from, to, nowMs) {
   const ids = new Set(scope.readable), data = await loadRange(db, from, to, ids), owners = await ownerNames(db, data.events);
   const voided = new Set(data.corrections.filter(c => c.void_event_id).map(c => c.void_event_id));
-  const paired = new Set(data.events.filter(e => e.pair_event_id).map(e => e.pair_event_id));
   const leave = new Set(data.leaveDays.map(l => `${l.employee_id}\0${l.work_date}`));
   const reviews = new Map((await all(db, 'SELECT r.*,u.username reviewer FROM attendance_reviews r JOIN attendance_events e ON e.id=r.event_id LEFT JOIN users u ON u.id=r.reviewed_by WHERE e.work_date>=? AND e.work_date<=?', from, to)).map(r => [r.event_id, r]));
   const references = new Set((await all(db, 'SELECT employee_id FROM attendance_reference_photos')).map(r => r.employee_id));
@@ -305,7 +318,7 @@ async function reviewItems(db, scope, from, to, nowMs) {
   for (const e of data.events) {
     if (voided.has(e.id)) continue;
     const flags = new Set(parseFlags(e.flags));
-    if (e.kind === 'IN' && !paired.has(e.id) && nowMs - Date.parse(e.recorded_at) > attendanceRules.sessionHours * 3600000) flags.add('TANPA_PULANG');
+    if (e.kind === 'IN' && !e.paired && nowMs - Date.parse(e.recorded_at) > attendanceRules.sessionHours * 3600000) flags.add('TANPA_PULANG');
     if (leave.has(`${e.employee_id}\0${e.work_date}`)) flags.add('SAAT_CUTI');
     if (references.has(e.employee_id)) flags.delete('TANPA_FOTO_ACUAN');
     if (!flags.size) continue;
@@ -457,7 +470,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
         leave: data.leaveDays.find(l => l.employee_id === id) || null,
         nowMs
       });
-      const last = events.at(-1);
+      const last = events.find(e => e.id === result.event_ids.at(-1));
       rows.push({
         employee: view(person),
         ...result,
@@ -709,6 +722,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     }
     assert(inAt || outAt || voidId, 'Isi jam masuk, jam pulang, atau pilih absen yang disisihkan.');
     return await tx(db, async () => {
+      if (voidId && typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.attendance:${b.employee_id}`);
       if (voidId) assert(!await one(db, 'SELECT id FROM attendance_corrections WHERE void_event_id=? AND revoked_at IS NULL', voidId), 'Absen ini sudah disisihkan.', 409);
       const row = await insert(db, 'attendance_corrections', {
         employee_id: b.employee_id,
@@ -739,6 +753,12 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     const access = await targetAccess(db, user, deps, row.employee_id);
     if (!access.manager) assert(row.work_date >= shiftDay(today(), -attendanceRules.correctionDays), 'Koreksi lama hanya dapat dicabut Pengelola Absensi.', 403);
     return await tx(db, async () => {
+      if (row.void_event_id) {
+        if (typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.attendance:${row.employee_id}`);
+        const replacement = await one(db, `SELECT p.out_event_id FROM attendance_events e JOIN attendance_current_pairs p ON p.in_event_id=e.pair_event_id
+     WHERE e.id=? AND p.out_event_id<>e.id AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.id<>? AND c.revoked_at IS NULL)`, row.void_event_id, row.id);
+        assert(!replacement, 'Absen masuk ini sudah memiliki absen pulang pengganti. Sisihkan absen pengganti sebelum mencabut koreksi.', 409);
+      }
       const next = await update(db, 'attendance_corrections', row.id, b.row_version, {
         revoked_at: now(),
         revoked_by: user.id

@@ -15,8 +15,8 @@ export const archiveTitles={archives:'E-Arsip','archive-list':'Daftar Arsip','ar
 export const archiveRoutes=Object.keys(archiveTitles);
 const routeTab={archives:'summary','archive-list':'list','archive-new':'new','archive-reports':'reports','archive-requests':'requests','archive-types':'types','archive-deleted':'deleted','archive-officers':'officers'};
 export const archiveNav=[['archives','Ringkasan','dashboard','archives:home'],['archive-list','Daftar Arsip','folder','archives:home'],['archive-new','Tambah Arsip','plus','archives:officer'],
- ['archive-reports','Laporan','document','archives:home'],['archive-requests','Pengajuan Hapus','trash','archives:requests'],['archive-types','Jenis Dokumen','key','archives:humas'],['archive-deleted','Arsip Dihapus','trash','archives:humas'],
- ['archive-officers','Petugas Arsip','people','archives:officers']];
+ ['archive-reports','Laporan','chart','archives:home'],['archive-requests','Pengajuan Hapus','filex','archives:requests'],['archive-types','Jenis Dokumen','category','archives:humas'],['archive-deleted','Arsip Dihapus','trash','archives:humas'],
+ ['archive-officers','Petugas Arsip','usercheck','archives:officers']];
 const freshFilters=()=>({q:'',from:'',to:'',unit:'',type:'',direction:'',classification:'',letter_from:'',letter_to:'',shared:false});
 const R={owner:null,overview:null,tab:'summary',id:null,detail:null,missing:false,section:'documents',dashboard:null,notifications:null,filters:freshFilters(),list:null,
  types:null,deleted:null,requests:null,requestStatus:'PENDING',officers:null,history:null,access:null,report:null,uploads:new Map(),keys:new Map()};
@@ -49,7 +49,7 @@ const head=(title,note,actions='')=>`<div class="page-heading"><div><h1>${esc(ti
 const btn=(label,action,ico='plus',kind='primary',extra='')=>`<button type="button" class="button ${kind}" data-arc="${action}" ${extra}>${icon(ico)}<span>${esc(label)}</span></button>`;
 const link=(label,action,extra='')=>`<button type="button" class="button text" data-arc="${action}" ${extra}>${esc(label)}</button>`;
 const card=(title,sub,body,actions='')=>`<section class="card"><header class="card-header"><div><h2>${esc(title)}</h2>${sub?`<p>${esc(sub)}</p>`:''}</div>${actions?`<div class="actions">${actions}</div>`:''}</header>${body}</section>`;
-const table=(heads,rows,empty='Belum ada data.',cls='')=>`<div class="table-wrap"><table class="archive-table ${cls}"><thead><tr>${heads.map(h=>`<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr class="archive-empty-row"><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+const table=(heads,rows,empty='Belum ada data.',cls='')=>`<div class="table-wrap"><table class="archive-table ${cls}"><thead><tr>${heads.map(h=>`<th scope="col">${h?esc(h):'<span class="sr-only">Aksi</span>'}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr class="archive-empty-row"><td colspan="${heads.length}" class="muted">${esc(empty)}</td></tr>`}</tbody></table></div>`;
 const cell=(label,html,cls='')=>`<td data-label="${esc(label)}" class="${cls}">${html}</td>`;
 const stat=(label,value,note='')=>`<section class="stat-card"><div class="stat-top"><span>${esc(label)}</span></div><div class="stat-value">${esc(String(value))}</div>${note?`<div class="stat-bottom"><span>${esc(note)}</span></div>`:''}</section>`;
 const notice=(title,text,ico='help',kind='')=>`<div class="notice ${kind}">${icon(ico)}<div><strong>${esc(title)}</strong><p>${esc(text)}</p></div></div>`;

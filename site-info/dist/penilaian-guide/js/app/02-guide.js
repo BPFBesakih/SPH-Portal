@@ -295,7 +295,6 @@
     App.showPicked(g);
     App.tampilkanKandidat(null);
     App.saveDraft();
-    $('#draftNote').hidden = false;
   }
 
   /**

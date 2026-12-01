@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {restockCandidates,displayRefillCandidates,paymentSummary,saleProductOptions,stockActions,totalStock,todaySalesSummary,LOW_STOCK_LIMIT,PAYMENT_METHODS} from '../public/merchandise.js';
+import {restockCandidates,displayRefillCandidates,paymentSummary,saleProductOptions,saleTotal,stockActions,totalStock,todaySalesSummary,LOW_STOCK_LIMIT,PAYMENT_METHODS} from '../public/merchandise.js';
 
 const products=[
   {id:'p1',sku:'MER-001',name:'Kaos',stock_qty:12,is_active:true},
@@ -82,6 +82,14 @@ test('Catat Penjualan: hanya stok display yang bisa dipilih; display habis tapi 
   assert.match(html,/Kaos — Rp90\.000 \(display 3 · gudang 10\)/);assert.match(html,/Gelang — Rp10\.000 \(display 2\)/);
   assert.match(html,/<optgroup label="Display habis — pindahkan dari gudang dulu"><option value="b" disabled>Topi \(gudang 4\)<\/option><\/optgroup>/);
   assert.doesNotMatch(html,/Stiker/);
+});
+test('Catat Penjualan: total sementara hanya dari baris yang lengkap',()=>{
+  const items=[{id:'a',sell_price:90000},{id:'d',sell_price:10000}];
+  assert.deepEqual(saleTotal([{product_id:'a',quantity:'2'},{product_id:'d',quantity:'3'}],items),{total:210000,count:5,complete:true});
+  assert.deepEqual(saleTotal([{product_id:'',quantity:'1'}],items),{total:0,count:0,complete:false},'"Pilih barang…" belum dihitung');
+  assert.deepEqual(saleTotal([{product_id:'a',quantity:'1'},{product_id:'',quantity:'1'}],items),{total:90000,count:1,complete:false});
+  assert.deepEqual(saleTotal([{product_id:'a',quantity:'0'},{product_id:'zz',quantity:'1'}],items),{total:0,count:0,complete:false},'jumlah 0 dan barang tak dikenal diabaikan');
+  assert.equal(saleTotal([],items).complete,false);
 });
 test('pilihan Catat stok: bawaan barang masuk ke gudang; hitung gudang dulu bila belum',()=>{
   const values=(p,adjust=false)=>stockActions(p,adjust).map(a=>a.value);

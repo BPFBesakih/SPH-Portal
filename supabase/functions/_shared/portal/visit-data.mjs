@@ -1469,8 +1469,13 @@ export async function visitReport(db, jenis, anchor, nowMs = Date.now()) {
   }
   const sebelumnya = sumFigures(previous);
   if (jenis === 'bulan') sebelumnya.layak = await previousRewardCount(db, previous, prevFrom, prevTo, until);
+  const guestSnapshot = await one(db, 'SELECT count(*) AS jumlah,coalesce(sum(row_version),0) AS versi FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=?', from, sampai);
   return {
     ...await overviewOf(db, from, sampai, period, jenis === 'bulan'),
+    rincian_laporan: {
+      jumlah: Number(guestSnapshot.jumlah),
+      versi: Number(guestSnapshot.versi)
+    },
     laporan: {
       jenis,
       from,

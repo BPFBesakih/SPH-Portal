@@ -13,6 +13,7 @@ import {resolve} from 'node:path';
 import {openDb,insert,one,all,tx,now} from '../lib/db.mjs';
 import {seedPermissions,digest,hashPasswordSync} from '../lib/auth.mjs';
 import {visitRoutes} from '../lib/visits.mjs';
+import {guestRowsForReport} from '../public/visits.js';
 import {ingestGuideEvaluations,visitOverview,visitReport,nilaiAkhirOf} from '../lib/visit-data.mjs';
 import {admitGuideForm,submitGuideForm,guideFormReceipt,guideFormContext,checkGuestReportItem,recordGuideFormResult} from '../lib/guide-form.mjs';
 import {handleGuideForm} from '../site-info/lib/guide-form.mjs';
@@ -49,6 +50,32 @@ function fixture(t){
  const decide=(id,action,extra={})=>{const r=report(id);return route(pengelola,'guest-reports/decide','POST',{id,row_version:Number(r.row_version),action,...extra});};
  return {db,pengelola,pimpinan,link,petugas,route,laporan,komplain,submit,deliveries,report,decide};
 }
+
+test('ekspor memeriksa seluruh halaman beserta versi keputusan sebelum menghasilkan Excel',async t=>{
+ const f=fixture(t),item=f.laporan();
+ f.submit({laporan:[item]});
+ const cols=all(f.db,'PRAGMA table_info(visit_guest_reports)').map(c=>c.name);
+ const clone=f.db.prepare(`INSERT INTO visit_guest_reports (${cols.join(',')}) SELECT ${cols.map(c=>c==='id'?'?':c).join(',')} FROM visit_guest_reports WHERE id=?`);
+ tx(f.db,()=>{for(let n=0;n<500;n++)clone.run(crypto.randomUUID(),item.evaluationId);});
+ const report=visitReport(f.db,'hari','2026-10-10',T(10,18));
+ const offsets=[];
+ const read=async path=>{
+  const query=new URL(path,'https://portal.test').searchParams;
+  offsets.push(Number(query.get('offset')));
+  return f.route(f.pimpinan,'guest-reports','GET',{},query.toString());
+ };
+ const rows=await guestRowsForReport(report,read);
+ assert.equal(rows.length,501);
+ assert.equal(new Set(rows.map(r=>r.id)).size,501);
+ assert.deepEqual(offsets,[0,500]);
+ assert(rows.every(r=>r.wisatawan===null));
+ await assert.rejects(guestRowsForReport(report,async path=>{
+  if(new URL(path,'https://portal.test').searchParams.get('offset')==='500')throw new Error('Koneksi terputus');
+  return read(path);
+ }),/Koneksi terputus/);
+ f.db.prepare('UPDATE visit_guest_reports SET row_version=row_version+1 WHERE id=?').run(item.evaluationId);
+ await assert.rejects(guestRowsForReport(report,read),/Muat ulang/);
+});
 
 test('konteks formulir pos membawa daftar review negatif & komplain; potongan bawaan tidak dikirim',t=>{
  const f=fixture(t),k=guideFormContext(f.db,{pos:3,label:'Pos 3'}).penilaian;

@@ -15,6 +15,7 @@
     SESSION_BUSY: 'Permintaan sebelumnya masih diproses. Coba lagi sebentar.',
     INVALID_REQUEST: 'Periksa kembali isian Anda.',
     FORBIDDEN: 'Permintaan tidak diizinkan. Muat ulang halaman lalu coba kembali.',
+    PASSWORD_COMPROMISED: 'Password ini pernah ditemukan dalam kebocoran data. Pilih password lain.',
     PASSWORD_REJECTED: 'Password saat ini tidak cocok atau password baru belum memenuhi ketentuan. Silakan isi kembali.',
     PASSWORD_UPDATE_INCOMPLETE: 'Perubahan belum dapat dikonfirmasi. Coba masuk dengan password baru. Jika tetap gagal, hubungi administrator.',
     AUTH_UNAVAILABLE: 'Layanan akun belum dapat dihubungi. Coba lagi nanti.',
