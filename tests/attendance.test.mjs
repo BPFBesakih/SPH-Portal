@@ -12,7 +12,7 @@ import {attendanceRoutes} from '../lib/attendance.mjs';
 import {attendanceFormRequest,attendanceFormLimits,runAttendanceRetention,attendanceSubmitted,attendanceRetentionDue} from '../lib/attendance-form.mjs';
 import {localAttendancePhotos} from '../lib/attendance-photos.mjs';
 import {attendanceRules,witaDate,shiftDay,distanceMeters,matchPoint,jumped,dayStatus,buildRecap,signatureMessage,cleanPublicKey,keyThumbprint,verifySignature,parseFlags,checkoutHoursFor,withinCheckout} from '../lib/attendance-rules.mjs';
-import {nightShiftPositions} from '../lib/attendance-schedule.mjs';
+import {nightShiftPositions,loadFixedSchedules,arrivalTiming} from '../lib/attendance-schedule.mjs';
 import {createGpsWindow} from '../public/absen/absen-core.js';
 import {createApp} from '../server.mjs';
 
@@ -885,7 +885,47 @@ test('keterangan telat mengikuti batas WITA, jam masuk efektif dan jadwal pada t
  assert.equal(await status(),null);
  run(f.db,'DELETE FROM attendance_schedule_holidays WHERE work_date=?',day);
  run(f.db,"UPDATE positions SET code='BPB_S_P056' WHERE id=?",f.positions.staff.id);
- assert.equal(await status(),null);
+ // Posisi beracuan shift: jadwal tetap tidak berlaku, shift diperkirakan dari jam pulang 16.00
+ // (50001 07.00–15.00 lebih dekat daripada 50002 10.00–18.00). Jam masuk efektif 08.15.59.
+ assert.deepEqual(await status(),{late:true,minutes:75,start_time:'07:00',late_time:'07:16',estimated:true,
+  shift_code:'50001',shift_name:'Sekretariat Umum Shift 1',end_time:'15:00',end_day_offset:0,
+  target_minutes:480,worked_minutes:465,short_minutes:15});
+});
+test('shift perkiraan dari jam pulang untuk pegawai beracuan shift (keputusan 2 Des 2026)',t=>{
+ const f=fixture(t),day='2026-11-24',next=shiftDay(day,1);
+ const placeAt=(code,name)=>{
+  const position=insert(f.db,'positions',{code,name,org_unit_id:f.units.office.id,is_active:1});
+  const worker=insert(f.db,'employees',{employee_no:'FX-'+code,full_name:name+' Fiktif',employment_status:'Tetap',joined_on:'2020-01-01',is_active:1});
+  insert(f.db,'employee_placements',{employee_id:worker.id,position_id:position.id,supervisor_employee_id:f.e.boss.id,valid_from:'2020-01-01',is_primary:1});
+  return worker.id;
+ };
+ const ticket=placeAt('BPB_OP_P066','Staf Penjualan Tiket'),parking=placeAt('BPB_OP_P070','Staf Parkir'),guard=placeAt('BPB_PLK_P074','Staf Keamanan');
+ const calendar=loadFixedSchedules(f.db,day,next);
+ const at=(date,clock)=>new Date(wita(date,clock)).toISOString();
+ const timing=(id,inClock,outClock,outDay=day)=>arrivalTiming(calendar,id,day,at(day,inClock),outClock&&at(outDay,outClock));
+ const brief=x=>x&&[x.shift_code,x.late,x.minutes,x.target_minutes,x.worked_minutes,x.short_minutes];
+ // Masuk 09.30: shift dipilih dari jam pulang.
+ assert.deepEqual(brief(timing(ticket,'09:30','12:00')),['22003',true,150,300,150,150]);
+ assert.deepEqual(brief(timing(ticket,'09:30','15:00')),['22001',true,150,480,330,150]);
+ assert.deepEqual(brief(timing(ticket,'09:30','16:30')),['22002',false,0,480,420,60]);
+ assert.deepEqual(brief(timing(ticket,'09:30','18:00')),['22002',false,0,480,510,0]);
+ // 22002 (10–18) dan 22004 (13–18) selesai bersamaan: jam masuk menentukan.
+ assert.deepEqual(brief(timing(ticket,'13:05','18:00')),['22004',false,0,300,295,5]);
+ // Batas terlambat menit ke-16 dari jam mulai shift perkiraan.
+ assert.deepEqual(brief(timing(ticket,'10:15','18:00')),['22002',false,0,480,465,15]);
+ assert.deepEqual(brief(timing(ticket,'10:16','18:00')),['22002',true,16,480,464,16]);
+ // Tepat di tengah 12.00 dan 15.00 dengan jam mulai sama: shift yang lebih panjang.
+ assert.deepEqual(brief(timing(parking,'07:00','13:30')),['21001',false,0,480,390,90]);
+ // Keamanan: target mengikuti panjang shift; shift malam selesai esok hari.
+ assert.deepEqual(brief(timing(guard,'15:00','22:00')),['30002',false,0,420,420,0]);
+ assert.deepEqual(brief(timing(guard,'22:00','07:00',next)),['30003',false,0,540,540,0]);
+ // Jam dan panjang sama persis (30001 dan 70000): kode terkecil.
+ assert.equal(timing(guard,'07:00','15:00').shift_code,'30001');
+ // Tanpa jam pulang: shift tidak diperkirakan.
+ assert.equal(timing(ticket,'09:30',null),null);
+ assert.equal(arrivalTiming(calendar,ticket,day,at(day,'09:30')),null);
+ // Posisi tanpa acuan shift tetap tanpa keterangan.
+ assert.equal(arrivalTiming(calendar,f.e.guard.id,day,at(day,'09:30'),at(day,'18:00')),null);
 });
 test('master shift SQLite sama dengan migrasi dan mengikuti jawaban SDM 26 Nov 2026',t=>{
  const f=fixture(t);

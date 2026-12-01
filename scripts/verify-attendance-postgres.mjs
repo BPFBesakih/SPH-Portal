@@ -602,5 +602,24 @@ try{
     assert.equal((await portal(manager,`attendance/recap/${person.id}`,'GET',{},`from=${day}&to=${day}`)).days[0].status,'HADIR');
     assert.deepEqual(await flags(),[]);
   });
+  await check('patched gateway: shift-reference staff get an estimated shift from the check-out time',async()=>{
+    const position=await one(db,"SELECT id FROM positions WHERE code='BPB_OP_P066'");
+    const person=await insert(db,'employees',{employee_no:'ABS-tiket',full_name:'Petugas Tiket Uji',employment_status:'Tetap',is_active:1,joined_on:'2020-01-01'});
+    await insert(db,'employee_placements',{employee_id:person.id,position_id:position.id,supervisor_employee_id:people.boss.id,valid_from:'2020-01-01',is_primary:1});
+    const day=witaDate(Date.now()-3*86400000),at=time=>new Date(Date.parse(`${day}T${time}:00+08:00`)).toISOString();
+    const event=(kind,time)=>insert(db,'attendance_events',{employee_id:person.id,device_id:device.id,kind,recorded_at:at(time),work_date:day,client_key:randomUUID(),...POINT,accuracy_m:10,within_point:1,
+      photo_mime:'image/jpeg',photo_size:jpeg.length,photo_checksum:'0'.repeat(64),photo_deleted_at:at(time)});
+    await event('IN','09:30');
+    const timing=async()=>(await portal(manager,`attendance/recap/${person.id}`,'GET',{},`from=${day}&to=${day}`)).days[0].timing;
+    assert.equal(await timing(),null,'tanpa jam pulang, shift tidak diperkirakan');
+    await event('OUT','15:00');
+    assert.deepEqual(await timing(),{late:true,minutes:150,start_time:'07:00',late_time:'07:16',estimated:true,
+      shift_code:'22001',shift_name:'Ops. Kunjungan Shift 1',end_time:'15:00',end_day_offset:0,target_minutes:480,worked_minutes:330,short_minutes:150});
+    await portal(manager,'attendance/corrections','POST',{employee_id:person.id,work_date:day,out_at:at('18:00'),reason:'Jam pulang dikonfirmasi'});
+    const detail=await portal(manager,'attendance/recap','GET',{},`from=${day}&to=${day}&detail=1`);
+    const row=detail.employees.find(r=>r.employee.id===person.id).days[0].timing;
+    assert.deepEqual([row.shift_code,row.late,row.short_minutes],['22002',false,0]);
+    assert.deepEqual(await timing(),row);
+  });
   console.log(`${checks} attendance PostgreSQL checks passed.`);
 }finally{globalThis.fetch=realFetch;globalThis.Deno=priorDeno;globalThis.EdgeRuntime=priorRuntime;delete globalThis.__attendanceFixture;await pg.close();}

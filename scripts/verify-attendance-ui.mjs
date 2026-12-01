@@ -548,6 +548,12 @@ try{
    [guard,'2026-11-23','2026-11-23T00:20:00.000Z']])
    insert(db,'attendance_events',{employee_id:who.id,kind:'IN',recorded_at:at,work_date:day,device_id:device.id,client_key:crypto.randomUUID(),latitude:-8.3741,longitude:115.4512,accuracy_m:8,
     point_id:point.id,point_name:point.name,distance_m:0,within_point:1,photo_mime:'image/jpeg',photo_size:1000,photo_checksum:'0'.repeat(64),photo_deleted_at:at,flags:'[]'});
+  // Petugas beracuan shift (Kunjungan): shift diperkirakan dari jam pulang. Masuk 09.30, pulang 15.00
+  // → Shift 1 07.00–15.00: terlambat 150 menit, kerja 5 jam 30 menit, kurang 150 menit dari 8 jam.
+  const ticket=employee('UJI-004','Petugas Tiket Uji',position('BPB_OP_P066','Staf Penjualan Tiket Uji',post),head);
+  for(const [kind,at] of [['IN','2026-11-23T01:30:00.000Z'],['OUT','2026-11-23T07:00:00.000Z']])
+   insert(db,'attendance_events',{employee_id:ticket.id,kind,recorded_at:at,work_date:'2026-11-23',device_id:device.id,client_key:crypto.randomUUID(),latitude:-8.3741,longitude:115.4512,accuracy_m:8,
+    point_id:point.id,point_name:point.name,distance_m:0,within_point:1,photo_mime:'image/jpeg',photo_size:1000,photo_checksum:'0'.repeat(64),photo_deleted_at:at,flags:'[]'});
   await portal.locator('[data-att-field=from]').fill('2026-11-23');await portal.locator('[data-att-field=to]').fill('2026-11-24');
   await Promise.all([portal.waitForResponse(r=>r.url().includes('attendance/recap?from=2026-11-23&to=2026-11-24')),portal.locator('[data-att=apply]').click()]);
   const [lateDownload]=await Promise.all([portal.waitForEvent('download'),portal.locator('[data-att=export]').click()]);
@@ -558,6 +564,18 @@ try{
   assert.deepEqual(counts(summaryFor('Petugas Uji Satu')),['Belum dapat dinilai',undefined,undefined]);
   assert.deepEqual(xlsxRows(lateFile,2).filter(r=>r.Nama==='Kepala Uji').map(r=>r['Ketepatan masuk']).sort(),
    ['Terlambat 1 jam 5 menit dari jam masuk 08.00 WITA','Terlambat 20 menit dari jam masuk 08.00 WITA']);
+  const shiftCounts=row=>[row['Hari terlambat'],row['Menit terlambat'],row['Hari kurang jam'],row['Menit kurang jam']];
+  assert.deepEqual(shiftCounts(summaryFor('Petugas Tiket Uji')),[1,150,1,150]);
+  assert.deepEqual(shiftCounts(summaryFor('Kepala Uji')).slice(2),[undefined,undefined],'jadwal tetap tanpa kurang jam');
+  const ticketDay=xlsxRows(lateFile,2).find(r=>r.Nama==='Petugas Tiket Uji'&&r['Shift perkiraan']);
+  assert.deepEqual([ticketDay['Shift perkiraan'],ticketDay['Ketepatan masuk'],ticketDay['Kurang jam (menit)']],
+   ['Ops. Kunjungan Shift 1 (07.00–15.00)','Terlambat 2 jam 30 menit dari jam masuk 07.00 WITA',150]);
+  await portal.locator('#attendance-content [data-att=detail]',{hasText:'Petugas Tiket Uji'}).click();
+  const shiftDialog=dialog();
+  await shiftDialog.getByText('Perkiraan: Ops. Kunjungan Shift 1 (07.00–15.00)').waitFor();
+  await shiftDialog.getByText('Kurang 2 jam 30 menit dari 8 jam').waitFor();
+  await shot(portal,'portal-rekap-shift-perkiraan');
+  await shiftDialog.locator('[data-close]').first().click();
   assert.deepEqual(await portal.evaluate(()=>window.__csp),[],'tanpa pelanggaran CSP (Leaflet, QR, selfie blob)');
   assert.deepEqual(errors,[]);
  });
