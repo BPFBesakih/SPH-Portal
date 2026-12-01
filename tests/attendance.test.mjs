@@ -365,7 +365,7 @@ test('only the direct supervisor can check someone else in, from the supervisor�
  insert(f.db,'employee_placements',{employee_id:f.e.guard2.id,position_id:f.positions.guard.id,supervisor_employee_id:f.e.staff.id,valid_from:'2020-01-01',is_primary:1});
  await assert.rejects(submit(f,supervisor,submission(f.e.guard2),at('08:10')),refused);
  // Hak diperiksa ulang saat absen dicatat: atasan berganti selagi selfie diunggah → ditolak, selfie dibuang.
- const moving=submission(f.e.guard);
+ const moving=submission(f.e.guard,'OUT');
  f.photos.onPut=()=>{run(f.db,'UPDATE employee_placements SET supervisor_employee_id=? WHERE employee_id=?',f.e.boss.id,f.e.guard.id);};
  await assert.rejects(submit(f,supervisor,moving,at('08:15')),refused);
  f.photos.onPut=null;
@@ -465,6 +465,92 @@ test('check-in and check-out: inside the point, paired by the server, selfie sto
  assert.equal(rows[0].photo_size,jpeg.length);assert.match(rows[0].photo_checksum,/^[a-f0-9]{64}$/);
  assert.equal(f.photos.files.get(rows[0].photo_storage_key).length,jpeg.length);
  assert.equal(one(f.db,'SELECT last_seen_at FROM attendance_devices WHERE id=?',device.id).last_seen_at,new Date(outAt).toISOString());
+});
+test('order (1 Des 2026): MASUK once per work day, PULANG only after MASUK and only once; refusals never upload a selfie',async t=>{
+ const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard}),boss=await registerDevice(f,{owner:f.e.staff});await addPoint(f);
+ const day=shiftDay(today(),-3),next=shiftDay(day,1),at=(d,c)=>wita(d,c);
+ const status=async(nowMs,phone=device)=>f.form('person',await sign(phone,'person',{employee_id:f.e.guard.id},nowMs),{nowMs});
+ const check=async(kind,nowMs)=>f.form('check-location',await sign(device,'check-location',{employee_id:f.e.guard.id,kind,location:submission(f.e.guard).location},nowMs),{nowMs});
+ const uploads=()=>f.photos.log.filter(([op])=>op==='put').length;
+ const view=s=>[s.state,s.allowed.IN,s.allowed.OUT,s.suggested,s.checked_out];
+ // Belum masuk: hanya MASUK. PULANG ditolak di cek lokasi dan saat dikirim, sebelum selfie diunggah.
+ assert.deepEqual(view(await status(at(day,'07:00'))),['NONE',true,false,'IN',false]);
+ await assert.rejects(check('OUT',at(day,'07:00')),errorWith(409,'NOT_CHECKED_IN'));
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),at(day,'07:00')),errorWith(409,'NOT_CHECKED_IN'));
+ assert.deepEqual(await check('IN',at(day,'07:00')),{allowed:true});
+ assert.equal(uploads(),0);
+ const entry=await submit(f,device,submission(f.e.guard),at(day,'07:55'));
+ // Sudah masuk: hanya PULANG. MASUK kedua ditolak, juga dengan konfirmasi dari halaman lama dan dari HP atasan.
+ const open=await status(at(day,'09:00'));
+ assert.deepEqual([...view(open),open.open_since],['OPEN',false,true,'OUT',false,new Date(at(day,'07:55')).toISOString()]);
+ await assert.rejects(check('IN',at(day,'09:00')),errorWith(409,'ALREADY_CHECKED_IN'));
+ await assert.rejects(submit(f,device,submission(f.e.guard,'IN',{confirmed_order:true}),at(day,'09:00')),errorWith(409,'ALREADY_CHECKED_IN'));
+ await assert.rejects(submit(f,boss,submission(f.e.guard),at(day,'09:05')),errorWith(409,'ALREADY_CHECKED_IN'));
+ assert.equal(uploads(),1);
+ const exit=await submit(f,device,submission(f.e.guard,'OUT'),at(day,'16:05'));
+ assert.equal(one(f.db,'SELECT pair_event_id FROM attendance_events WHERE id=?',exit.event_id).pair_event_id,entry.event_id);
+ // Sudah pulang: hari itu selesai. PULANG kedua dan MASUK lagi sama-sama ditolak.
+ assert.deepEqual(view(await status(at(day,'17:00'))),['DONE',false,false,'IN',true]);
+ assert.deepEqual(view(await status(at(day,'17:00'),boss)),['DONE',false,false,'IN',true],'atasan melihat keadaan yang sama');
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),at(day,'17:00')),errorWith(409,'ALREADY_CHECKED_OUT'));
+ await assert.rejects(submit(f,device,submission(f.e.guard),at(day,'18:00')),errorWith(409,'ALREADY_CHECKED_IN'));
+ assert.equal(uploads(),2);
+ // Kiriman ulang absen yang sudah tercatat tetap dikenali (balasan hilang), bukan ditolak.
+ const replay=await submit(f,device,{...submission(f.e.guard),client_key:one(f.db,'SELECT client_key FROM attendance_events WHERE id=?',entry.event_id).client_key},at(day,'18:01'));
+ assert.deepEqual([replay.event_id,replay.duplicate],[entry.event_id,true]);
+ // Tanggal kerja berikutnya: MASUK lagi.
+ assert.deepEqual(view(await status(at(next,'07:00'))),['NONE',true,false,'IN',false]);
+ // Lewat 16 jam tanpa pulang: PULANG ditolak (atasan mencatat jam pulang), MASUK tetap sekali sehari.
+ await submit(f,device,submission(f.e.guard),at(next,'07:00'));
+ assert.deepEqual(view(await status(at(next,'23:30'))),['DONE',false,false,'IN',false]);
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),at(next,'23:30')),errorWith(409,'CHECKOUT_EXPIRED'));
+ await assert.rejects(submit(f,device,submission(f.e.guard),at(next,'23:31')),errorWith(409,'ALREADY_CHECKED_IN'));
+ assert.equal(one(f.db,'SELECT count(*) n FROM attendance_events').n,3);
+});
+test('order: night shift closes yesterday’s session; corrections by the supervisor count as check-in, check-out, or a voided check-in',async t=>{
+ const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard});await addPoint(f);
+ const status=async nowMs=>f.form('person',await sign(device,'person',{employee_id:f.e.guard.id},nowMs),{nowMs});
+ const correct=body=>f.route(f.users.staff,'corrections','POST',{employee_id:f.e.guard.id,reason:'Koreksi uji',...body});
+ // Shift malam: masuk 21.00, sesudah tengah malam hanya PULANG; pulangnya ikut tanggal masuk.
+ const night=shiftDay(today(),-5),morning=shiftDay(night,1);
+ await submit(f,device,submission(f.e.guard),wita(night,'21:00'));
+ const early=await status(wita(morning,'05:00'));
+ assert.deepEqual([early.state,early.allowed,early.open_since],['OPEN',{IN:false,OUT:true},new Date(wita(night,'21:00')).toISOString()]);
+ await assert.rejects(submit(f,device,submission(f.e.guard),wita(morning,'05:10')),errorWith(409,'ALREADY_CHECKED_IN'),'sesi kemarin masih terbuka');
+ assert.equal((await submit(f,device,submission(f.e.guard,'OUT'),wita(morning,'05:30'))).work_date,night);
+ assert.equal((await submit(f,device,submission(f.e.guard),wita(morning,'21:00'))).work_date,morning,'masuk lagi pada tanggal kerja baru');
+ // Lupa absen masuk: atasan langsung mencatat jam masuk hari itu, lalu pegawai bisa absen pulang.
+ const forgot=shiftDay(today(),-2);
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),wita(forgot,'16:00')),errorWith(409,'NOT_CHECKED_IN'));
+ await correct({work_date:forgot,in_at:new Date(wita(forgot,'08:00')).toISOString()});
+ const corrected=await status(wita(forgot,'16:00'));
+ assert.deepEqual([corrected.state,corrected.allowed,corrected.open_since],['OPEN',{IN:false,OUT:true},new Date(wita(forgot,'08:00')).toISOString()]);
+ await assert.rejects(submit(f,device,submission(f.e.guard),wita(forgot,'16:01')),errorWith(409,'ALREADY_CHECKED_IN'),'jam masuk koreksi dihitung sudah masuk');
+ const out=await submit(f,device,submission(f.e.guard,'OUT'),wita(forgot,'16:02'));
+ const row=one(f.db,'SELECT work_date,pair_event_id,flags FROM attendance_events WHERE id=?',out.event_id);
+ assert.deepEqual([row.work_date,row.pair_event_id,parseFlags(row.flags).includes('TANPA_MASUK')],[forgot,null,false]);
+ const recap=await f.route(f.users.manager,`recap/${f.e.guard.id}`,'GET',{},`from=${forgot}&to=${forgot}`);
+ assert.deepEqual([recap.days[0].status,recap.days[0].minutes,recap.days[0].flags.includes('TANPA_MASUK')],['HADIR',482,false]);
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),wita(forgot,'16:30')),errorWith(409,'ALREADY_CHECKED_OUT'));
+ // Jam pulang dicatat atasan selagi sesi masih terbuka: PULANG dari HP tidak dibutuhkan lagi.
+ const left=shiftDay(today(),-1);
+ await submit(f,device,submission(f.e.guard),wita(left,'08:00'));
+ await correct({work_date:left,out_at:new Date(wita(left,'12:00')).toISOString()});
+ assert.deepEqual((await status(wita(left,'13:00'))).allowed,{IN:false,OUT:false});
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT'),wita(left,'13:00')),errorWith(409,'ALREADY_CHECKED_OUT'));
+ // MASUK salah nama yang disisihkan atasan tidak dihitung: orangnya bisa absen MASUK sendiri.
+ const wrong=await submit(f,device,submission(f.e.guard),wita(today(),'00:01'));
+ await correct({work_date:today(),void_event_id:wrong.event_id});
+ assert.deepEqual((await status(wita(today(),'00:02'))).allowed,{IN:true,OUT:false});
+ assert.equal((await submit(f,device,submission(f.e.guard),wita(today(),'00:03'))).kind,'IN');
+});
+test('order is checked again under the per-employee lock: two phones sending MASUK together record only one',async t=>{
+ const f=fixture(t),own=await registerDevice(f,{owner:f.e.guard}),boss=await registerDevice(f,{owner:f.e.staff});await addPoint(f);
+ const at=wita(yesterday(),'07:58');
+ f.photos.onPut=async()=>{f.photos.onPut=null;await submit(f,own,submission(f.e.guard),at);};
+ await assert.rejects(submit(f,boss,submission(f.e.guard),at+1000),errorWith(409,'ALREADY_CHECKED_IN'));
+ assert.deepEqual(f.photos.log.map(([op])=>op),['put','put','discard'],'selfie yang kalah dibuang');
+ assert.deepEqual(all(f.db,'SELECT device_id FROM attendance_events').map(r=>r.device_id),[own.id]);
 });
 test('a voided checkout releases its check-in for a replacement without changing either raw checkout',async t=>{
  const f=fixture(t),person=f.e.guard,device=await registerDevice(f,{owner:person});
@@ -566,7 +652,7 @@ test('keterangan telat mengikuti batas WITA, jam masuk efektif dan jadwal pada t
  const context=await f.form('context',await sign(device,'context',{},arrival),{nowMs:arrival});
  assert.deepEqual(context.history[0].timing,late);
  const repeated=submission(staff,'IN',{confirmed_order:true});
- assert.equal((await submit(f,device,repeated,arrival+3600000)).timing,null);
+ await assert.rejects(submit(f,device,repeated,arrival+3600000),errorWith(409,'ALREADY_CHECKED_IN'),'MASUK hanya sekali sehari, juga dengan konfirmasi halaman lama');
  await f.route(f.users.manager,'corrections','POST',{employee_id:staff.id,work_date:day,
   in_at:new Date(wita(day,'08:15')+59000).toISOString(),reason:'Jam masuk dikonfirmasi'});
  assert.equal((await status()).late,false);
@@ -678,11 +764,11 @@ test('outside access is explicit per employee, applies to both directions, and c
  }
  await access(f.users.manager,f.e.staff,true,0);
  await assert.rejects(check(f.e.guard,far),errorWith(403,'OUTSIDE_FORBIDDEN'));
- for(const kind of ['IN','OUT']){
-  for(const reason of [undefined,{reason:'DINAS_LUAR'},outside,{reason:'LAINNYA',note:'Alasan uji'}]){
-   await assert.rejects(submit(f,device,submission(f.e.guard,kind,{location:far,outside:reason})),errorWith(403,'OUTSIDE_FORBIDDEN'));
-  }
+ for(const reason of [undefined,{reason:'DINAS_LUAR'},outside,{reason:'LAINNYA',note:'Alasan uji'}]){
+  await assert.rejects(submit(f,device,submission(f.e.guard,'IN',{location:far,outside:reason})),errorWith(403,'OUTSIDE_FORBIDDEN'));
  }
+ // PULANG sebelum MASUK ditolak lebih dulu karena urutannya, di mana pun lokasinya.
+ await assert.rejects(submit(f,device,submission(f.e.guard,'OUT',{location:far})),errorWith(409,'NOT_CHECKED_IN'));
  assert.equal(f.photos.log.length,0);assert.equal(one(f.db,'SELECT count(*) n FROM attendance_events').n,0);
  await assert.rejects(access(f.users.manager,f.e.guard,true,0),errorWith(409));
  await access(f.users.manager,f.e.guard,true,1);
@@ -723,7 +809,7 @@ test('existing installations preserve earlier reasons when permitting the system
   assert.equal(upgraded.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
  }finally{upgraded.close();}
 });
-test('flags: no point yet, weak GPS, impossible jump, check-out without check-in; a supervisor checking in the team is not flagged as crowded',async t=>{
+test('flags: no point yet, weak GPS, impossible jump; check-out without check-in is refused; a supervisor checking in the team is not flagged as crowded',async t=>{
  const f=fixture(t),device=await registerDevice(f,{owner:f.e.staff}),own=await registerDevice(f,{owner:f.e.other});
  const day=yesterday(),at=c=>wita(day,c);
  const outside={reason:'DINAS_LUAR'};
@@ -737,10 +823,13 @@ test('flags: no point yet, weak GPS, impossible jump, check-out without check-in
  assert.equal(one(f.db,'SELECT outside_reason FROM attendance_events WHERE id=?',r2.event_id).outside_reason,'IZIN_LUAR_AREA','isian alasan dari klien lama diabaikan');
  assert(parseFlags(one(f.db,'SELECT flags FROM attendance_events WHERE id=?',r2.event_id).flags).includes('LOKASI_MELOMPAT'));
  // Atasan mengabsenkan dirinya dan tiga bawahan langsung dalam 10 menit: tidak ada tanda ramai.
- const team=[];for(const [i,e] of [f.e.staff,f.e.guard2,f.e.thl,f.e.guard].entries())team.push(await submit(f,device,submission(e),at(`08:0${i}`)));
+ // Hari sebelumnya, karena Petugas Fiktif sudah masuk dan pulang pada `day`.
+ const before=c=>wita(shiftDay(day,-1),c);
+ const team=[];for(const [i,e] of [f.e.staff,f.e.guard2,f.e.thl,f.e.guard].entries())team.push(await submit(f,device,submission(e),before(`08:0${i}`)));
  for(const r of team)assert(!parseFlags(one(f.db,'SELECT flags FROM attendance_events WHERE id=?',r.event_id).flags).includes('HP_PRIBADI_RAMAI'),r.employee.name);
- const r4=await submit(f,own,submission(f.e.other,'OUT'),at('17:00'));
- assert(parseFlags(one(f.db,'SELECT flags FROM attendance_events WHERE id=?',r4.event_id).flags).includes('TANPA_MASUK'));
+ // Sejak 1 Des 2026 PULANG tanpa MASUK ditolak, jadi tanda TANPA_MASUK tidak dibuat lagi.
+ await assert.rejects(submit(f,own,submission(f.e.other,'OUT'),at('17:00')),errorWith(409,'NOT_CHECKED_IN'));
+ assert.equal(one(f.db,'SELECT count(*) n FROM attendance_events WHERE employee_id=?',f.e.other.id).n,0);
 });
 test('submission checks: camera JPEG only, fresh selfie and location, size limit',async t=>{
  const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard}),base=submission(f.e.guard);

@@ -337,6 +337,8 @@ try{
   await page.locator('.person .name',{hasText:'Petugas Uji Satu'}).waitFor();
   await page.locator('.status',{hasText:'Sudah absen masuk pukul'}).waitFor();
   assert.equal(await page.locator('[data-action=kind][data-kind=OUT]').getAttribute('class'),'suggested','PULANG disarankan karena sudah diabsenkan masuk oleh atasannya');
+  assert(await page.locator('[data-action=kind][data-kind=IN]').isDisabled(),'MASUK hanya sekali sehari');
+  assert.equal(await page.locator('[data-action=kind][data-kind=IN] small').textContent(),'Sudah tercatat');
   assert.equal(await page.locator('[data-action=pick]').count(),0,'tanpa tombol absen untuk orang lain');
   await shot(page,'hp-pemilik-tanpa-bawahan');
   await own.setGeolocation({latitude:-8.3700,longitude:115.4512,accuracy:10});
@@ -347,6 +349,42 @@ try{
   assert.equal(await page.locator('[data-action=pick]').count(),0);
   assert.deepEqual(await page.evaluate(()=>window.__csp),[]);
   await own.close();
+ });
+ await check('order on the phone: MASUK once a day, PULANG only after MASUK; a change made elsewhere is refused before the camera',async()=>{
+  // HP atasan kembali ke pemiliknya, Kepala Uji, yang belum absen hari ini.
+  await phone.setGeolocation({latitude:-8.37412,longitude:115.45121,accuracy:8});
+  await hp.reload();await hp.locator('.person .name',{hasText:'Kepala Uji'}).waitFor();
+  await hp.locator('.status',{hasText:'Belum absen masuk hari ini.'}).waitFor();
+  const button=kind=>hp.locator(`[data-action=kind][data-kind=${kind}]`);
+  assert.deepEqual([await button('IN').isEnabled(),await button('OUT').isDisabled(),await button('OUT').locator('small').textContent()],[true,true,'Sesudah masuk']);
+  // Selagi layar ini terbuka, jam masuk Kepala Uji dicatat atasan di portal (lupa absen masuk).
+  const day=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+  insert(db,'attendance_corrections',{employee_id:head.id,work_date:day,in_at:new Date(Date.now()-60000).toISOString(),reason:'Uji urutan absen',created_by:user.id});
+  const kinds=[];const keepKind=req=>{if(req.url().endsWith('/api/attendance-form/check-location'))kinds.push(JSON.parse(JSON.parse(req.postData()).payload).kind);};
+  hp.on('request',keepKind);
+  await hp.evaluate(()=>{window.__orderCameraCalls=0;const devices=navigator.mediaDevices,open=devices.getUserMedia.bind(devices);window.__orderGetUserMedia=open;devices.getUserMedia=constraints=>{window.__orderCameraCalls++;return open(constraints);};});
+  await button('IN').click();await screen('Absen tidak dicatat');
+  assert.match(await hp.locator('.status.warn').textContent(),/Absen MASUK sudah tercatat dan belum pulang/);
+  assert.equal(await hp.evaluate(()=>window.__orderCameraCalls),0,'kamera tidak dibuka');
+  await shot(hp,'hp-urutan-ditolak');
+  await hp.getByRole('button',{name:'Lihat status terbaru'}).click();
+  await hp.locator('.status',{hasText:/^Sudah absen masuk pukul \d\d\.\d\d\. Sekarang absen pulang\.$/}).waitFor();
+  assert.deepEqual([await button('IN').isDisabled(),await button('IN').locator('small').textContent(),await button('OUT').isEnabled()],[true,'Sudah tercatat',true]);
+  // PULANG sesudah jam masuk dari koreksi, lalu hari itu selesai: kedua tombol nonaktif.
+  await button('OUT').click();await screen('Selfie untuk absen PULANG');
+  await hp.evaluate(()=>{navigator.mediaDevices.getUserMedia=window.__orderGetUserMedia;});
+  await hp.locator('[data-action=shoot]:not([disabled])').click();await screen('Periksa foto absen PULANG');
+  await hp.getByRole('button',{name:'Kirim absen'}).click();
+  await hp.locator('.success .kind',{hasText:'PULANG TERCATAT'}).waitFor({timeout:20000});
+  hp.off('request',keepKind);assert.deepEqual(kinds,['IN','OUT'],'cek lokasi menyertakan MASUK/PULANG');
+  await hp.getByRole('button',{name:'Selesai'}).click();
+  await hp.locator('.status',{hasText:/^Sudah absen pulang pukul \d\d\.\d\d\. Absen hari ini selesai\.$/}).waitFor();
+  assert.deepEqual([await button('IN').isDisabled(),await button('OUT').isDisabled()],[true,true]);
+  await hp.getByText('Absen MASUK dan PULANG masing-masing hanya sekali sehari.').waitFor();
+  await shot(hp,'hp-absen-selesai');
+  const row=one(db,'SELECT kind,work_date,pair_event_id,flags FROM attendance_events WHERE employee_id=? AND work_date=?',head.id,day);
+  assert.deepEqual([row.kind,row.pair_event_id,JSON.parse(row.flags).includes('TANPA_MASUK')],['OUT',null,false]);
+  assert.deepEqual(await hp.evaluate(()=>window.__csp),[]);
  });
  await check('shared phone registered earlier: a dedicated screen, no check-ins, and re-registration as a personal phone',async()=>{
   // Portal tidak bisa membuat HP bersama lagi. Untuk meniru HP bersama lama, HP ini didaftarkan
