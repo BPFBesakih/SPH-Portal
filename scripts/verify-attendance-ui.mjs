@@ -411,6 +411,20 @@ try{
   await foreground;
   assert.equal(reloads,3);
   await hp.unroute('**/api/attendance-form/person');
+  // Muat ulang otomatis yang gagal (misalnya sinyal hilang) tidak menutup layar; status lama tetap
+  // tampil dengan catatan. Tombol Perbarui status tetap membuka layar galat dengan Coba lagi.
+  await hp.route('**/api/attendance-form/person',route=>route.abort());
+  await hp.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await hp.locator('[data-stale-status]',{hasText:'Status belum bisa diperbarui. Server belum dapat dihubungi. Coba lagi.'}).waitFor();
+  assert.deepEqual([await hp.locator('[data-person-home]').getAttribute('aria-busy'),await button('IN').isEnabled(),
+   await hp.getByRole('button',{name:'Perbarui status'}).isEnabled()],[null,true,true]);
+  await shot(hp,'hp-status-belum-diperbarui');
+  await hp.getByRole('button',{name:'Perbarui status'}).click();
+  await hp.getByRole('heading',{name:'Belum berhasil'}).waitFor();
+  await hp.unroute('**/api/attendance-form/person');
+  await hp.getByRole('button',{name:'Coba lagi'}).click();
+  await hp.locator('[data-person-home] .status',{hasText:'Belum absen masuk hari ini.'}).or(hp.locator('[data-person-home] .status',{hasText:'Absen hari ini selesai.'})).waitFor();
+  assert.equal(await hp.locator('[data-stale-status]').count(),0);
   assert.deepEqual(await hp.evaluate(()=>window.__csp),[]);
  });
  await check('shared phone registered earlier: a dedicated screen, no check-ins, and re-registration as a personal phone',async()=>{

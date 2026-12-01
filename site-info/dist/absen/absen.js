@@ -226,7 +226,7 @@ const team=()=>(S.context?.people||[]).filter(p=>p.group==='team');
 const teamHeading=()=>S.context?.indirect_reports?'Bawahan langsung dan tidak langsung':'Bawahan langsung';
 const teamAction=()=>S.context?.indirect_reports?'Absen untuk bawahan':'Absen untuk bawahan langsung';
 const choices=()=>{const d=S.context?.device;return [...(d?.owner?[d.owner]:[]),...team()];};
-async function personHome(refreshScreen=null){
+async function personHome(refreshScreen=null,quiet=false){
  const d=S.context.device;
  let status;
  try{status=await signedRequest(S.device,'person',{employee_id:S.person.id});}
@@ -236,6 +236,11 @@ async function personHome(refreshScreen=null){
   if(error.status===404){S.person=null;await home();return;}
   if(error.status===403&&code==='NOT_DIRECT_SUPERVISOR'){notAllowed(error);return;}
   if(error.status===403&&code==='SHARED_RETIRED'){retiredShared(d);return;}
+  // Muat ulang otomatis (aplikasi kembali aktif, tanggal berganti, batas pulang lewat) yang gagal
+  // karena sinyal atau server sedang sibuk tidak menutup layar: status lama tetap tampil dengan
+  // catatan. Layar galat penuh hanya untuk tombol Perbarui status dan galat lain.
+  const transient=!(error instanceof FormError)||error.status===0||error.status===429||error.status>=500;
+  if(quiet&&refreshScreen&&transient){staleStatus(refreshScreen,error);return;}
   failure(error,personHome);return;
  }
  if(refreshScreen&&!refreshScreen.isConnected)return;
@@ -282,14 +287,26 @@ async function personHome(refreshScreen=null){
  const clock=serverNow();
  const midnight=Date.parse(witaDateKey(clock+86400000)+'T00:00:00+08:00');
  const expiry=until?(Math.floor(Date.parse(until)/60000)+1)*60000:midnight;
- later(()=>{if(!document.hidden)refreshPersonHome();},Math.max(0,Math.min(midnight,expiry)-clock));
+ later(()=>{if(!document.hidden)refreshPersonHome({quiet:true});},Math.max(0,Math.min(midnight,expiry)-clock));
 }
-function refreshPersonHome(){
+// `quiet`: dimuat ulang otomatis, bukan karena tombol Perbarui status ditekan.
+function refreshPersonHome({quiet=false}={}){
  const screen=app.querySelector('[data-person-home]');
  if(!screen||screen.hasAttribute('aria-busy'))return;
  screen.setAttribute('aria-busy','true');
  screen.querySelector('[data-action="refresh-person"]').disabled=true;
- return personHome(screen);
+ return personHome(screen,quiet);
+}
+function staleStatus(screen,error){
+ screen.removeAttribute('aria-busy');
+ screen.querySelector('[data-action="refresh-person"]').disabled=false;
+ let note=screen.querySelector('[data-stale-status]');
+ if(!note){
+  note=document.createElement('div');
+  note.className='status warn';note.setAttribute('data-stale-status','');note.setAttribute('role','status');
+  screen.querySelector('.big-actions').before(note);
+ }
+ note.textContent=`Status belum bisa diperbarui. ${error instanceof FormError?error.message:'Terjadi gangguan. Coba lagi.'}`;
 }
 // Daftar nama dari `context` disaring langsung di HP.
 function pickerLists(query){
@@ -541,8 +558,8 @@ app.addEventListener('submit',async event=>{
 });
 window.addEventListener('hashchange',()=>{const link=readFragment();if(link)registration(link);});
 document.addEventListener('visibilitychange',()=>{
- if(!document.hidden){refreshPersonHome();return;}
+ if(!document.hidden){refreshPersonHome({quiet:true});return;}
  if(S.camera?.stream&&!S.attempt?.photo){stopCapture();home();}
 });
-window.addEventListener('pageshow',event=>{if(event.persisted)refreshPersonHome();});
+window.addEventListener('pageshow',event=>{if(event.persisted)refreshPersonHome({quiet:true});});
 start().catch(error=>failure(error,()=>start()));
