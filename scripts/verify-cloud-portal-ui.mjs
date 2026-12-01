@@ -285,6 +285,32 @@ try{
   assert.equal(await f.dialog.getByLabel('Username',{exact:true}).inputValue(),'');
   assert.equal(await f.dialog.getByLabel('Password sementara (minimal 6 karakter)',{exact:true}).inputValue(),'');
  });
+ await check('clicking and pressing Esc after a renewal dialog expires never closes the hidden form',async()=>{
+  // "Masuk ulang sekarang" dibuka lalu sesi habis: dialog kunci baru dibuat setelah dialog password tertutup,
+  // di belakang formulir yang sudah terbuka. Klik lalu Esc (atau Kembali di HP) tidak boleh menembus dialog
+  // kunci ke formulir di bawahnya.
+  const f=await accountForm({sessionExpiresIn:1});await f.dialog.locator('.session-warning').waitFor();
+  await accountCredentials(f);
+  await f.dialog.getByRole('button',{name:'Masuk ulang sekarang',exact:true}).click();
+  const relogin=f.page.locator('dialog[data-relogin][open]');await relogin.waitFor();
+  f.endSession();await f.page.waitForTimeout(1100);
+  await f.page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await f.page.waitForFunction(()=>document.querySelector('dialog[data-relogin] h2')?.textContent==='Sesi berakhir');
+  const form=f.page.locator('dialog[aria-label="Buat akun pengguna"]'),lock=f.page.locator('dialog[data-session-lock]');
+  for(let i=0;i<6;i++){
+   const password=relogin.locator('[name=password]');
+   if(await password.count())await password.click();else await lock.locator('.dialog-body p').click();
+   await f.page.keyboard.press('Escape');await f.page.waitForTimeout(100);
+  }
+  assert.equal(await form.count(),1,'formulir tetap ada di bawah layar kunci');
+  assert.equal(await form.isVisible(),false);
+  if(!await relogin.count()){assert.equal(await lock.evaluate(dialog=>dialog.matches(':modal')),true);await lock.getByRole('button',{name:'Masuk kembali',exact:true}).click();await relogin.waitFor();}
+  await relogin.locator('[name=password]').fill('FixturePassword!2026');await relogin.getByRole('button',{name:'Masuk',exact:true}).click();await relogin.waitFor({state:'detached'});
+  await form.waitFor();assert.equal(await form.locator('[name=username]').inputValue(),'pegawai.fixture');
+  assert.deepEqual(await form.evaluate(dialog=>[dialog.getAttribute('closedby'),dialog.dataset.lockClosedby??null]),[null,null]);
+  // Setelah masuk lagi, Esc kembali menutup formulir seperti biasa.
+  await form.locator('[name=username]').click();await f.page.keyboard.press('Escape');await form.waitFor({state:'detached'});
+ });
  await check('account employee search starts empty, matches partial names and limits long result lists',async()=>{
   const f=await accountForm(),list=f.dialog.getByRole('listbox');assert.equal(await list.isVisible(),false);
   await f.search.fill('p');assert.equal(await list.isVisible(),false);

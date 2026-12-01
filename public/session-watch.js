@@ -79,6 +79,27 @@ function lockPage(){
   if(document.body.hasAttribute('data-session-locked'))return;
   previousFocus=document.activeElement;
   document.body.setAttribute('data-session-locked','');
+  holdDialogs();
+}
+
+// Dialog yang sudah terbuka di bawah layar kunci (misalnya formulir) tidak boleh ikut tertutup oleh Esc
+// atau tombol Kembali di HP. Dialog kunci yang dibuka tanpa klik pengguna bisa digabung browser dengan
+// formulir di bawahnya, dan close request menembus dialog closedby="none" ke dialog berikutnya.
+const holdCancel=event=>event.preventDefault();
+function holdDialogs(){
+  for(const d of document.querySelectorAll('dialog[open]:not([data-relogin],[data-session-lock])')){
+    if(d.dataset.lockClosedby!==undefined)continue;
+    d.dataset.lockClosedby=d.getAttribute('closedby')??'';
+    d.setAttribute('closedby','none');
+    d.addEventListener('cancel',holdCancel);
+  }
+}
+function releaseDialogs(){
+  for(const d of document.querySelectorAll('dialog[data-lock-closedby]')){
+    const previous=d.dataset.lockClosedby;delete d.dataset.lockClosedby;
+    if(previous)d.setAttribute('closedby',previous);else d.removeAttribute('closedby');
+    d.removeEventListener('cancel',holdCancel);
+  }
 }
 
 function showSessionLock(account,onLeave){
@@ -106,6 +127,7 @@ export function clearSessionLock(){
   sessionLock=null;previousFocus=null;
   el?.close();el?.remove();
   document.body.removeAttribute('data-session-locked');
+  releaseDialogs();
   clearEndedSession();
 }
 
