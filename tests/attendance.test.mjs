@@ -337,7 +337,7 @@ test('person status: times only for the owner on their own phone; a supervisor c
  await assert.rejects(status(personal,f.e.thl,evening),errorWith(403,'NOT_DIRECT_SUPERVISOR'),'rekan kerja tidak bisa mengabsenkan');
 });
 
-/* ---------- Absen untuk orang lain: hanya atasan langsung ---------- */
+/* ---------- Absen untuk bawahan ---------- */
 test('only the direct supervisor can check someone else in, from the supervisorâ€™s own phone',async t=>{
  const f=fixture(t),colleague=await registerDevice(f,{owner:f.e.guard}),supervisor=await registerDevice(f,{owner:f.e.staff}),indirect=await registerDevice(f,{owner:f.e.boss});
  await addPoint(f);
@@ -378,6 +378,46 @@ test('only the direct supervisor can check someone else in, from the supervisorâ
  assert.deepEqual([again.event_id,again.duplicate],[receipt.event_id,true]);
  await assert.rejects(submit(f,supervisor,submission(f.e.thl,'OUT'),at('16:00')),refused,'absen baru mengikuti atasan yang berlaku');
 });
+test('Kepala Urusan can record every level of their own reporting chain from their personal phone',async t=>{
+ const f=fixture(t),chief=await registerDevice(f,{owner:f.e.boss});
+ await addPoint(f);
+ run(f.db,'UPDATE positions SET name=? WHERE id=?','Kepala Urusan Fiktif',f.positions.boss.id);
+ run(f.db,'UPDATE positions SET org_unit_id=? WHERE id=?',f.units.office.id,f.positions.other.id);
+ run(f.db,'UPDATE employee_placements SET supervisor_employee_id=? WHERE employee_id=?',f.e.guard.id,f.e.guard2.id);
+ const call=async(action,payload)=>f.form(action,await sign(chief,action,payload));
+ const context=()=>call('context',{people_format:'direct-reports'});
+ const refused=errorWith(403,'NOT_DIRECT_SUPERVISOR');
+ const at=time=>wita(yesterday(),time);
+ const team=await context();
+ assert.equal(team.indirect_reports,true);
+ assert.deepEqual(team.people.map(p=>p.id),[f.e.boss.id,f.e.thl.id,f.e.guard2.id,f.e.guard.id,f.e.staff.id]);
+ assert.deepEqual((await call('search',{query:'fiktif'})).people.map(p=>p.id).sort(),team.people.map(p=>p.id).sort());
+ assert.equal((await call('person',{employee_id:f.e.guard2.id})).employee.id,f.e.guard2.id);
+ await assert.rejects(call('person',{employee_id:f.e.other.id}),refused,'pegawai di unit yang sama tetapi di luar rantai');
+ const entry=submission(f.e.guard2);
+ assert.equal((await call('check-location',{employee_id:entry.employee_id,location:entry.location})).allowed,true);
+ const inEvent=await submit(f,chief,entry,at('08:00'));
+ const outEvent=await submit(f,chief,submission(f.e.guard2,'OUT'),at('16:00'));
+ assert.deepEqual([inEvent.employee.id,outEvent.employee.id,outEvent.kind],[f.e.guard2.id,f.e.guard2.id,'OUT']);
+ assert.equal(one(f.db,'SELECT pair_event_id FROM attendance_events WHERE id=?',outEvent.event_id).pair_event_id,inEvent.event_id);
+
+ f.photos.onPut=()=>run(f.db,'UPDATE employee_placements SET supervisor_employee_id=? WHERE employee_id=?',f.e.other.id,f.e.staff.id);
+ await assert.rejects(submit(f,chief,submission(f.e.guard),at('08:15')),refused,'rantai diperiksa ulang sesudah unggah');
+ f.photos.onPut=null;
+ assert.deepEqual(f.photos.log.slice(-2).map(([action])=>action),['put','discard']);
+ assert.deepEqual((await context()).people.map(p=>p.id),[f.e.boss.id]);
+
+ run(f.db,'UPDATE employee_placements SET supervisor_employee_id=? WHERE employee_id=?',f.e.boss.id,f.e.staff.id);
+ const duplicate=insert(f.db,'employee_placements',{employee_id:f.e.staff.id,position_id:f.positions.staff.id,supervisor_employee_id:f.e.boss.id,valid_from:'2020-01-01',is_primary:1});
+ await assert.rejects(call('person',{employee_id:f.e.guard.id}),refused,'penempatan ganda di tengah rantai');
+ run(f.db,'UPDATE employee_placements SET valid_to=? WHERE id=?','2020-01-02',duplicate.id);
+ run(f.db,'UPDATE positions SET is_active=0 WHERE id=?',f.positions.boss.id);
+ const directOnly=await context();
+ assert.equal(directOnly.indirect_reports,false);
+ assert.deepEqual(directOnly.people.map(p=>p.id),[f.e.boss.id,f.e.staff.id]);
+ await assert.rejects(call('person',{employee_id:f.e.guard.id}),refused,'jabatan Kepala Urusan nonaktif');
+});
+
 test('shared phones are retired: no use, no new registrations or links; the phone can be re-registered as a personal phone',async t=>{
  const f=fixture(t),shared=await legacySharedDevice(f);await addPoint(f);
  const retired=errorWith(403,'SHARED_RETIRED');

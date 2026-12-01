@@ -516,5 +516,27 @@ try{
     assert.deepEqual(await paired(),{out_event_id:original.event_id});
     assert.equal((await one(db,'SELECT count(*)::int n FROM attendance_events WHERE pair_event_id=?',entered.event_id)).n,2);
   });
+  await check('packaged Edge: Kepala Urusan can list, search and record an indirect report',async()=>{
+    await run(db,'UPDATE positions SET name=? WHERE code=?','Kepala Urusan Fiktif','ABS-boss');
+    await run(db,'UPDATE employee_placements SET supervisor_employee_id=? WHERE employee_id=?',people.guard.id,people.thl.id);
+    const call=async(action,payload)=>invoke(action,await sign(device,action,payload));
+    const context=await call('context',{people_format:'direct-reports'});
+    assert.equal(context.status,200);
+    assert.equal(context.data.result.indirect_reports,true);
+    assert(context.data.result.people.some(p=>p.id===people.thl.id&&p.group==='team'));
+    await Promise.all(background.splice(0));
+    const search=await call('search',{query:'pekerja harian'});
+    assert.deepEqual(search.data.result.people.map(p=>p.id),[people.thl.id]);
+    const body=submission(people.thl);
+    const location=await call('check-location',{employee_id:body.employee_id,location:body.location});
+    assert.equal(location.data.result.allowed,true);
+    const recorded=await call('submit',body);
+    assert.equal(recorded.status,200,JSON.stringify(recorded.data));
+    assert.equal(recorded.data.result.employee.id,people.thl.id);
+    await Promise.all(background.splice(0));
+    await run(db,'UPDATE employee_placements SET supervisor_employee_id=NULL WHERE employee_id=?',people.guard.id);
+    const refused=await call('person',{employee_id:people.thl.id});
+    assert.deepEqual([refused.status,refused.data.details?.code],[403,'NOT_DIRECT_SUPERVISOR']);
+  });
   console.log(`${checks} attendance PostgreSQL checks passed.`);
 }finally{globalThis.fetch=realFetch;globalThis.Deno=priorDeno;globalThis.EdgeRuntime=priorRuntime;delete globalThis.__attendanceFixture;await pg.close();}

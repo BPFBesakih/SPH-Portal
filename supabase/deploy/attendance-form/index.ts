@@ -647,7 +647,7 @@ var invalidSession = "Sesi pendaftaran sudah ditutup. Minta tautan sesi yang bar
 var unknownDevice = "HP ini belum terdaftar untuk absen. Minta SDM atau koordinator mendaftarkannya.";
 var sharedRetired = "HP bersama tidak dipakai lagi untuk absen. Absen di HP sendiri, atau minta atasan langsung mengabsenkan Anda dari HP pribadinya.";
 var sharedRetiredLink = "Tautan ini untuk HP bersama, yang tidak dipakai lagi untuk absen. Minta SDM atau koordinator membuat tautan HP pribadi.";
-var notDirectSupervisor = "Absen untuk orang lain hanya bisa dilakukan atasan langsungnya. Pegawai ini perlu absen di HP sendiri atau di HP atasan langsungnya.";
+var outsideReportingScope = "Pegawai ini berada di luar daftar bawahan yang bisa Anda absenkan. Minta pegawai absen di HP sendiri atau melalui atasan yang berwenang.";
 var uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var tokenPattern = /^[a-f0-9]{64}$/;
 var HOUR = 36e5;
@@ -669,7 +669,7 @@ async function takeDeviceSlot(db, action, device) {
   const limits = device.kind === "SHARED" ? attendanceFormLimits.sharedDevice : attendanceFormLimits.device;
   return await takeSlot(db, `absen\0${action}\0device\0${device.id}`, limits[action]);
 }
-var peopleSql = `SELECT e.id,e.full_name,e.is_active,ep.supervisor_employee_id,p.org_unit_id,p.name position_name,u.name unit_name
+var peopleSql = `SELECT e.id,e.full_name,e.is_active,ep.supervisor_employee_id,p.org_unit_id,p.name position_name,p.is_active position_active,u.name unit_name
  FROM employees e
  LEFT JOIN employee_placements ep ON ep.employee_id=e.id AND ep.is_primary=1 AND ep.valid_from<=? AND (ep.valid_to IS NULL OR ep.valid_to>=?)
  LEFT JOIN positions p ON p.id=ep.position_id LEFT JOIN org_units u ON u.id=p.org_unit_id`;
@@ -695,18 +695,36 @@ var personView = (p) => p && {
   position: p.position_name || "",
   unit: p.unit_name || ""
 };
-function mayRecordFor(device, person) {
-  if (!device || device.kind !== "PERSONAL" || !person || !device.owner_employee_id) return false;
-  if (person.id === device.owner_employee_id) return true;
-  return !person.ambiguous && person.supervisor_employee_id === device.owner_employee_id;
+var canRecordIndirectReports = (owner) => Boolean(owner && !owner.ambiguous && Number(owner.position_active) === 1 && /^kepala\s+urusan(?:\s|$)/i.test(owner.position_name));
+var indexPeople = (people) => new Map(people.map((person) => [person.id, person]));
+function mayRecordFor(owner, person, directory) {
+  if (!owner || !person) return false;
+  if (person.id === owner.id) return true;
+  if (person.ambiguous) return false;
+  if (person.supervisor_employee_id === owner.id) return true;
+  if (!directory || !canRecordIndirectReports(owner)) return false;
+  const visited = /* @__PURE__ */ new Set([person.id]);
+  let supervisorId = person.supervisor_employee_id;
+  while (supervisorId && !visited.has(supervisorId)) {
+    if (supervisorId === owner.id) return true;
+    const supervisor = directory.get(supervisorId);
+    if (!supervisor || supervisor.ambiguous) return false;
+    visited.add(supervisorId);
+    supervisorId = supervisor.supervisor_employee_id;
+  }
+  return false;
 }
-async function recordablePerson(db, device, employeeId) {
+async function recordablePerson(db, owner, employeeId) {
   const person = (await attendancePeople(db, "e.id=?", employeeId))[0];
   assert(person, "Nama tidak ditemukan atau pegawai tidak aktif.", 404);
-  if (!mayRecordFor(device, person)) throw new AppError(403, notDirectSupervisor, {
+  if (mayRecordFor(owner, person)) return person;
+  if (canRecordIndirectReports(owner) && !person.ambiguous && person.supervisor_employee_id) {
+    const directory = indexPeople(await attendancePeople(db)), current = directory.get(employeeId);
+    if (mayRecordFor(directory.get(owner.id), current, directory)) return current;
+  }
+  throw new AppError(403, outsideReportingScope, {
     code: "NOT_DIRECT_SUPERVISOR"
   });
-  return person;
 }
 async function unitTree(db, unitId) {
   return (await all(db, "WITH RECURSIVE tree(id) AS (SELECT id FROM org_units WHERE id=? UNION ALL SELECT o.id FROM org_units o JOIN tree t ON o.parent_id=t.id) SELECT id FROM tree", unitId)).map((r) => r.id);
@@ -907,8 +925,12 @@ async function activeDevice(db, deviceId) {
   if (d.kind === "SHARED") throw new AppError(403, sharedRetired, {
     code: "SHARED_RETIRED"
   });
-  assert((await attendancePeople(db, "e.id=?", d.owner_employee_id)).length, "Pemilik HP ini tidak aktif. Minta SDM mendaftarkan HP ini lagi.", 403);
-  return d;
+  const owner = (await attendancePeople(db, "e.id=?", d.owner_employee_id))[0];
+  assert(owner, "Pemilik HP ini tidak aktif. Minta SDM mendaftarkan HP ini lagi.", 403);
+  return {
+    device: d,
+    owner
+  };
 }
 async function admitDeviceAction(db, action, deviceId) {
   const d = await one(db, "SELECT * FROM attendance_devices WHERE id=?", deviceId);
@@ -952,10 +974,12 @@ async function deviceContext(db, deviceId, nowMs = Date.now(), peopleFormat) {
     }
   };
   const reportGroup = peopleFormat === "direct-reports" ? "team" : "unit";
+  const indirectReports = canRecordIndirectReports(owner);
+  const directory = indirectReports ? indexPeople(everyone) : null;
   const people = [{
     ...personView(owner),
     group: "owner"
-  }, ...everyone.filter((p) => p.id !== owner.id && mayRecordFor(d, p)).map((p) => ({
+  }, ...everyone.filter((p) => p.id !== owner.id && mayRecordFor(owner, p, directory)).map((p) => ({
     ...personView(p),
     group: reportGroup
   }))];
@@ -975,24 +999,28 @@ async function deviceContext(db, deviceId, nowMs = Date.now(), peopleFormat) {
     ...base,
     people,
     history,
+    indirect_reports: indirectReports,
     points_ready: points > 0
   };
 }
 async function searchPeople(db, deviceId, query) {
-  const d = await activeDevice(db, deviceId);
+  const { owner } = await activeDevice(db, deviceId);
   const q = typeof query === "string" ? query.toLowerCase().replace(/[%_\\]/g, " ").replace(/\s+/g, " ").trim() : "";
   assert(q.length >= 3 && q.length <= 40, "Ketik minimal 3 huruf nama.", 422);
+  const matches = await attendancePeople(db, "lower(e.full_name) LIKE ?", `%${q}%`);
+  const directory = canRecordIndirectReports(owner) ? indexPeople(await attendancePeople(db)) : null;
+  const currentOwner = directory ? directory.get(owner.id) : owner;
   return {
-    people: (await attendancePeople(db, "lower(e.full_name) LIKE ?", `%${q}%`)).filter((p) => mayRecordFor(d, p)).slice(0, 15).map(personView)
+    people: matches.filter((p) => mayRecordFor(currentOwner, directory ? directory.get(p.id) : p, directory)).slice(0, 15).map(personView)
   };
 }
 async function personStatus(db, deviceId, employeeId, nowMs = Date.now()) {
-  const d = await activeDevice(db, deviceId);
+  const { owner } = await activeDevice(db, deviceId);
   assert(typeof employeeId === "string" && employeeId.length <= 100, "Pilih nama terlebih dahulu.", 422);
-  const person = await recordablePerson(db, d, employeeId);
+  const person = await recordablePerson(db, owner, employeeId);
   const open = await openIn(db, employeeId, nowMs);
   const last = await one(db, `SELECT kind,recorded_at FROM attendance_events e WHERE employee_id=? AND work_date=? AND ${effectiveEvent("e")} ORDER BY recorded_at DESC,id DESC LIMIT 1`, employeeId, witaDate(nowMs));
-  const own = d.owner_employee_id === person.id;
+  const own = owner.id === person.id;
   const state = open ? "OPEN" : last?.kind === "OUT" ? "DONE" : "NONE";
   return {
     employee: personView(person),
@@ -1092,10 +1120,10 @@ async function checkAttendanceArea(db, input, lock = false) {
   return match;
 }
 async function checkCaptureLocation(db, deviceId, payload) {
-  const d = await activeDevice(db, deviceId);
+  const { owner } = await activeDevice(db, deviceId);
   const employeeId = payload.employee_id;
   assert(typeof employeeId === "string" && employeeId.length > 0 && employeeId.length <= 100, "Pilih nama terlebih dahulu.", 422);
-  await recordablePerson(db, d, employeeId);
+  await recordablePerson(db, owner, employeeId);
   await checkAttendanceArea(db, {
     employee_id: employeeId,
     location: checkedAttendanceLocation(payload.location)
@@ -1105,7 +1133,7 @@ async function checkCaptureLocation(db, deviceId, payload) {
   };
 }
 async function prepareSubmission(db, deviceId, input, nowMs = Date.now()) {
-  const d = await activeDevice(db, deviceId);
+  const { owner } = await activeDevice(db, deviceId);
   const dup = await one(db, "SELECT * FROM attendance_events WHERE device_id=? AND client_key=?", deviceId, input.client_key);
   if (dup) {
     assert(dup.employee_id === input.employee_id && dup.kind === input.kind, "Kiriman bentrok dengan absen sebelumnya. Muat ulang halaman.", 409);
@@ -1114,20 +1142,20 @@ async function prepareSubmission(db, deviceId, input, nowMs = Date.now()) {
       receipt: await receiptOf(db, dup, true)
     };
   }
-  await recordablePerson(db, d, input.employee_id);
+  await recordablePerson(db, owner, input.employee_id);
   await checkAttendanceArea(db, input);
   return {
     duplicate: false
   };
 }
 async function recordSubmission(db, deviceId, input, stored, nowMs = Date.now()) {
-  const d = await activeDevice(db, deviceId);
+  const { device: d, owner } = await activeDevice(db, deviceId);
   const dup = await one(db, "SELECT * FROM attendance_events WHERE device_id=? AND client_key=?", deviceId, input.client_key);
   if (dup) {
     assert(dup.employee_id === input.employee_id && dup.kind === input.kind, "Kiriman bentrok dengan absen sebelumnya. Muat ulang halaman.", 409);
     return await receiptOf(db, dup, true);
   }
-  const person = await recordablePerson(db, d, input.employee_id);
+  const person = await recordablePerson(db, owner, input.employee_id);
   const match = await checkAttendanceArea(db, input, true);
   const recordedAt = new Date(nowMs).toISOString(), open = await openIn(db, person.id, nowMs);
   const current = {
