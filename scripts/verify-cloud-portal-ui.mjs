@@ -252,13 +252,15 @@ try{
   await f.page.getByRole('dialog',{name:'pegawai.fixture',exact:true}).waitFor();
  });
  await check('signing in again resumes navigation interrupted by an expired session',async()=>{
-  const f=await fixture({initialHash:'accounts'});
+  const f=await fixture({initialHash:'accounts',delays:{'/api/roles':300}});
   await f.page.getByRole('heading',{name:'Akun Pengguna',exact:true}).waitFor();await f.idle();
-  f.endSession();
-  const [interrupted]=await Promise.all([
-   f.page.waitForResponse(response=>new URL(response.url()).pathname==='/api/roles'),
-   f.page.getByRole('link',{name:'Role & Izin',exact:true}).click()
-  ]);
+  // Sesi diakhiri setelah permintaan menu terkirim. Bila diakhiri sebelum klik, permintaan latar
+  // belakang bisa lebih dulu menerima 401 dan mengunci layar sebelum tautan menu sempat diklik.
+  const request=f.page.waitForRequest(request=>new URL(request.url()).pathname==='/api/roles');
+  const response=f.page.waitForResponse(response=>new URL(response.url()).pathname==='/api/roles');
+  await f.page.getByRole('link',{name:'Role & Izin',exact:true}).click();
+  await request;f.endSession();
+  const interrupted=await response;
   assert.equal(interrupted.status(),401);
   const relogin=f.page.getByRole('dialog',{name:'Sesi berakhir',exact:true});
   await relogin.getByLabel('Password',{exact:true}).fill('FixturePassword!2026');
@@ -277,8 +279,10 @@ try{
   await lock.getByRole('button',{name:'Keluar',exact:true}).click();
   await f.page.getByRole('heading',{name:'Masuk ke portal',exact:true}).waitFor();
   assert.equal(await f.page.locator('dialog[open]').count(),0);
-  await f.page.getByLabel('Username',{exact:true}).fill('itadmin');
-  await f.page.getByLabel('Password',{exact:true}).fill('FixturePassword!2026');
+  // Formulir yang ditutup baru dilepas dari DOM pada event close berikutnya; cari isian di formulir masuk saja.
+  const login=f.page.locator('#login-form');
+  await login.getByLabel('Username',{exact:true}).fill('itadmin');
+  await login.getByLabel('Password',{exact:true}).fill('FixturePassword!2026');
   await f.page.getByRole('button',{name:'Masuk ke portal'}).click();
   await f.page.getByRole('heading',{name:'Akun Pengguna',exact:true}).waitFor();
   await f.page.getByRole('button',{name:'Buat akun',exact:true}).click();
