@@ -15,6 +15,7 @@
 // migrasi awal NilaiGuide (pratinjau, putus lalu lanjutkan, batalkan), dan Tautan Pos
 // (periksa koneksi, sinkronkan) di portal.
 // Playwright diambil dari PLAYWRIGHT_MODULE bila diisi, selain itu dari `playwright`.
+// CHROMIUM_EXECUTABLE_PATH opsional untuk memakai Chromium yang sudah tersedia.
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
 import {deflateRawSync,crc32} from 'node:zlib';
@@ -44,7 +45,7 @@ const google=createFakeGoogle();
 const port=await freePort(),base=`http://127.0.0.1:${port}`,dataDir=mkdtempSync(resolve(tmpdir(),'guide-form-ui-'));
 const app=createApp({db,dataDir,origin:base,sheetEnv:google.env,sheetFetch:google.fetch,sheetAuto:true});
 await new Promise(r=>app.server.listen(port,'127.0.0.1',r));
-const browser=await chromium.launch();let checks=0;
+const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE_PATH});let checks=0;
 const check=async(name,work)=>{await work();console.log('PASS '+name);checks++;};
 const settle=async()=>{while(app.sheetTasks.size)await Promise.all([...app.sheetTasks]);};
 try{
@@ -90,6 +91,53 @@ try{
       await storagePage.reload();
       assert.equal(await storagePage.evaluate(()=>DB.restoreIfEmpty()),0);
       assert.equal(await storagePage.evaluate(()=>DB.get('old-report')),null);
+    } finally { await storagePage.close(); }
+  });
+  await check('Antrean komplain IndexedDB lama dienkripsi saat dibuka dan status kirim tetap utuh',async()=>{
+    const storagePage=await browser.newPage();
+    try {
+      const fixtureUrl=base+'/guide-storage-fixture';
+      await storagePage.route(fixtureUrl,route=>route.fulfill({
+        contentType:'text/html',body:'<script src="/penilaian-guide/js/db.js"></script>',
+      }));
+      await storagePage.goto(fixtureUrl);
+      await storagePage.evaluate(async()=>{
+        await DB.restoreIfEmpty();
+        const db=await new Promise((resolve,reject)=>{
+          const open=indexedDB.open('bpb-penilaian-guide');
+          open.onsuccess=()=>resolve(open.result);
+          open.onerror=()=>reject(open.error);
+        });
+        try {
+          await new Promise((resolve,reject)=>{
+            const write=db.transaction('evaluations','readwrite');
+            const store=write.objectStore('evaluations');
+            for(const [evaluationId,syncState] of [['komplain-antre',0],['komplain-terkirim',1]]){
+              const payload={evaluationId,laporan:{jenis:'komplain',wisatawan:{kontak:'kontak fiktif'}}};
+              store.put({evaluationId,syncState,attempts:2,enc:false,payload});
+            }
+            write.oncomplete=resolve;
+            write.onabort=()=>reject(write.error);
+          });
+        } finally { db.close(); }
+      });
+      await storagePage.reload();
+      const result=await storagePage.evaluate(async()=>{
+        DB.setEncryption(false);
+        await DB.restoreIfEmpty();
+        const records=await DB._mentah(false);
+        const backup=JSON.parse(localStorage.getItem('bpb.pg.backup')||'null');
+        const contact=(await DB.get('komplain-antre'))?.laporan.wisatawan.kontak;
+        return {
+          records:records.map(row=>[row.enc,row.syncState,row.attempts]),
+          plain:JSON.stringify(records).includes('kontak fiktif'),
+          backup:backup?.records.map(row=>row.enc),
+          contact,
+        };
+      });
+      assert.deepEqual(result,{
+        records:[[true,0,2],[true,1,2]],plain:false,backup:[true,true],contact:'kontak fiktif',
+      });
     } finally { await storagePage.close(); }
   });
   const ctx=await browser.newContext({viewport:{width:390,height:844}}),page=await ctx.newPage(),errors=[];

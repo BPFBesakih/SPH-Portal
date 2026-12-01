@@ -328,17 +328,25 @@ function recordsPage(){
 // semuanya sekaligus membuat halaman sangat panjang dan berat di HP. Ekspor tetap mengambil semua.
 const RECORDS_PAGE=100,EXPORT_PAGE=1000;
 const recordQuery=(offset,limit=RECORDS_PAGE)=>{const f=M.recordFilter,q=new URLSearchParams({from:M.from,to:M.to,limit:String(limit),offset:String(offset)});for(const k of ['pos','regu','status'])if(f[k])q.set(k,f[k]);return q.toString();};
-// Ekspor mengambil semua baris saringan, 1000 per permintaan, terlepas dari ukuran halaman di layar.
-// Offset maju sebanyak baris yang benar-benar diterima, jadi tidak ada baris yang terlewat.
-export async function recordsForExport(read=api){
- const rows=[];
- for(;;){
-  const page=await read(`visits/records?${recordQuery(rows.length,EXPORT_PAGE)}`);
-  rows.push(...page.items);
-  if(!page.more)return rows;
-  if(!page.items.length)throw new Error('Daftar penilaian berubah saat diekspor. Muat ulang lalu ekspor kembali.');
-  if(rows.length>=50000)throw new Error('Lebih dari 50.000 baris. Persempit rentang tanggal.');
- }
+// Bekukan saringan dan periksa integritas daftar sebelum menulis berkas Excel.
+export async function recordsForExport(read=api,filters=recordQuery(0,EXPORT_PAGE)){
+ const query=new URLSearchParams(filters),rows=[],ids=new Set();
+ const changed=()=>new Error('Daftar penilaian berubah saat diekspor. Muat ulang lalu ekspor kembali.');
+ let total;
+ query.set('limit',String(EXPORT_PAGE));
+ do{
+  query.set('offset',String(rows.length));
+  const page=await read(`visits/records?${query}`);
+  total??=page.total;
+  if(!Number.isSafeInteger(total)||total<0||page.total!==total||!Array.isArray(page.items))throw changed();
+  if(total>50000)throw new Error('Lebih dari 50.000 baris. Persempit rentang tanggal.');
+  for(const row of page.items){
+   if(!row.evaluationId||ids.has(row.evaluationId))throw changed();
+   ids.add(row.evaluationId);rows.push(row);
+  }
+  if(rows.length>total||page.more!==(rows.length<total)||(!page.items.length&&page.more))throw changed();
+ }while(rows.length<total);
+ return rows;
 }
 async function loadRecords(append=false){
  const data=await api(`visits/records?${recordQuery(append?M.records.length:0)}`);
@@ -597,12 +605,13 @@ function summaryRows(d,mode){
 const recordColumns=['evaluationId','timestamp','tanggal','pos','guideId','guideName','regu','versi','idCard','seragam','etika','teguran','berat','apresiasi','petugas','nilai','uniform','catatan','receivedAt','koreksiDari','status','digantiOleh'].map(key=>({header:key,key,kind:['pos','versi','uniform','idCard','etika','nilai'].includes(key)?'number':key==='catatan'?'notes':'text',width:key==='catatan'?40:undefined}));
 const recordExportRow=r=>({...r,teguran:r.teguran.join(', ')});
 async function exportRecords(){
+ const {from,to}=M;
  const rows=await recordsForExport();
  if(!rows.length)throw new Error('Tidak ada penilaian pada saringan ini.');
  // Rentang yang memotong data lama (422) tetap bisa diekspor rinciannya, tanpa ringkasan.
- const summary=await api(`visits/overview?${range()}`).catch(error=>{if(error.status===422)return null;throw error;});
- download(createXlsx([{name:'Penilaian',columns:recordColumns,rows:rows.map(recordExportRow)},...(summary?[{name:'Ringkasan per guide',columns:guideColumnsFor(summary.aturan?.satu_bulan,Boolean(summary.ringkasan.laporan)),rows:guideRows(summary.perGuide)}]:[])]),`penilaian-guide-${M.from}-sd-${M.to}.xlsx`);
- await post('visits/exports',{kind:'records',from:M.from,to:M.to,rows:rows.length});
+ const summary=await api(`visits/overview?${new URLSearchParams({from,to})}`).catch(error=>{if(error.status===422)return null;throw error;});
+ download(createXlsx([{name:'Penilaian',columns:recordColumns,rows:rows.map(recordExportRow)},...(summary?[{name:'Ringkasan per guide',columns:guideColumnsFor(summary.aturan?.satu_bulan,Boolean(summary.ringkasan.laporan)),rows:guideRows(summary.perGuide)}]:[])]),`penilaian-guide-${from}-sd-${to}.xlsx`);
+ await post('visits/exports',{kind:'records',from,to,rows:rows.length});
  toast(`${number(rows.length)} penilaian diekspor.`);
 }
 // Check the same period and version as the summary on every page. A decision
@@ -658,8 +667,7 @@ async function exportReport(){
  }
  // Laporan harian ikut memuat rincian tiap penilaian hari itu (selama rinciannya masih ada).
  if(daily&&permitted('visits.records.read')){
-  const rows=[];
-  for(let offset=0;;offset+=1000){const page=await api(`visits/records?from=${d.from}&to=${d.to}&limit=1000&offset=${offset}`);rows.push(...page.items);if(!page.more)break;if(offset>=49000)throw new Error('Ekspor harian melebihi 50.000 penilaian.');}
+  const rows=await recordsForExport(api,{from:d.from,to:d.to});
   if(rows.length)sheets.push({name:'Penilaian',columns:recordColumns,rows:rows.map(recordExportRow)});
  }
  const from=d.from;

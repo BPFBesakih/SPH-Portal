@@ -32,6 +32,10 @@ export function openFieldReport(incident=false,source=null){
   snap.addEventListener('click',async()=>{if(photos.length>=5){cameraStatus.textContent='Maksimal lima foto. Hapus satu foto untuk mengambil ulang.';return;}if(!stream||!video.videoWidth){cameraStatus.textContent='Tunggu sampai pratinjau kamera terlihat.';return;}snap.disabled=true;try{const canvas=document.createElement('canvas'),scale=Math.min(1,1600/video.videoWidth,1600/video.videoHeight);canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);const captured_at=new Date().toISOString(),blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.85));if(!blob)throw new Error('Foto gagal diambil. Coba lagi.');if(closed)return;const file=new File([blob],`bukti-${Date.now()}.jpg`,{type:'image/jpeg'}),preview=URL.createObjectURL(blob);urls.push(preview);photos.push({file,preview,captured_at});cameraStatus.textContent='Foto berhasil diambil. Anda dapat menambah foto atau menutup kamera.';renderPhotos();}catch(error){cameraStatus.textContent=error.message;}finally{snap.disabled=!stream;}});
   modal.querySelector('[data-stop-camera]').addEventListener('click',stopCamera);
   modal.addEventListener('click',event=>{const control=event.target.closest('[data-remove-photo]');if(control){photos.splice(Number(control.dataset.removePhoto),1);renderPhotos();}});
-  const stopOnNavigation=()=>modal.close();window.addEventListener('hashchange',stopOnNavigation);
+  const stopOnNavigation=()=>{
+    // Kembali bisa memindahkan hash saat sesi terkunci. Pertahankan draf untuk masuk ulang.
+    if(!document.body.hasAttribute('data-session-locked'))modal.close();
+  };
+  window.addEventListener('hashchange',stopOnNavigation);
   modal.addEventListener('close',()=>{closed=true;stopCamera();urls.forEach(url=>URL.revokeObjectURL(url));window.removeEventListener('hashchange',stopOnNavigation);},{once:true});sync();
 }

@@ -34,3 +34,25 @@ test('ekspor Penilaian berhenti dengan pesan bila lebih dari 50.000 baris atau d
   assert.equal((await recordsForExport(server(50000).read)).length,50000);
   await assert.rejects(recordsForExport(server(2500,{dropAt:1000}).read),/berubah saat diekspor/);
 });
+
+test('ekspor menolak perubahan jumlah dan ID berulang meski jumlah tetap', async()=>{
+  const {read}=server(1001);
+  for(const total of [1001,1002]){
+    await assert.rejects(recordsForExport(async path=>{
+      const page=await read(path);
+      return page.more?page:{...page,total,items:[{evaluationId:'E999'}]};
+    }),/berubah saat diekspor/);
+  }
+});
+
+test('ekspor memakai saringan awal di setiap permintaan', async()=>{
+  const {read}=server(1001);
+  const filters={from:'2026-11-01',to:'2026-11-29',pos:'3'};
+  const rows=await recordsForExport(async path=>{
+    const query=new URLSearchParams(path.split('?')[1]);
+    assert.equal(query.get('pos'),'3');
+    filters.pos='1';
+    return read(path);
+  },filters);
+  assert.equal(rows.length,1001);
+});

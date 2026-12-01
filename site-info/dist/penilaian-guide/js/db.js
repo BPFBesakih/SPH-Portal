@@ -183,11 +183,36 @@
 
   const wrap = req => { const o = { __req: req }; return o; };
 
-  // Older phones could store reports in plain text. Upgrade their payload before
-  // copying it into another persistent store, preserving all delivery metadata.
+  const isLegacyReport = record => !!(!record?.enc && record?.payload?.laporan);
+
   async function protectLegacyReport(record) {
-    if (record.enc || !record.payload?.laporan) return record;
+    if (!isLegacyReport(record)) return record;
     return { ...record, ...await encryptObject(record.payload, true) };
+  }
+
+  async function protectStoredReports(records) {
+    const legacy = records.filter(isLegacyReport);
+    if (!legacy.length) return false;
+
+    // Web Crypto berjalan di luar transaksi. Baca ulang sebelum mengganti payload
+    // agar perubahan status kirim, koreksi, atau penghapusan dari tab lain tetap berlaku.
+    const updates = await Promise.all(legacy.map(async record => ({
+      id: record.evaluationId,
+      original: JSON.stringify(record.payload),
+      packed: await encryptObject(record.payload, true),
+    })));
+    await tx('readwrite', store => {
+      for (const { id, original, packed } of updates) {
+        const read = store.get(id);
+        read.onsuccess = () => {
+          const current = read.result;
+          if (isLegacyReport(current) && JSON.stringify(current.payload) === original) {
+            store.put({ ...current, ...packed });
+          }
+        };
+      }
+    });
+    return true;
   }
 
   async function restoreBackup(resumeOnly) {
@@ -873,9 +898,9 @@
       let semua = [];
       try {
         await restoreBackup(true);
-        semua = (await tx('readonly', s => wrap(s.getAll()))) || [];
-        if (semua.some(r => !r.enc && r.payload?.laporan)) {
-          semua = await Promise.all(semua.map(protectLegacyReport));
+        semua = await DB._mentah(false);
+        if (await protectStoredReports(semua)) {
+          semua = await Promise.all((await DB._mentah(false)).map(protectLegacyReport));
         }
       } catch (e) {
         DB._catatStatusCadangan({ gagal: true, pesan: 'Data lokal tidak terbaca: ' + e.message });
@@ -943,14 +968,17 @@
         return raw && typeof raw === 'object' ? raw : null;
       } catch { return null; }
     },
-    /** Pulihkan dari backup bila object store kosong tapi backup ada. */
+    /** Pulihkan antrean kosong dan lindungi laporan yang tersimpan di perangkat lama. */
     async restoreIfEmpty() {
+      let restored = 0;
       try {
-        return await restoreBackup(false);
+        restored = await restoreBackup(false);
+        const upgraded = await protectStoredReports(await DB._mentah(false));
+        if (restored || upgraded) await DB.backupNow();
       } catch (e) {
-        DB._catatStatusCadangan({ gagal: true, pesan: 'Cadangan belum dapat dipulihkan: ' + e.message });
-        return 0;
+        DB._catatStatusCadangan({ gagal: true, pesan: 'Cadangan atau antrean lama belum dapat diproses: ' + e.message });
       }
+      return restored;
     },
 
     /** Estimasi pemakaian penyimpanan. */
