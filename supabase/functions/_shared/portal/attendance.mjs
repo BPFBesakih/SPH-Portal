@@ -328,19 +328,23 @@ async function reviewItems(db, scope, from, to, nowMs) {
   for (const correction of data.corrections) byDay.get(dayKey(correction))?.corrections.push(correction);
   for (const day of byDay.values()) {
     const id = day.events[0].employee_id;
-    day.status = dayStatus({
+    const result = dayStatus({
       ...day,
       nowMs,
       checkoutHours: inAt => limit(id, inAt)
-    }).status;
+    });
+    day.status = result.status;
+    day.inAt = result.in_at;
   }
   const items = [];
   for (const e of data.events) {
     if (voided.has(e.id)) continue;
     const flags = new Set(parseFlags(e.flags));
-    const {status} = byDay.get(dayKey(e));
+    const {status, inAt} = byDay.get(dayKey(e));
     if (e.kind === 'IN' && status === 'TANPA_PULANG') flags.add('TANPA_PULANG');
-    if (e.kind === 'OUT' && status === 'TANPA_MASUK') flags.add('TANPA_MASUK');
+    if (e.kind === 'OUT') {
+      if (status === 'TANPA_MASUK') flags.add('TANPA_MASUK'); else if (inAt && String(e.recorded_at) > inAt) flags.delete('TANPA_MASUK');
+    }
     if (leave.has(`${e.employee_id}\0${e.work_date}`)) flags.add('SAAT_CUTI');
     if (references.has(e.employee_id)) flags.delete('TANPA_FOTO_ACUAN');
     if (!flags.size) continue;

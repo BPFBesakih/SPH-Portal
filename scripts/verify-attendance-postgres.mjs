@@ -589,5 +589,18 @@ try{
     const updatedReview=await portal(manager,'attendance/review','GET',{},`from=${day}&to=${day}`);
     assert(!updatedReview.items.some(i=>i.employee.id===late.id&&i.flags.includes('TANPA_PULANG')));
   });
+  await check('patched gateway: an old checkout loses “without check-in” once a supervisor records the check-in time',async()=>{
+    const position=await one(db,"SELECT id FROM positions WHERE code='ABS-thl'");
+    const person=await insert(db,'employees',{employee_no:'ABS-legacy-out',full_name:'Petugas Pulang Lama',employment_status:'Tetap',is_active:1,joined_on:'2020-01-01'});
+    await insert(db,'employee_placements',{employee_id:person.id,position_id:position.id,supervisor_employee_id:people.boss.id,valid_from:'2020-01-01',is_primary:1});
+    const day=witaDate(Date.now()-2*86400000),at=time=>new Date(Date.parse(`${day}T${time}:00+08:00`)).toISOString();
+    const legacy=await insert(db,'attendance_events',{employee_id:person.id,device_id:device.id,kind:'OUT',recorded_at:at('16:00'),work_date:day,client_key:randomUUID(),...POINT,accuracy_m:10,within_point:1,
+      photo_mime:'image/jpeg',photo_size:jpeg.length,photo_checksum:'0'.repeat(64),photo_deleted_at:at('16:00'),flags:JSON.stringify(['TANPA_MASUK'])});
+    const flags=async()=>(await portal(manager,'attendance/review','GET',{},`from=${day}&to=${day}`)).items.find(i=>i.id===legacy.id)?.flags||[];
+    assert.deepEqual(await flags(),['TANPA_MASUK']);
+    await portal(manager,'attendance/corrections','POST',{employee_id:person.id,work_date:day,in_at:at('08:00'),reason:'Jam masuk dikonfirmasi'});
+    assert.equal((await portal(manager,`attendance/recap/${person.id}`,'GET',{},`from=${day}&to=${day}`)).days[0].status,'HADIR');
+    assert.deepEqual(await flags(),[]);
+  });
   console.log(`${checks} attendance PostgreSQL checks passed.`);
 }finally{globalThis.fetch=realFetch;globalThis.Deno=priorDeno;globalThis.EdgeRuntime=priorRuntime;delete globalThis.__attendanceFixture;await pg.close();}
