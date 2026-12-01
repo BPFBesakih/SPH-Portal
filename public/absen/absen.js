@@ -226,16 +226,20 @@ const team=()=>(S.context?.people||[]).filter(p=>p.group==='team');
 const teamHeading=()=>S.context?.indirect_reports?'Bawahan langsung dan tidak langsung':'Bawahan langsung';
 const teamAction=()=>S.context?.indirect_reports?'Absen untuk bawahan':'Absen untuk bawahan langsung';
 const choices=()=>{const d=S.context?.device;return [...(d?.owner?[d.owner]:[]),...team()];};
-async function personHome(){
+async function personHome(refreshScreen=null){
  const d=S.context.device;
- try{S.status=await signedRequest(S.device,'person',{employee_id:S.person.id});}
+ let status;
+ try{status=await signedRequest(S.device,'person',{employee_id:S.person.id});}
  catch(error){
+  if(refreshScreen&&!refreshScreen.isConnected)return;
   const code=error.details?.code;
   if(error.status===404){S.person=null;await home();return;}
   if(error.status===403&&code==='NOT_DIRECT_SUPERVISOR'){notAllowed(error);return;}
   if(error.status===403&&code==='SHARED_RETIRED'){retiredShared(d);return;}
   failure(error,personHome);return;
  }
+ if(refreshScreen&&!refreshScreen.isConnected)return;
+ S.status=status;
  const p=S.status.employee,suggested=S.status.suggested,open=S.status.open_since,today=S.status.state;
  // Jam hanya dikirim server untuk pemilik HP di HP-nya sendiri; bawahan yang diabsenkan atasan melihat keadaannya saja.
  const done=S.status.last_today?.kind==='OUT'?S.status.last_today:null;
@@ -260,7 +264,7 @@ async function personHome(){
   return `<button class="${allowed[kind]?'suggested':'other'}" data-action="kind" data-kind="${kind}"${allowed[kind]?'':' disabled'}>${kindLabel[kind]}<small>${note}</small></button>`;
  };
  const ownerHere=d.owner?.id===p.id,canPick=team().length>0;
- show(`<section class="screen">
+ show(`<section class="screen" data-person-home>
   <p class="muted">${esc(witaDay(serverNow()))}</p>
   <div class="card person"><span class="muted small">${ownerHere?'Absen sebagai':teamAction()}</span><span class="name">${esc(p.name)}</span><span class="role">${esc([p.position,p.unit].filter(Boolean).join(' · '))}</span>
    ${canPick?`<button class="ghost" data-action="pick">${ownerHere?'Absen untuk bawahan':'Ganti nama'}</button>`:''}</div>
@@ -271,9 +275,21 @@ async function personHome(){
    ${button('OUT')}
   </div>
   ${allowed&&!allowed.IN&&!allowed.OUT?'<p class="muted small center">Absen MASUK dan PULANG masing-masing hanya sekali sehari.</p>':''}
+  <button class="ghost" data-action="refresh-person">Perbarui status</button>
   ${ownerHere?'<button class="ghost" data-action="history">Riwayat absen saya (30 hari)</button>':''}
   ${standalone()?'':`<button class="ghost" data-action="install" data-install ${S.install?'':'hidden'}>Pasang ikon di layar utama</button>`}
  </section>`,true,ownerHere?null:picker);
+ const clock=serverNow();
+ const midnight=Date.parse(witaDateKey(clock+86400000)+'T00:00:00+08:00');
+ const expiry=until?(Math.floor(Date.parse(until)/60000)+1)*60000:midnight;
+ later(()=>{if(!document.hidden)refreshPersonHome();},Math.max(0,Math.min(midnight,expiry)-clock));
+}
+function refreshPersonHome(){
+ const screen=app.querySelector('[data-person-home]');
+ if(!screen||screen.hasAttribute('aria-busy'))return;
+ screen.setAttribute('aria-busy','true');
+ screen.querySelector('[data-action="refresh-person"]').disabled=true;
+ return personHome(screen);
 }
 // Daftar nama dari `context` disaring langsung di HP.
 function pickerLists(query){
@@ -489,6 +505,7 @@ app.addEventListener('click',async event=>{
  const action=el.dataset.action;
  try{
   if(action==='home'){S.retry=null;await home();return;}
+  if(action==='refresh-person'){await refreshPersonHome();return;}
   if(action==='retry'){const retry=S.retry;S.retry=null;if(retry)await retry();else await home();return;}
   if(action==='install'){if(S.install){S.install.prompt();await S.install.userChoice.catch(()=>{});S.install=null;el.hidden=true;}return;}
   if(action==='register'){el.disabled=true;await registerAndContinue('register',{token:el.dataset.token});return;}
@@ -523,5 +540,9 @@ app.addEventListener('submit',async event=>{
  await registration({kind:match[1],token:match[2]});
 });
 window.addEventListener('hashchange',()=>{const link=readFragment();if(link)registration(link);});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&S.camera?.stream&&!S.attempt?.photo){stopCapture();home();}});
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden){refreshPersonHome();return;}
+ if(S.camera?.stream&&!S.attempt?.photo){stopCapture();home();}
+});
+window.addEventListener('pageshow',event=>{if(event.persisted)refreshPersonHome();});
 start().catch(error=>failure(error,()=>start()));

@@ -380,6 +380,7 @@ try{
   await hp.getByRole('button',{name:'Kirim absen'}).click();
   await hp.locator('.success .kind',{hasText:'PULANG TERCATAT'}).waitFor({timeout:20000});
   hp.off('request',keepKind);assert.deepEqual(kinds,['IN','OUT'],'cek lokasi menyertakan MASUK/PULANG');
+  const latestStatus=hp.waitForResponse(response=>response.url().endsWith('/api/attendance-form/person')&&response.ok());
   await hp.getByRole('button',{name:'Selesai'}).click();
   await hp.locator('.status',{hasText:/^Sudah absen pulang pukul \d\d\.\d\d\. Absen hari ini selesai\.$/}).waitFor();
   assert.deepEqual([await button('IN').isDisabled(),await button('OUT').isDisabled()],[true,true]);
@@ -387,6 +388,29 @@ try{
   await shot(hp,'hp-absen-selesai');
   const row=one(db,'SELECT kind,work_date,pair_event_id,flags FROM attendance_events WHERE employee_id=? AND work_date=?',head.id,day);
   assert.deepEqual([row.kind,row.pair_event_id,JSON.parse(row.flags).includes('TANPA_MASUK')],['OUT',null,false]);
+  const donePayload=await (await latestStatus).json();
+  const midnight=Date.parse(day+'T00:00:00+08:00')+86400000;
+  await hp.clock.install();
+  let serverTime=midnight-10000,reloads=0;
+  await hp.route('**/api/attendance-form/person',async route=>{
+   reloads++;
+   const person={...donePayload,server_time:new Date(serverTime).toISOString()};
+   if(serverTime>=midnight)Object.assign(person,{state:'NONE',last_today:null,checked_out:false,allowed:{IN:true,OUT:false}});
+   await route.fulfill({json:person});
+  });
+  const refreshed=hp.waitForResponse(response=>response.url().endsWith('/api/attendance-form/person')&&response.ok());
+  await hp.getByRole('button',{name:'Perbarui status'}).click();
+  await refreshed;
+  await hp.getByRole('button',{name:'Perbarui status'}).and(hp.locator(':enabled')).waitFor();
+  serverTime=midnight+1000;
+  await hp.clock.fastForward(11000);
+  await hp.locator('.status',{hasText:'Belum absen masuk hari ini.'}).waitFor();
+  assert.deepEqual([await button('IN').isEnabled(),await button('OUT').isDisabled(),reloads],[true,true,2]);
+  const foreground=hp.waitForResponse(response=>response.url().endsWith('/api/attendance-form/person')&&response.ok());
+  await hp.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await foreground;
+  assert.equal(reloads,3);
+  await hp.unroute('**/api/attendance-form/person');
   assert.deepEqual(await hp.evaluate(()=>window.__csp),[]);
  });
  await check('shared phone registered earlier: a dedicated screen, no check-ins, and re-registration as a personal phone',async()=>{

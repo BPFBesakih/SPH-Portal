@@ -523,7 +523,9 @@ var dayStatuses = Object.freeze({
   TIDAK_ADA_CATATAN: "Tidak ada catatan"
 });
 var presentStatuses = Object.freeze(["HADIR", "BELUM_PULANG", "TANPA_PULANG", "TANPA_MASUK"]);
+var DAY = 864e5;
 var witaDate = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 10);
+var shiftDay = (day, days) => new Date(Date.parse(day + "T00:00:00Z") + days * DAY).toISOString().slice(0, 10);
 function distanceMeters(lat1, lon1, lat2, lon2) {
   const r = 63710088e-1, rad = (d) => d * Math.PI / 180, dLat = rad(lat2 - lat1), dLon = rad(lon2 - lon1);
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
@@ -625,6 +627,25 @@ var withinCheckout = (since, hours, nowMs) => {
   const t = Date.parse(since);
   return t <= nowMs && Math.floor(nowMs / 6e4) * 6e4 <= t + hours * 36e5;
 };
+function effectiveAttendance(events, corrections) {
+  const voided = new Set(corrections.filter((c) => c.void_event_id).map((c) => c.void_event_id));
+  const live = events.filter((e) => !voided.has(e.id)).sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
+  const firstIn = live.find((e) => e.kind === "IN"), lastOut = live.findLast((e) => e.kind === "OUT");
+  let correctedIn = null, correctedOut = null;
+  for (const c of [...corrections].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
+    if (c.in_at) correctedIn = c.in_at;
+    if (c.out_at) correctedOut = c.out_at;
+  }
+  return {
+    live,
+    firstIn,
+    lastOut,
+    inAt: correctedIn || firstIn?.recorded_at || null,
+    outAt: correctedOut || lastOut?.recorded_at || null,
+    correctedOut,
+    corrected: Boolean(correctedIn || correctedOut || voided.size)
+  };
+}
 
 // supabase/functions/_shared/portal/attendance-form.mjs
 var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit"]);
@@ -954,11 +975,6 @@ async function admitDeviceAction(db, action, deviceId) {
   };
 }
 var effectiveEvent = (alias) => `NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=${alias}.id AND c.revoked_at IS NULL)`;
-async function openIn(db, employeeId, nowMs) {
-  return await one(db, `SELECT * FROM attendance_events e WHERE e.employee_id=? AND e.kind='IN' AND e.recorded_at>=?
-  AND NOT EXISTS(SELECT 1 FROM attendance_current_pairs p WHERE p.in_event_id=e.id)
-  AND ${effectiveEvent("e")} ORDER BY e.recorded_at DESC,e.id DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR - 6e4).toISOString()) || null;
-}
 async function checkoutLimits(db, { lock = false, employeeId = null } = {}) {
   const anywhere = new Set((await outsideOfficePolicy(db, lock)).employee_ids);
   const codes = nightShiftPositions.map(() => "?").join(",");
@@ -978,43 +994,36 @@ async function checkoutLimits(db, { lock = false, employeeId = null } = {}) {
   };
 }
 async function attendanceOrder(db, employeeId, nowMs, lock = false) {
-  const today2 = witaDate(nowMs), open = await openIn(db, employeeId, nowMs);
-  const days = open && open.work_date !== today2 ? [today2, open.work_date] : [today2];
-  const marks = days.map(() => "?").join(",");
-  const events = await all(db, `SELECT kind,work_date,recorded_at FROM attendance_events e WHERE e.employee_id=? AND e.work_date IN (${marks}) AND ${effectiveEvent("e")} ORDER BY e.recorded_at,e.id`, employeeId, ...days);
-  const corrections = await all(db, `SELECT work_date,in_at,out_at FROM attendance_corrections WHERE employee_id=? AND work_date IN (${marks}) AND revoked_at IS NULL ORDER BY created_at,id`, employeeId, ...days);
+  const today2 = witaDate(nowMs), days = [today2, shiftDay(today2, -1)];
+  const events = await all(db, `SELECT id,kind,work_date,recorded_at FROM attendance_events
+  WHERE employee_id=? AND work_date IN (?,?) ORDER BY recorded_at,id`, employeeId, ...days);
+  const corrections = await all(db, `SELECT work_date,in_at,out_at,void_event_id,created_at FROM attendance_corrections
+  WHERE employee_id=? AND work_date IN (?,?) AND revoked_at IS NULL ORDER BY created_at,id`, employeeId, ...days);
   const limit = await checkoutLimits(db, {
     lock,
     employeeId
   });
-  const inTime = (since) => withinCheckout(since, limit(employeeId, since), nowMs);
-  const correctedOut = (day) => corrections.some((c) => c.work_date === day && c.out_at);
-  const correctedInOn = (day) => corrections.filter((c) => c.work_date === day && c.in_at).at(-1)?.in_at || null;
-  const correctedIn = correctedInOn(today2);
-  const firstIn = events.find((e) => e.work_date === today2 && e.kind === "IN")?.recorded_at || null;
-  const checkedIn = Boolean(firstIn || correctedIn);
-  const checkedOut = events.some((e) => e.work_date === today2 && e.kind === "OUT") || correctedOut(today2);
-  const openPending = Boolean(open) && !correctedOut(open?.work_date);
-  const openSince = open ? correctedInOn(open.work_date) || open.recorded_at : null;
-  let session = null;
-  if (openPending && inTime(openSince)) session = {
-    work_date: open.work_date,
-    since: openSince,
-    in_event_id: open.id
-  };
-  else if (correctedIn && !firstIn && !checkedOut && inTime(correctedIn)) session = {
-    work_date: today2,
-    since: correctedIn,
-    in_event_id: null
-  };
-  const state = session ? "OPEN" : checkedIn ? "DONE" : "NONE";
-  const expired = !session && (openPending && !inTime(openSince) || checkedIn && !checkedOut);
-  const basis = session?.since || (openPending ? openSince : null) || correctedIn || firstIn || new Date(nowMs).toISOString();
+  const [current, previous] = days.map((day) => {
+    const { firstIn, lastOut, inAt, correctedOut } = effectiveAttendance(events.filter((e) => e.work_date === day), corrections.filter((c) => c.work_date === day));
+    const checkedOut = Boolean(correctedOut || lastOut && inAt && (lastOut.recorded_at >= inAt || firstIn && lastOut.recorded_at >= firstIn.recorded_at));
+    return {
+      work_date: day,
+      since: inAt,
+      in_event_id: firstIn?.id || null,
+      checkedOut
+    };
+  });
+  const pending = [current, previous].filter((day) => day.since && !day.checkedOut);
+  const session = pending.find((day) => withinCheckout(day.since, limit(employeeId, day.since), nowMs)) || null;
+  const state = session ? "OPEN" : current.since ? "DONE" : "NONE";
+  const expiredDay = !session && !current.checkedOut && pending.find((day) => Date.parse(day.since) <= nowMs && (day === current || withinCheckout(day.since, attendanceRules.sessionHours, nowMs)));
+  const expired = Boolean(expiredDay);
+  const basis = session?.since || expiredDay?.since || current.since || new Date(nowMs).toISOString();
   const checkoutHours = limit(employeeId, basis);
   return {
     state,
     session,
-    checked_out: state === "DONE" && checkedOut,
+    checked_out: state === "DONE" && current.checkedOut,
     expired,
     checkout_hours: checkoutHours,
     checkout_until: session ? new Date(Date.parse(session.since) + checkoutHours * HOUR).toISOString() : null,

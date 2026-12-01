@@ -588,6 +588,59 @@ test('order: night shift closes yesterday’s session; corrections by the superv
  assert.deepEqual((await status(wita(today(),'00:02'))).allowed,{IN:true,OUT:false});
  assert.equal((await submit(f,device,submission(f.e.guard),wita(today(),'00:03'))).kind,'IN');
 });
+test('an overnight check-in entered by a supervisor can be closed from the phone after midnight',async t=>{
+ const f=fixture(t),person=f.e.guard,device=await registerDevice(f,{owner:person});
+ await addPoint(f);
+ const night=shiftDay(today(),-3),morning=shiftDay(night,1),at=wita(morning,'05:00');
+ await f.route(f.users.staff,'corrections','POST',{employee_id:person.id,work_date:night,
+  in_at:new Date(wita(night,'21:00')).toISOString(),reason:'Lupa absen masuk'});
+ const status=await f.form('person',await sign(device,'person',{employee_id:person.id},at),{nowMs:at});
+ assert.deepEqual(status.allowed,{IN:false,OUT:true});
+ assert.equal(status.checkout_until,new Date(wita(morning,'06:00')).toISOString());
+ const checkout=await submit(f,device,submission(person,'OUT'),at);
+ assert.equal(checkout.work_date,night);
+ assert.equal((await submit(f,device,submission(person),at+60000)).work_date,morning);
+});
+test('the original check-in may be older than 16 hours when its corrected time is still in range',async t=>{
+ const f=fixture(t),person=f.e.guard,device=await registerDevice(f,{owner:person});
+ await addPoint(f);
+ const day=shiftDay(today(),-2);
+ const entry=await submit(f,device,submission(person),wita(day,'00:10'));
+ await f.route(f.users.staff,'corrections','POST',{employee_id:person.id,work_date:day,
+  in_at:new Date(wita(day,'10:00')).toISOString(),reason:'Jam masuk sebenarnya'});
+ const checkout=await submit(f,device,submission(person,'OUT'),wita(day,'18:00'));
+ assert.equal(one(f.db,'SELECT pair_event_id FROM attendance_events WHERE id=?',checkout.event_id).pair_event_id,entry.event_id);
+});
+test('only one effective checkout can close a work date with multiple legacy check-ins',async t=>{
+ const f=fixture(t),person=f.e.guard,device=await registerDevice(f,{owner:person});
+ await addPoint(f);
+ const day=shiftDay(today(),-2),entry=await submit(f,device,submission(person),wita(day,'08:00'));
+ const legacy=one(f.db,'SELECT * FROM attendance_events WHERE id=?',entry.event_id);
+ insert(f.db,'attendance_events',{...legacy,id:randomUUID(),client_key:randomUUID(),
+  recorded_at:new Date(wita(day,'08:02')).toISOString()});
+ await submit(f,device,submission(person,'OUT'),wita(day,'15:00'));
+ await assert.rejects(submit(f,device,submission(person,'OUT'),wita(day,'15:05')),errorWith(409,'ALREADY_CHECKED_OUT'));
+ assert.equal(one(f.db,"SELECT count(*) n FROM attendance_events WHERE kind='OUT'").n,1);
+});
+test('review follows recap when a supervisor records checkout or revokes a check-in correction',async t=>{
+ const f=fixture(t),person=f.e.guard,device=await registerDevice(f,{owner:person});
+ await addPoint(f);
+ const day=shiftDay(today(),-4),nextDay=shiftDay(day,1);
+ const correct=(work_date,times)=>f.route(f.users.staff,'corrections','POST',
+  {employee_id:person.id,work_date,...times,reason:'Koreksi uji'});
+ const entry=await submit(f,device,submission(person),wita(day,'08:00'));
+ await f.route(f.users.manager,'references','POST',{employee_id:person.id,event_id:entry.event_id});
+ await correct(day,{out_at:new Date(wita(day,'16:00')).toISOString()});
+ const review=async date=>(await f.route(f.users.manager,'review','GET',{},`from=${date}&to=${date}`)).items;
+ assert.deepEqual(await review(day),[]);
+ const correction=await correct(nextDay,{in_at:new Date(wita(nextDay,'08:00')).toISOString()});
+ const checkout=await submit(f,device,submission(person,'OUT'),wita(nextDay,'16:00'));
+ assert.deepEqual(await review(nextDay),[]);
+ await f.route(f.users.staff,`corrections/${correction.id}/revoke`,'POST',{row_version:correction.row_version});
+ const recap=await f.route(f.users.manager,`recap/${person.id}`,'GET',{},`from=${nextDay}&to=${nextDay}`);
+ assert.equal(recap.days[0].status,'TANPA_MASUK');
+ assert.deepEqual((await review(nextDay)).map(item=>[item.id,item.flags]),[[checkout.event_id,['TANPA_MASUK']]]);
+});
 test('checkout limit: Keamanan Wilayah night check-ins (Shift 3) keep 16 hours; the limit counts from the corrected check-in time',async t=>{
  const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard});await addPoint(f);
  const status=async nowMs=>f.form('person',await sign(device,'person',{employee_id:f.e.guard.id},nowMs),{nowMs});

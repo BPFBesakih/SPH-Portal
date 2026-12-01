@@ -5,7 +5,7 @@ import {Buffer} from 'node:buffer';
 import {createHash, randomUUID} from 'node:crypto';
 import {all, one, run, insert, update, audit, assert, now, AppError} from './db.mjs';
 import {digest} from './auth.mjs';
-import {attendanceRules, witaDate, matchPoint, jumped, signatureMessage, cleanPublicKey, keyThumbprint, importPublicKey, verifySignature, checkoutHoursFor, withinCheckout} from './attendance-rules.mjs';
+import {attendanceRules, witaDate, shiftDay, matchPoint, jumped, signatureMessage, cleanPublicKey, keyThumbprint, importPublicKey, verifySignature, checkoutHoursFor, withinCheckout, effectiveAttendance} from './attendance-rules.mjs';
 export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit']);
 const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit']);
 export const attendanceFormLimits = Object.freeze({
@@ -334,11 +334,6 @@ export async function admitDeviceAction(db, action, deviceId) {
   };
 }
 const effectiveEvent = alias => `NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=${alias}.id AND c.revoked_at IS NULL)`;
-async function openIn(db, employeeId, nowMs) {
-  return await one(db, `SELECT * FROM attendance_events e WHERE e.employee_id=? AND e.kind='IN' AND e.recorded_at>=?
-  AND NOT EXISTS(SELECT 1 FROM attendance_current_pairs p WHERE p.in_event_id=e.id)
-  AND ${effectiveEvent('e')} ORDER BY e.recorded_at DESC,e.id DESC LIMIT 1`, employeeId, new Date(nowMs - attendanceRules.sessionHours * HOUR - 60000).toISOString()) || null;
-}
 export async function checkoutLimits(db, {lock = false, employeeId = null} = {}) {
   const anywhere = new Set((await outsideOfficePolicy(db, lock)).employee_ids);
   const codes = nightShiftPositions.map(() => '?').join(',');
@@ -358,42 +353,36 @@ export async function checkoutLimits(db, {lock = false, employeeId = null} = {})
   };
 }
 async function attendanceOrder(db, employeeId, nowMs, lock = false) {
-  const today = witaDate(nowMs), open = await openIn(db, employeeId, nowMs);
-  const days = open && open.work_date !== today ? [today, open.work_date] : [today];
-  const marks = days.map(() => '?').join(',');
-  const events = await all(db, `SELECT kind,work_date,recorded_at FROM attendance_events e WHERE e.employee_id=? AND e.work_date IN (${marks}) AND ${effectiveEvent('e')} ORDER BY e.recorded_at,e.id`, employeeId, ...days);
-  const corrections = await all(db, `SELECT work_date,in_at,out_at FROM attendance_corrections WHERE employee_id=? AND work_date IN (${marks}) AND revoked_at IS NULL ORDER BY created_at,id`, employeeId, ...days);
+  const today = witaDate(nowMs), days = [today, shiftDay(today, -1)];
+  const events = await all(db, `SELECT id,kind,work_date,recorded_at FROM attendance_events
+  WHERE employee_id=? AND work_date IN (?,?) ORDER BY recorded_at,id`, employeeId, ...days);
+  const corrections = await all(db, `SELECT work_date,in_at,out_at,void_event_id,created_at FROM attendance_corrections
+  WHERE employee_id=? AND work_date IN (?,?) AND revoked_at IS NULL ORDER BY created_at,id`, employeeId, ...days);
   const limit = await checkoutLimits(db, {
     lock,
     employeeId
   });
-  const inTime = since => withinCheckout(since, limit(employeeId, since), nowMs);
-  const correctedOut = day => corrections.some(c => c.work_date === day && c.out_at);
-  const correctedInOn = day => corrections.filter(c => c.work_date === day && c.in_at).at(-1)?.in_at || null;
-  const correctedIn = correctedInOn(today);
-  const firstIn = events.find(e => e.work_date === today && e.kind === 'IN')?.recorded_at || null;
-  const checkedIn = Boolean(firstIn || correctedIn);
-  const checkedOut = events.some(e => e.work_date === today && e.kind === 'OUT') || correctedOut(today);
-  const openPending = Boolean(open) && !correctedOut(open?.work_date);
-  const openSince = open ? correctedInOn(open.work_date) || open.recorded_at : null;
-  let session = null;
-  if (openPending && inTime(openSince)) session = {
-    work_date: open.work_date,
-    since: openSince,
-    in_event_id: open.id
-  }; else if (correctedIn && !firstIn && !checkedOut && inTime(correctedIn)) session = {
-    work_date: today,
-    since: correctedIn,
-    in_event_id: null
-  };
-  const state = session ? 'OPEN' : checkedIn ? 'DONE' : 'NONE';
-  const expired = !session && (openPending && !inTime(openSince) || checkedIn && !checkedOut);
-  const basis = session?.since || (openPending ? openSince : null) || correctedIn || firstIn || new Date(nowMs).toISOString();
+  const [current, previous] = days.map(day => {
+    const {firstIn, lastOut, inAt, correctedOut} = effectiveAttendance(events.filter(e => e.work_date === day), corrections.filter(c => c.work_date === day));
+    const checkedOut = Boolean(correctedOut || lastOut && inAt && (lastOut.recorded_at >= inAt || firstIn && lastOut.recorded_at >= firstIn.recorded_at));
+    return {
+      work_date: day,
+      since: inAt,
+      in_event_id: firstIn?.id || null,
+      checkedOut
+    };
+  });
+  const pending = [current, previous].filter(day => day.since && !day.checkedOut);
+  const session = pending.find(day => withinCheckout(day.since, limit(employeeId, day.since), nowMs)) || null;
+  const state = session ? 'OPEN' : current.since ? 'DONE' : 'NONE';
+  const expiredDay = !session && !current.checkedOut && pending.find(day => Date.parse(day.since) <= nowMs && (day === current || withinCheckout(day.since, attendanceRules.sessionHours, nowMs)));
+  const expired = Boolean(expiredDay);
+  const basis = session?.since || expiredDay?.since || current.since || new Date(nowMs).toISOString();
   const checkoutHours = limit(employeeId, basis);
   return {
     state,
     session,
-    checked_out: state === 'DONE' && checkedOut,
+    checked_out: state === 'DONE' && current.checkedOut,
     expired,
     checkout_hours: checkoutHours,
     checkout_until: session ? new Date(Date.parse(session.since) + checkoutHours * HOUR).toISOString() : null,

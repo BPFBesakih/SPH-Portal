@@ -581,6 +581,13 @@ try{
     const version=(await portal(manager,'attendance/points')).outside_access.version;
     await portal(manager,'attendance/outside-access/'+late.id,'PATCH',{allowed:true,version});
     assert.equal(await statusOf(),'BELUM_PULANG');
+    await portal(manager,'attendance/outside-access/'+late.id,'PATCH',{allowed:false,version:version+1});
+    const corrected=await portal(manager,'attendance/corrections','POST',{employee_id:late.id,work_date:day,
+      out_at:new Date(Date.parse(at)+8*3600000).toISOString(),reason:'Jam pulang dikonfirmasi'});
+    assert(corrected.id);
+    assert.equal(await statusOf(),'HADIR');
+    const updatedReview=await portal(manager,'attendance/review','GET',{},`from=${day}&to=${day}`);
+    assert(!updatedReview.items.some(i=>i.employee.id===late.id&&i.flags.includes('TANPA_PULANG')));
   });
   console.log(`${checks} attendance PostgreSQL checks passed.`);
 }finally{globalThis.fetch=realFetch;globalThis.Deno=priorDeno;globalThis.EdgeRuntime=priorRuntime;delete globalThis.__attendanceFixture;await pg.close();}
