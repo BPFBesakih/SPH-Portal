@@ -556,6 +556,7 @@ CREATE TABLE IF NOT EXISTS attendance_events (
  CHECK(within_point=1 OR point_id IS NULL OR outside_reason IS NOT NULL), CHECK((photo_storage_key IS NULL)=(photo_deleted_at IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS attendance_events_employee_time ON attendance_events(employee_id,recorded_at);
 CREATE INDEX IF NOT EXISTS attendance_events_day ON attendance_events(work_date,employee_id);
+CREATE INDEX IF NOT EXISTS attendance_events_pair_lookup ON attendance_events(pair_event_id) WHERE pair_event_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS attendance_events_device_time ON attendance_events(device_id,recorded_at);
 CREATE TRIGGER IF NOT EXISTS attendance_events_no_delete BEFORE DELETE ON attendance_events BEGIN SELECT RAISE(ABORT,'Catatan absen tidak boleh dihapus.'); END;
 CREATE TRIGGER IF NOT EXISTS attendance_events_no_update BEFORE UPDATE OF id,employee_id,kind,recorded_at,work_date,pair_event_id,device_id,client_key,latitude,longitude,accuracy_m,location_captured_at,point_id,point_name,distance_m,within_point,outside_reason,outside_note,photo_mime,photo_size,photo_checksum,flags,confirmed_order,created_at ON attendance_events BEGIN SELECT RAISE(ABORT,'Catatan absen tidak boleh diubah. Tambahkan koreksi.'); END;

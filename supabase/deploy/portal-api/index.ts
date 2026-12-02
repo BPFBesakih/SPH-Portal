@@ -11246,8 +11246,12 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     return await tx(db, async () => {
       if (typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.attendance:${row.employee_id}`);
       if (row.void_event_id) {
-        const replacement = await one(db, `SELECT p.out_event_id FROM attendance_events e JOIN attendance_current_pairs p ON p.in_event_id=e.pair_event_id
-     WHERE e.id=? AND p.out_event_id<>e.id AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.id<>? AND c.revoked_at IS NULL)`, row.void_event_id, row.id);
+        const replacement = await one(db, `SELECT replacement.id FROM attendance_events original
+     JOIN attendance_events replacement ON replacement.pair_event_id=original.pair_event_id AND replacement.id<>original.id
+     WHERE original.id=?
+      AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=replacement.id AND c.revoked_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=original.id AND c.id<>? AND c.revoked_at IS NULL)
+     LIMIT 1`, row.void_event_id, row.id);
         assert(!replacement, "Absen masuk ini sudah memiliki absen pulang pengganti. Sisihkan absen pengganti sebelum mencabut koreksi.", 409);
       }
       const next = await update(db, "attendance_corrections", row.id, b.row_version, {

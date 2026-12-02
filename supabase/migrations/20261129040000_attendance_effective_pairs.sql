@@ -1,4 +1,5 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 -- Keep the raw IN/OUT links immutable. The primary key of this projection also
 -- protects simultaneous submissions and restoration of a superseded checkout.
 LOCK TABLE portal.attendance_events, portal.attendance_corrections IN SHARE ROW EXCLUSIVE MODE;
@@ -37,5 +38,6 @@ END $$;
 CREATE TRIGGER attendance_update_pair AFTER INSERT OR UPDATE OF revoked_at,void_event_id OR DELETE ON portal.attendance_corrections
  FOR EACH ROW EXECUTE FUNCTION portal.attendance_update_pair();
 REVOKE ALL ON FUNCTION portal.attendance_claim_pair(),portal.attendance_update_pair() FROM PUBLIC,anon,authenticated,service_role;
+CREATE INDEX attendance_events_pair_lookup ON portal.attendance_events(pair_event_id) WHERE pair_event_id IS NOT NULL;
 DROP INDEX portal.attendance_events_one_pair;
 COMMIT;
