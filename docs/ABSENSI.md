@@ -162,6 +162,15 @@ Tanpa migrasi dan tanpa mengubah data. Edge berkas ini sudah memuat perubahan Ke
 
 Urutan Edge → `portal-api` → Pages dianjurkan. Bila Pages lebih dulu, halaman baru tetap berjalan seperti sebelumnya (tanpa `allowed` dari server, tombol kembali memakai konfirmasi lama).
 
+### Shift perkiraan dari jam pulang (cabang `claude/absensi-shift-perkiraan`)
+
+Tanpa migrasi dan tanpa mengubah data. Hanya portal (Hari ini, Absen saya, rincian rekap, dan ekspor) yang berubah; HP tidak berubah.
+
+1. `portal-api`: snapshot dasar `47807440a327707dfa6a60ec3b3f614576cf759a3030fcb3dae408aabb9166db` (master `62f811e`) → `0b9d8bdad51e9787d949617f175a4de2fafdb751db967817249739e98ee2750b`. Simpan dulu salinan versi aktif. Bila SHA-256 versi aktif berbeda, jalankan `node scripts/build-attendance-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya.
+2. Edge `attendance-form` → `0db5f339a19f47e2760552003dcab22053548082a0d3605e6e2bed1d23887dc5` **boleh ditunda**. Berkasnya berubah karena ikut membundel `attendance-schedule.mjs`, tetapi perilaku HP sama dengan `7994d5ae…`: bukti MASUK dan riwayat HP tetap hanya menilai pegawai berjadwal tetap.
+3. Merge PR: bundel `/app/` `portal-db74b2bf9d3a.js` + `portal-17362bdcfe12.css`. Bila Pages lebih dulu dari `portal-api`, portal hanya belum menampilkan keterangan shift perkiraan.
+4. Uji di portal: buka rincian rekap petugas Kunjungan, Parkir, atau Shuttle yang sudah absen pulang; di kolom Masuk tampil *Perkiraan: …* dan keterangan terlambat, di kolom Pulang *Kurang … dari … jam* atau *Jam kerja cukup*. Ekspor Excel punya kolom baru *Shift perkiraan* dan *Kurang jam (menit)* (Rincian harian) serta *Hari kurang jam* dan *Menit kurang jam* (Ringkasan).
+
 ## Riwayat pemasangan awal Tahap 1 (November 2026)
 
 Urutan mengikuti kebiasaan proyek: migrasi → Edge Function → aset Pages → pemeriksaan produksi. Pengaman rilis membuat urutan Pages dan server aman bila tertukar: menu Absensi baru tampil setelah `portal-api` menjawab `attendance/overview`.
@@ -253,6 +262,18 @@ Acuan melekat ke kode posisi. Pegawai melihat pilihan untuk posisi utamanya, ata
 Untuk Keamanan, daftar berlaku sebagai acuan bidang. Pembagian shift per wilayah atau regu mengikuti penugasan. Kode `71001` memang tidak dipakai.
 
 Kepala Urusan Pengadaan & Pelayanan Internal (`BPB_S_P011`) dan Koordinator Pelayanan Internal (`BPB_S_P025`) mengikuti jadwal reguler Sekretariat beserta kalender liburnya. Acuan untuk posisi lain, misalnya Pengolahan Sampah, menyusul dari SDM.
+
+### Shift perkiraan dari jam pulang
+
+Keputusan pemilik 2 Desember 2026. Penugasan harian belum ada, jadi untuk pegawai yang posisi utamanya punya acuan shift, portal memperkirakan shift dari jam absen. Yang terpenting pegawai bekerja sepanjang shiftnya (8 jam untuk shift penuh).
+
+- **Shift dipilih dari jam pulang** yang berlaku (sesudah koreksi atasan): acuan posisi yang jam selesainya paling dekat dengan jam pulang. Bila seri, jam mulai paling dekat dengan jam masuk; lalu shift yang lebih panjang; lalu kode terkecil. Shift malam selesai esok hari.
+- **Terlambat** bila jam masuk sama dengan atau sesudah jam mulai terlambat shift perkiraan (menit ke-16), dihitung sejak jam mulai shift.
+- **Kurang jam** = panjang shift perkiraan − lama kerja (jam pulang − jam masuk). Targetnya panjang shift itu sendiri: 8 jam untuk shift penuh, 5 jam untuk half-shift, dan panjang masing-masing untuk shift Keamanan yang lain (misalnya `30002` 7 jam, `30003` 9 jam).
+- Tanpa jam pulang, shift tidak diperkirakan dan tidak ada keterangan. Begitu atasan mencatat jam pulang, keterangan muncul.
+- Akibat yang diterima pemilik: pegawai yang terlambat lalu pulang lebih lambat terbaca sebagai shift berikutnya. Contoh Kunjungan masuk 09.30: pulang 15.00 → *Ops. Kunjungan Shift 1*, terlambat 2 jam 30 menit dan kurang 2 jam 30 menit; pulang 18.00 → *Ops. Kunjungan Shift 2*, tanpa keterangan.
+- Pegawai berjadwal tetap (Sekretariat) tidak berubah: tetap dinilai dari jam masuk 08.00, tanpa kurang jam.
+- Keterangan hanya di portal (Hari ini, Absen saya, rincian rekap, ekspor). Bukti MASUK dan riwayat di HP tidak menampilkannya, karena jam pulang belum ada saat absen masuk.
 
 ## Penyimpangan dari PRD / belum di tahap 1
 

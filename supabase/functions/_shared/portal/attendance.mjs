@@ -501,7 +501,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       rows.push({
         employee: view(person),
         ...result,
-        timing: arrivalTiming(calendar, id, day, result.in_at),
+        timing: arrivalTiming(calendar, id, day, result.in_at, result.out_at),
         last_event: last ? eventView(last, owners) : null,
         can_manage: writeAccess(scope, id).allowed,
         self: id === user.employee_id
@@ -529,7 +529,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     const detail = url?.searchParams.get('detail') === '1';
     if (detail) {
       const calendar = await loadFixedSchedules(db, r.from, r.to);
-      for (const person of recap) for (const day of person.days) day.timing = arrivalTiming(calendar, person.employee_id, day.date, day.in_at);
+      for (const person of recap) for (const day of person.days) day.timing = arrivalTiming(calendar, person.employee_id, day.date, day.in_at, day.out_at);
     }
     return {
       from: r.from,
@@ -559,7 +559,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       })
     });
     const calendar = await loadFixedSchedules(db, r.from, r.to, id);
-    for (const day of recap.days) day.timing = arrivalTiming(calendar, id, day.date, day.in_at);
+    for (const day of recap.days) day.timing = arrivalTiming(calendar, id, day.date, day.in_at, day.out_at);
     const access = writeAccess(scope, id), names = new Map();
     for (const uid of new Set([...data.corrections, ...data.notes].map(x => x.created_by))) names.set(uid, (await one(db, 'SELECT username FROM users WHERE id=?', uid))?.username || '');
     const reference = await one(db, 'SELECT event_id,set_at FROM attendance_reference_photos WHERE employee_id=?', id);

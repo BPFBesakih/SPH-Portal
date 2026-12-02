@@ -9993,6 +9993,16 @@ async function loadFixedSchedules(db, from, to, employeeId = null) {
   FROM attendance_schedule_weekdays w JOIN attendance_schedule_shifts s ON s.code=w.shift_code`)) {
     weekdays.set(`${org_unit_id}/${weekday_no}`, shift);
   }
+  const shiftCodes = [...new Set(positionShiftPairs.map(([, shift]) => shift))];
+  const shiftsByCode = new Map((await all(db, `SELECT ${shiftFields} FROM attendance_schedule_shifts s
+  WHERE s.code IN (${shiftCodes.map(() => "?").join(",")})`, ...shiftCodes)).map((shift) => [shift.code, shift]));
+  const shiftsByPosition = /* @__PURE__ */ new Map();
+  for (const [position, code] of positionShiftPairs) {
+    const shift = shiftsByCode.get(code);
+    if (!shift) continue;
+    if (!shiftsByPosition.has(position)) shiftsByPosition.set(position, []);
+    shiftsByPosition.get(position).push(shift);
+  }
   const holidays = /* @__PURE__ */ new Map(), years = /* @__PURE__ */ new Set();
   for (const row of await all(db, "SELECT CAST(work_date AS TEXT) AS day,name FROM attendance_schedule_holidays WHERE work_date>=? AND work_date<=?", from.slice(0, 4) + "-01-01", to.slice(0, 4) + "-12-31")) {
     holidays.set(row.day, row.name);
@@ -10002,13 +10012,37 @@ async function loadFixedSchedules(db, from, to, employeeId = null) {
     byEmployee,
     weekdays,
     holidays,
-    years
+    years,
+    shiftsByPosition
   };
 }
-function fixedScheduleOn(calendar, employeeId, day) {
+function placementOn(calendar, employeeId, day) {
   const matches = calendar?.byEmployee.get(employeeId)?.filter((p) => p.valid_from <= day && (!p.valid_to || p.valid_to >= day));
-  if (matches?.length !== 1) return null;
-  const placement = matches[0];
+  return matches?.length === 1 ? matches[0] : null;
+}
+var atMinute = (day, time) => Date.parse(`${day}T${time}:00+08:00`) / 6e4;
+var minuteOf = (iso) => Math.floor(Date.parse(iso) / 6e4);
+function estimatedShiftOn(calendar, employeeId, day, inAt, outAt) {
+  if (!inAt || !outAt || !calendar?.shiftsByPosition) return null;
+  const placement = placementOn(calendar, employeeId, day);
+  const shifts = placement && calendar.shiftsByPosition.get(placement.code);
+  if (!shifts?.length) return null;
+  const arrival = minuteOf(inAt), departure = minuteOf(outAt);
+  const options = shifts.map((shift) => {
+    const start = atMinute(day, shift.start_time), end = atMinute(day, shift.end_time) + Number(shift.end_day_offset || 0) * 1440;
+    return {
+      shift,
+      start,
+      end,
+      length: end - start
+    };
+  });
+  options.sort((a, b) => Math.abs(departure - a.end) - Math.abs(departure - b.end) || Math.abs(arrival - a.start) - Math.abs(arrival - b.start) || b.length - a.length || a.shift.code.localeCompare(b.shift.code));
+  return options[0];
+}
+function fixedScheduleOn(calendar, employeeId, day) {
+  const placement = placementOn(calendar, employeeId, day);
+  if (!placement) return null;
   if (!placement.org_unit_id || placement.starts_on > day || rotatingPositions.has(placement.code)) return null;
   const weekday = (/* @__PURE__ */ new Date(day + "T00:00:00Z")).getUTCDay() || 7;
   const shift = calendar.weekdays.get(`${placement.org_unit_id}/${weekday}`);
@@ -10020,18 +10054,37 @@ function fixedScheduleOn(calendar, employeeId, day) {
     shift: day_type === "WORK" ? shift : null
   };
 }
-function arrivalTiming(calendar, employeeId, day, inAt) {
+function arrivalTiming(calendar, employeeId, day, inAt, outAt = null) {
   if (!inAt) return null;
+  const arrival = minuteOf(inAt);
   const shift = fixedScheduleOn(calendar, employeeId, day)?.shift;
-  if (!shift) return null;
-  const arrival = Math.floor(Date.parse(inAt) / 6e4);
-  const atMinute = (time) => Date.parse(`${day}T${time}:00+08:00`) / 6e4;
-  const late = arrival >= atMinute(shift.late_time);
+  if (shift) {
+    const late2 = arrival >= atMinute(day, shift.late_time);
+    return {
+      late: late2,
+      minutes: late2 ? Math.max(0, arrival - atMinute(day, shift.start_time)) : 0,
+      start_time: shift.start_time,
+      late_time: shift.late_time
+    };
+  }
+  const estimate = estimatedShiftOn(calendar, employeeId, day, inAt, outAt);
+  if (!estimate) return null;
+  const { shift: guess, start, length } = estimate;
+  const late = arrival >= atMinute(day, guess.late_time);
+  const worked = Math.max(0, minuteOf(outAt) - arrival);
   return {
     late,
-    minutes: late ? Math.max(0, arrival - atMinute(shift.start_time)) : 0,
-    start_time: shift.start_time,
-    late_time: shift.late_time
+    minutes: late ? Math.max(0, arrival - start) : 0,
+    start_time: guess.start_time,
+    late_time: guess.late_time,
+    estimated: true,
+    shift_code: guess.code,
+    shift_name: guess.name,
+    end_time: guess.end_time,
+    end_day_offset: Number(guess.end_day_offset || 0),
+    target_minutes: length,
+    worked_minutes: worked,
+    short_minutes: Math.max(0, length - worked)
   };
 }
 
@@ -10908,7 +10961,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
       rows.push({
         employee: view(person),
         ...result,
-        timing: arrivalTiming(calendar, id, day, result.in_at),
+        timing: arrivalTiming(calendar, id, day, result.in_at, result.out_at),
         last_event: last ? eventView(last, owners) : null,
         can_manage: writeAccess(scope, id).allowed,
         self: id === user.employee_id
@@ -10936,7 +10989,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     const detail = url?.searchParams.get("detail") === "1";
     if (detail) {
       const calendar = await loadFixedSchedules(db, r.from, r.to);
-      for (const person of recap) for (const day of person.days) day.timing = arrivalTiming(calendar, person.employee_id, day.date, day.in_at);
+      for (const person of recap) for (const day of person.days) day.timing = arrivalTiming(calendar, person.employee_id, day.date, day.in_at, day.out_at);
     }
     return {
       from: r.from,
@@ -10966,7 +11019,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
       })
     });
     const calendar = await loadFixedSchedules(db, r.from, r.to, id);
-    for (const day of recap.days) day.timing = arrivalTiming(calendar, id, day.date, day.in_at);
+    for (const day of recap.days) day.timing = arrivalTiming(calendar, id, day.date, day.in_at, day.out_at);
     const access = writeAccess(scope, id), names = /* @__PURE__ */ new Map();
     for (const uid2 of new Set([...data.corrections, ...data.notes].map((x) => x.created_by))) names.set(uid2, (await one(db, "SELECT username FROM users WHERE id=?", uid2))?.username || "");
     const reference = await one(db, "SELECT event_id,set_at FROM attendance_reference_photos WHERE employee_id=?", id);
