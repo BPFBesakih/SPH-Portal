@@ -64,8 +64,8 @@ Izin baru: `hr.attendance.read`, `.manage`, `.devices`, `.settings` (modul `hr`)
 | Edge Function halaman absen | `supabase/functions/attendance-form/index.ts` → paket `supabase/deploy/attendance-form/index.ts` (`node scripts/build-attendance-form.mjs`) |
 | Gateway Pages `/api/attendance-form/*` | `site-info/lib/attendance-form.mjs`, `site-info/functions/api/attendance-form/[[action]].js` |
 | Tambalan `portal-api` | `scripts/build-attendance-deploy.mjs` → `supabase/deploy/portal-api/index.ts` |
-| Migrasi | `supabase/migrations/20261105120000_attendance_module.sql` (dan padanan SQLite di `schema.sql`) |
-| Pra-cek rilis (hanya membaca) | `supabase/checks/check-attendance-readiness.sql`; dampak aturan atasan langsung: `supabase/checks/check-attendance-direct-supervisor.sql` |
+| Migrasi | `supabase/migrations/20261105120000_attendance_module.sql` untuk pemasangan awal. `supabase/migrations/20261129040000_attendance_effective_pairs.sql` untuk pasangan MASUK/PULANG setelah koreksi. Padanan SQLite ada di `schema.sql`. |
+| Pemeriksaan rilis (baca-saja) | [Kesiapan Absensi](../supabase/checks/check-attendance-readiness.sql), [dampak aturan atasan langsung](../supabase/checks/check-attendance-direct-supervisor.sql), dan [pasangan setelah koreksi](../supabase/checks/check-attendance-effective-pairs.sql) |
 | Jadwal retensi selfie (opsional) | `supabase/setup/schedule-attendance-retention.sql` (pg_cron + pg_net → operasi `retention`) |
 | Antarmuka | `public/attendance.js` (menu Absensi), `public/absen/` (PWA HP), `public/assets/vendor/leaflet/` (Leaflet 1.9.4, BSD-2) |
 
@@ -98,9 +98,17 @@ Pengujian SQLite mencakup tanda tangan HP, urutan MASUK/PULANG (termasuk batas p
 
 ## Rilis pembaruan
 
-Berlaku untuk pembaruan sesudah pemasangan awal. Urutannya tetap migrasi → Edge Function → `portal-api` → merge (Pages).
+Berlaku untuk pembaruan sesudah pemasangan awal. Jika rilis memuat semua komponen, urutannya migrasi → Edge Function → `portal-api` → merge (Pages).
 
 **`portal-api` selalu ditambal di atas versi yang sedang tayang.** Unduh versi aktif, simpan salinannya sebagai titik kembali, lalu hitung SHA-256-nya. Bila sama dengan snapshot dasar pembaruan itu, deploy `supabase/deploy/portal-api/index.ts` dari repo. Bila berbeda, jalankan `node scripts/build-attendance-deploy.mjs <berkas-aktif.ts> <sha256>` dan deploy hasilnya; skrip hanya membangkitkan ulang lingkup Absensi, sehingga tambalan modul lain tetap utuh. Jangan mendeploy berkas `portal-api` dari rilis atau cabang yang lebih lama, karena kode Absensi yang lebih baru ikut tercabut.
+
+### PR #55 — cabut koreksi dan catat pulang pengganti
+
+Migrasi `20261129040000_attendance_effective_pairs.sql` dari PR #51 memindahkan batas satu catatan PULANG per MASUK ke tabel pasangan efektif. Catatan asli beserta tautan MASUK/PULANG tetap tersimpan. Setelah atasan menyisihkan PULANG yang keliru, pegawai bisa mencatat PULANG pengganti. Untuk memulihkan PULANG asli, sisihkan penggantinya terlebih dahulu.
+
+1. Setelah tabel dasar Absensi terpasang, jalankan [pemeriksaan pasangan Absensi](../supabase/checks/check-attendance-effective-pairs.sql) di SQL Editor. Jika hasilnya `SIAP_MIGRASI`, jalankan hanya [migrasi pasangan efektif](../supabase/migrations/20261129040000_attendance_effective_pairs.sql). Migrasi berjalan dalam satu transaksi. Jika kunci tabel sedang sibuk dan migrasi gagal, periksa status lagi dan ulangi pada waktu trafik rendah. Jika hasil awal `TERPASANG`, lewati penerapan. Status `PERLU_DIPERIKSA` memerlukan pemeriksaan skema sebelum melanjutkan.
+2. Jalankan kembali pemeriksaan. Status `TERPASANG` memastikan indeks unik lama sudah dilepas, kedua trigger aktif, tabel tetap privat, dan pasangan tersimpan cocok dengan catatan yang berlaku. Pada lingkungan uji, sisihkan PULANG, catat PULANG pengganti, lalu periksa bahwa pencabutan koreksi pertama menerima `409`. Sisihkan pengganti dan cabut koreksi pertama untuk memastikan PULANG asli pulih.
+3. Untuk produksi yang sudah menjalankan `portal-api` v44 dan `attendance-form` v6, migrasi ini cukup untuk memperbaiki alur pasangan. Bila menerbitkan tambahan kompatibilitas PR #55 agar pencabutan koreksi juga berhasil sebelum migrasi, bangun ulang hanya modul Absensi dengan `scripts/build-attendance-deploy.mjs` di atas snapshot `portal-api` aktif yang sudah diverifikasi SHA-256. Simpan snapshot itu untuk rollback dan uji paket hasil tambalan. Build backend penuh dapat menghilangkan rute modul yang sudah tayang.
 
 ### PR #46 — jadwal Sekretariat dan cek radius sebelum selfie (di-merge 26 November)
 
@@ -145,7 +153,7 @@ Terbitkan bundel `attendance-form` dan aset `/absen/` untuk menampilkan daftar b
 
 ### Urutan MASUK/PULANG (cabang `claude/absensi-urutan-masuk-pulang`)
 
-Tanpa migrasi dan tanpa mengubah data. Edge berkas ini sudah memuat perubahan Kepala Urusan (PR #52), jadi bila PR #52 belum dideploy, langkah ini sekaligus merilisnya.
+Edge ini sudah memuat perubahan Kepala Urusan (PR #52), jadi bila PR #52 belum dideploy, langkah ini sekaligus merilisnya. Untuk pencabutan koreksi pada `portal-api` rilis ini dan pencatatan PULANG pengganti, siapkan migrasi pasangan efektif sesuai langkah PR #55.
 
 1. Edge `attendance-form` → SHA-256 `7994d5ae33f49ae4a4c5ca0dc2d36370e9576bd72594b5fdc8982350961b3c19`, `verify_jwt` tetap mati. Simpan dulu versi aktif sebagai titik kembali (`527a1fe1942f4dc639f1a8dce43c0beb18cad362c0e180f3dac491bc7b1e20a5` bila PR #52 sudah dideploy). Mulai saat ini server menerapkan urutan, juga untuk HP yang masih memuat halaman lama: halaman lama tetap menampilkan konfirmasi "Tetap absen?", tetapi kiriman yang salah urutan ditolak dengan pesan server sebelum selfie diunggah.
 2. `portal-api` (Hari ini, Rekap, ekspor, dan Perlu dicek memakai batas 9 jam): snapshot dasar `669fa2946e4700fe9cfbfb0bc2fd15efccb5ea79ba65d3e2c5bcee7db4e32c8e` (master `9b38bc8`) → `47807440a327707dfa6a60ec3b3f614576cf759a3030fcb3dae408aabb9166db`. Simpan dulu salinan versi aktif. Bila SHA-256 versi aktif berbeda, jalankan `node scripts/build-attendance-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya. Bila langkah ini tertunda, aturan di HP tetap berlaku; hanya status portal yang masih memakai 16 jam.
@@ -195,10 +203,11 @@ Urutan mengikuti kebiasaan proyek: migrasi → Edge Function → aset Pages → 
 
 ## Rollback
 
-Kembalikan per pembaruan, mulai dari yang terakhir dirilis. Migrasi Absensi aditif dan boleh dibiarkan; data absen tetap tersimpan.
+Kembalikan per pembaruan, mulai dari yang terakhir dirilis. Untuk pasangan efektif, pertahankan migrasi dan catatan asli. Setelah PULANG pengganti tersimpan, beberapa catatan historis dapat menunjuk MASUK yang sama sehingga indeks unik lama tidak bisa dipasang kembali.
 
 | Pembaruan | Edge `attendance-form` | `portal-api` | Pages |
 |---|---|---|---|
+| PR #55 | Sama | Jika paket kompatibilitas diterbitkan, pulihkan snapshot aktif yang disimpan sebelum langkah itu | Sama |
 | Urutan MASUK/PULANG dan batas 9 jam | salinan versi aktif sebelum deploy (`527a1fe1…` bila PR #52 sudah dideploy) | salinan versi aktif sebelum deploy (`669fa294…` bila itu yang aktif) | revert PR urutan |
 | PR #48 | `9c3db4bc…` | salinan versi aktif sebelum deploy (`62c82e42…` bila itu yang aktif) | revert PR #48 |
 | PR #47 | `7ee11ac2…` | salinan versi aktif sebelum deploy (`d09d5a36…` bila itu yang aktif) | revert PR #47, sesudah PR #48 di-revert |

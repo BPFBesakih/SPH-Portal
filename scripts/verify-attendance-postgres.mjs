@@ -66,8 +66,17 @@ try{
   const deps={has,can,audit,readPhoto:null};
   const route=(user,path,method='GET',body={},query='')=>atomic(()=>attendanceRoutes({db,user,p:['attendance',...path.split('/').filter(Boolean)],method,body,url:new URL('https://x.invalid/?'+query)},deps));
 
-  await check('upgrading historical PostgreSQL checkouts backfills effective pairs and preserves immutable events',async()=>{
+  await check('historical PostgreSQL supports correction revocation before effective-pair backfill',async()=>{
     const migration=readFileSync(new URL(pairMigration,directory),'utf8');
+    const releaseCheck=readFileSync(new URL('../supabase/checks/check-attendance-effective-pairs.sql',import.meta.url),'utf8');
+    const pairStatus=async()=>{
+      const result=await pg.exec(releaseCheck);
+      const row=result.find(statement=>statement.rows[0]?.status)?.rows[0];
+      assert(row,'effective-pair release check must return a status row');
+      return row;
+    };
+    const before=await pairStatus();
+    assert.deepEqual([before.status,before.pair_mismatches],['SIAP_MIGRASI',null]);
     await pg.exec('BEGIN');
     try{
       const phone=await insert(db,'attendance_devices',{kind:'PERSONAL',owner_employee_id:people.guard.id,status:'PENDING'});
@@ -79,13 +88,28 @@ try{
         const left=await insert(db,'attendance_events',{...event,client_key:randomUUID(),kind:'OUT',recorded_at:day+'T08:00:00.000Z',pair_event_id:entered.id});
         rows.push([entered,left]);
       }
-      await insert(db,'attendance_corrections',{employee_id:people.guard.id,work_date:rows[1][1].work_date,
-        void_event_id:rows[1][1].id,reason:'Salah waktu',created_by:manager.id});
+      const addCorrection=event=>insert(db,'attendance_corrections',{employee_id:people.guard.id,work_date:event.work_date,
+        void_event_id:event.id,reason:'Salah waktu',created_by:manager.id});
+      const restored=await addCorrection(rows[0][1]);
+      await addCorrection(rows[1][1]);
+      const rawEvents=()=>all(db,'SELECT id,kind,recorded_at,pair_event_id FROM attendance_events ORDER BY work_date,recorded_at');
+      const originalEvents=await rawEvents();
+      assert.deepEqual(await one(db,`SELECT to_regclass('portal.attendance_current_pairs') IS NULL AS missing_projection,
+        to_regclass('portal.attendance_events_one_pair') IS NOT NULL AS has_legacy_index`),{missing_projection:true,has_legacy_index:true});
+      const revoked=await attendanceRoutes({db,user:manager,p:['attendance','corrections',restored.id,'revoke'],method:'POST',
+        body:{row_version:restored.row_version},url:new URL('https://x.invalid/')},deps);
+      assert.deepEqual(revoked,{id:restored.id,revoked:true});
+      const correction=await one(db,'SELECT revoked_at,revoked_by FROM attendance_corrections WHERE id=?',restored.id);
+      assert(correction.revoked_at);
+      assert.equal(correction.revoked_by,manager.id);
+      assert.equal((await one(db,"SELECT count(*)::int n FROM audit_events WHERE action='REVOKE' AND object_type='attendance_corrections' AND object_key=?",restored.id)).n,1);
       await pg.exec(migration.replace(/^BEGIN;\s*/,'').replace(/COMMIT;\s*$/,''));
       assert.deepEqual(Array.from(await all(db,'SELECT * FROM attendance_current_pairs')),[{in_event_id:rows[0][0].id,out_event_id:rows[0][1].id}]);
-      assert.equal((await one(db,'SELECT count(*)::int n FROM attendance_events')).n,4);
+      assert.deepEqual(Array.from(await rawEvents()),Array.from(originalEvents));
     }finally{await pg.exec('ROLLBACK');}
     await pg.exec(migration);
+    const after=await pairStatus();
+    assert.deepEqual([after.status,after.lookup_index,after.pair_mismatches],['TERPASANG',true,0]);
   });
   await check('attendance tables use RLS and grant nothing to API roles; state row seeded',async()=>{
     for(const name of tables){
