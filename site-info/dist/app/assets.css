@@ -52,6 +52,11 @@
   .asset-workspace .page-heading .actions .button span { display: inline; }
   .asset-workspace .asset-stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .asset-scan form { grid-template-columns: 1fr; }
+  [data-scan-result] .asset-facts { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  [data-scan-result] .asset-facts > :not([data-scan-summary]) { display: none; }
+  [data-scan-summary] { min-width: 0; }
+  [data-scan-result] [data-scan-summary] { display: grid; grid-template-columns: 82px minmax(0,1fr); gap: 6px; align-items: baseline; }
+  [data-scan-result] .asset-facts dd { margin: 0; }
   .asset-scan .actions > *, .asset-record-actions > * { flex: 1 1 auto; }
   .asset-record-actions > .button.primary { flex-basis: 100%; }
   .asset-workspace .asset-table table, .asset-workspace .asset-table tbody { display: block; min-width: 0; }

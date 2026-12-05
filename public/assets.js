@@ -94,7 +94,7 @@ async function registerPage(ctx) {
 function facts(asset) {
   const fields=[['Nama',asset.name],['Asset Code',asset.code],['Kategori',asset.category_name],['Sub Kategori',asset.subcategory_name],['Tgl Perolehan',formatDate(asset.acquired_on)],['Sumber',asset.source],
     ...(values()?[['Harga Perolehan',money(asset.acquisition_cost)]]:[]),['Umur Ekonomis',asset.life_months?number(asset.life_months)+' bulan':'—'],['Lokasi',asset.location_name],['Bidang',asset.unit_name],['Pengguna',asset.employee_name],['Terakhir dicek',formatDate(asset.last_checked_on)],['Catatan',asset.notes]];
-  return `<dl class="asset-facts">${fields.map(([title,value])=>`<div><dt>${esc(title)}</dt><dd>${display(value)}</dd></div>`).join('')}</dl>`;
+  return `<dl class="asset-facts">${fields.map(([title,value])=>`<div${['Nama','Asset Code','Lokasi','Pengguna'].includes(title)?' data-scan-summary':''}><dt>${esc(title)}</dt><dd>${display(value)}</dd></div>`).join('')}</dl>`;
 }
 function assetActions(ctx,asset,scanning=false) {
   return (eventWrite()&&activeAsset(asset)?action('Tambah Riwayat/Pengecekan','event-new',asset.id,'plus','primary'):'')+
@@ -104,7 +104,7 @@ function assetActions(ctx,asset,scanning=false) {
 }
 function eventTable(ctx,rows) {
   const files=r=>(r.files||[]).map(f=>`<a href="/api/files/${encodeURIComponent(f.id)}" download>${esc(f.original_name||'Unduh lampiran')}</a>`).join('<br>')||'—';
-  return table([col('Tanggal','event_date',r=>formatDate(r.event_date)),col('Asset Code','asset_code'),col('Nama','asset_name'),col('Jenis','kind'),col('Kondisi','condition'),col('Catatan','notes'),col('Lampiran','files',files),col('Keputusan','decision',r=>pill(decisionText[r.decision]||r.decision||'Tercatat')),
+  return table([col('Tanggal','event_date',r=>formatDate(r.event_date)),col('Asset Code','asset_code'),col('Nama','asset_name'),col('Jenis','kind',r=>esc(r.kind)+(r.possible_duplicate?' <span class="badge warm">Kemungkinan ganda</span>':'')),col('Kondisi','condition'),col('Catatan','notes'),col('Lampiran','files',files),col('Keputusan','decision',r=>pill(decisionText[r.decision]||r.decision||'Tercatat')),
     ...(permitted('assets.events.approve')?[col('Actions','',r=>r.decision==='PENDING'?action('Tinjau','event-decide',r.id,'audit','text'):'—')]:[])],rows,'Belum ada riwayat.');
 }
 async function detailPage(ctx) {
