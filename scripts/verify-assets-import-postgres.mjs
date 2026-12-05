@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import {createHash,randomUUID} from 'node:crypto';
+import {readFileSync,writeFileSync,mkdtempSync,readdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {PGlite} from '@electric-sql/pglite';
+import {prepareImport,importEntities} from './import-assets-legacy.mjs';
+import {insert,one} from '../supabase/functions/_shared/portal/db.mjs';
+
+const cronShim=`CREATE SCHEMA IF NOT EXISTS cron;CREATE TABLE IF NOT EXISTS cron.job(jobid bigserial PRIMARY KEY,jobname text UNIQUE,schedule text NOT NULL,command text NOT NULL);
+CREATE OR REPLACE FUNCTION cron.schedule(job_name text,schedule text,command text) RETURNS bigint LANGUAGE sql AS $shim$ INSERT INTO cron.job(jobname,schedule,command) VALUES(job_name,schedule,command) ON CONFLICT(jobname) DO UPDATE SET schedule=EXCLUDED.schedule,command=EXCLUDED.command RETURNING jobid $shim$;`;
+const pgliteSql=sql=>sql.replace(/^\s*CREATE EXTENSION IF NOT EXISTS pg_cron\b[^;]*;\s*$/im,cronShim).replace(/^\s*COMMENT ON EXTENSION pg_cron\b[^;]*;\s*$/im,'');
+const bootstrapSql=`CREATE ROLE anon NOLOGIN;CREATE ROLE authenticated NOLOGIN;CREATE ROLE service_role NOLOGIN BYPASSRLS;CREATE SCHEMA auth;CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,encrypted_password text);CREATE TABLE auth.sessions(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id));CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;GRANT USAGE ON SCHEMA auth TO authenticated;`;
+const shim=source=>source.replace('import { withSupabase } from "npm:@supabase/server@1";','const withSupabase=(mode,handler)=>handler;').replace('import postgres from "npm:postgres@3.4.7";','const postgres=()=>{throw new Error("no database in fixture")};');
+const load=async source=>import(`data:text/javascript;base64,${Buffer.from(shim(source)+'\nexport {routeOperation,AppError};').toString('base64')}`);
+const pg=new PGlite(),dir=mkdtempSync(join(tmpdir(),'portal-asset-test-'));
+const fixture=Object.fromEntries(importEntities.map(k=>[k,[]]));
+const code='BP.05.15.04-2023.020';
+fixture.asset_categories.push({id:'cat',ownership:'REGULER',code:'05',name:'Peralatan',life_months:48,legacy_id:'1'});
+fixture.asset_subcategories.push({id:'sub',ownership:'REGULER',category_id:'cat',code:'15',name:'Scanner',legacy_id:'1'});
+fixture.assets.push({id:'asset-1',legacy_id:'111',ownership:'REGULER',code,barcode:code,name:'Scanner uji',category_id:'cat',subcategory_id:'sub',acquired_on:'2023-04-01',acquisition_cost:48000,life_months:48,legacy_employee:'Pemegang lama',condition:'Baik'});
+fixture.asset_events.push({id:'event-1',asset_id:'asset-1',kind:'Pengecekan',event_date:'2024-01-10',legacy_id:'22'});
+fixture.asset_depreciation_legacy.push({legacy_id:'10',asset_id:'asset-1',month:'2024-01',expense:1000,accumulated:10000,book_value:38000,source_json:'{"id":10}'});
+fixture.inventory_groups.push({id:'group',name:'Gudang',legacy_id:'1'});
+fixture.inventory_categories.push({id:'icat',group_id:'group',name:'ATK',legacy_id:'7'});
+fixture.inventory_units.push({id:'unit',name:'Buah',legacy_id:'4'});
+fixture.inventory_items.push({id:'item',legacy_id:'8',code:'388',category_id:'icat',unit_id:'unit',name:'Kertas',balance:4,is_active:1});
+fixture.inventory_movements.push({id:'move-1',item_id:'item',legacy_id:'1',kind:'IN',quantity:4,delta:4,balance_before:0,balance_after:4,occurred_on:'2024-01-10',sequence_no:1});
+function compile(meta={}){
+  const files={};
+  for(const [entity,rows] of Object.entries(fixture)){
+    const bytes=JSON.stringify(rows);
+    writeFileSync(join(dir,entity+'.json'),bytes);
+    files[entity]={count:rows.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+  }
+  writeFileSync(join(dir,'manifest.json'),JSON.stringify({...meta,version:1,cutoff_month:'2024-01',approved_by:'Petugas uji',files,cost_by_category:{'REGULER/cat':48000}}));
+  return prepareImport(dir).sql;
+}
+const db={inTransaction:true,query:async(sql,args=[])=>{const r=await pg.query(sql,args);return Object.assign(r.rows,{count:r.affectedRows??r.rows.length});}};
+try{
+  await pg.exec(bootstrapSql);
+  const migrations=new URL('../supabase/migrations/',import.meta.url);
+  for(const filename of readdirSync(migrations).filter(x=>x.endsWith('.sql')).sort())await pg.exec(pgliteSql(readFileSync(new URL(filename,migrations),'utf8')));
+  const sql=compile();
+  await pg.exec(sql);await pg.exec(sql);
+  await pg.exec('SET search_path=portal,pg_catalog');
+  assert.equal(Number((await one(db,'SELECT count(*) n FROM asset_import_batches')).n),1);
+  assert.equal((await one(db,'SELECT status FROM assets')).status,'Digunakan');
+  assert.equal((await one(db,'SELECT last_number FROM asset_code_counters')).last_number,20);
+  assert.equal((await one(db,'SELECT balance FROM inventory_items')).balance,4);
+  fixture.inventory_movements.push({id:'move-2',item_id:'item',legacy_id:'2',kind:'OUT',quantity:1,delta:-1,balance_before:4,balance_after:3,occurred_on:'2024-01-11',sequence_no:2});
+  fixture.inventory_items[0].balance=3;
+  await pg.exec(compile());assert.equal((await one(db,'SELECT balance FROM inventory_items')).balance,3);
+  fixture.asset_events[0].notes='Perubahan pada sumber';
+  await assert.rejects(pg.exec(compile()),/Sumber lama berubah/);await pg.exec('ROLLBACK');
+  assert.equal(Number((await one(db,'SELECT count(*) n FROM asset_import_batches')).n),2);
+  console.log('PASS paket penuh, impor ulang, penambahan mutasi, konflik sumber dan rollback');
+
+  const snapshot=readFileSync(new URL('../supabase/deploy/portal-api/index.ts',import.meta.url),'utf8');
+  const module=await load(snapshot);
+  const account=async(name,role)=>{
+    const id=randomUUID();await pg.query('INSERT INTO auth.users(id) VALUES($1)',[id]);
+    const user=await insert(db,'users',{id,username:name,status:'ACTIVE',must_change_password:0});
+    await insert(db,'user_roles',{user_id:id,role_id:(await one(db,'SELECT id FROM roles WHERE code=?',role)).id,scope_kind:'ALL'});
+    return user;
+  };
+  const officer=await account('officer','ASET_PETUGAS'),finance=await account('finance','ASET_KEUANGAN'),warehouse=await account('warehouse','PERSEDIAAN_PETUGAS');
+  delete fixture.asset_events[0].notes;
+  assert.throws(()=>compile({mode:'cutover'}),/saldo awal|opening/i);
+  fixture.asset_depreciation_openings.push({id:'open-1',asset_id:'asset-1',month:'2024-01',accumulated:10000,note:'Disahkan untuk pengujian',approved_by:finance.id});
+  await pg.exec(compile({mode:'cutover'}));
+  await pg.exec("UPDATE assets SET name='Nama yang berubah' WHERE id='asset-1'");
+  await assert.rejects(pg.exec(compile({mode:'cutover'})),/Rekonsiliasi database berbeda/);await pg.exec('ROLLBACK');
+  console.log('PASS pengesahan saldo awal dan deteksi perubahan data sebelum cutover');
+  const route=(user,path,query='')=>module.routeOperation({db,user,path,method:'GET',body:{},query});
+  assert.equal((await route(officer,'assets/scan','ownership=REGULER&code='+code)).asset.code,code);
+  assert(!Object.hasOwn((await route(officer,'assets/register')).rows[0],'acquisition_cost'));
+  assert.equal(Number((await route(finance,'assets/register')).rows[0].acquisition_cost),48000);
+  await assert.rejects(route(warehouse,'assets/register'),e=>e.status===403);
+  assert.equal((await route(warehouse,'inventory/items')).items[0].balance,3);
+  await route(finance,'assets/reports','month=2024-01');
+  console.log('PASS rute snapshot distribusi, QR lama dan akses tiga peran');
+}finally{await pg.close();rmSync(dir,{recursive:true,force:true});}

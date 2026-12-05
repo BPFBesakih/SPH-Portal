@@ -14,6 +14,8 @@ import {announcementRoutes} from './announcements.mjs';
 import {dashboard,lookups} from './read-models.mjs';
 import {upload,download,attach} from './files.mjs';
 import {purchasingRoutes,purchasingPendingCount} from './purchasing.mjs';
+import {assetRoutes} from './assets.mjs';
+import {assetFinanceRoutes} from './inventory.mjs';
 import {merchandiseRoutes} from './merchandise.mjs';
 export async function routeOperation({db,user,path,method,body={},query=''}){
  assert(typeof path==='string'&&/^[a-z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(path)&&path.length<=512,'Alamat API tidak valid.',404);
@@ -22,6 +24,12 @@ export async function routeOperation({db,user,path,method,body={},query=''}){
  if(path==='portal/me'&&method==='GET')return {user:safeUser(user),name:user.employee_id?(await get(db,'employees',user.employee_id)).full_name:user.username,permissions:[...new Set((await grants(db,user)).map(g=>g.code))],announcements_manage:await announcementsManager(db,user),purchasing_pending:await purchasingPendingCount(db,user),demo:false};
  assert(!user.must_change_password,'Anda wajib mengganti password sementara terlebih dahulu.',428);
  await guardLeaveRoleChanges({db,user,p,method,body},assert);
+      if(p[0]==='assets'||p[0]==='inventory'){
+        const handler=p[0]==='inventory'||['reports','depreciation'].includes(p[1])?assetFinanceRoutes:assetRoutes;
+        const result=await handler({db,user,p,method,body,url});
+        assert(result!==undefined,'Alamat API tidak ditemukan.',404);
+        return result;
+      }
  if(p[0]==='leaves')return leaveRoutes({db,user,p,method,body,url},{assert,can,has,audit,today});
  if(path==='dashboard'&&method==='GET')return dashboard(db,user,url.searchParams.get('module')||'hr',url.searchParams.get('as_of')||undefined);
  if(path==='lookups'&&method==='GET')return lookups(db,user,url.searchParams.get('purpose')||'employees',url.searchParams.get('session_id'));

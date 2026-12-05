@@ -24,6 +24,8 @@ import {announcementRoutes} from './lib/announcements.mjs';
 import {dashboard,lookups} from './lib/read-models.mjs';
 import {upload,storeUpload,download,attach,claimFile} from './lib/files.mjs';
 import {purchasingRoutes,purchasingPendingCount} from './lib/purchasing.mjs';
+import {assetRoutes} from './lib/assets.mjs';
+import {assetFinanceRoutes} from './lib/inventory.mjs';
 import {merchandiseRoutes} from './lib/merchandise.mjs';
 
 const root=fileURLToPath(new URL('.',import.meta.url));
@@ -136,6 +138,12 @@ export function createApp({db=openDb(),dataDir=resolve(process.env.DATA_DIR||'da
       if(isVisitSheetAction(p.join('/'),method)){
         authorizeVisitSheetAction({db,user});
         send(p[2]==='sync'?await runVisitSheetSync({runTx,env:sheetEnv,fetchImpl:sheetFetch,trigger:'manual'}):await checkVisitSheetConnection({runTx,env:sheetEnv,fetchImpl:sheetFetch}));return;
+      }
+      if(p[0]==='assets'||p[0]==='inventory'){
+        const handler=p[0]==='inventory'||['reports','depreciation'].includes(p[1])?assetFinanceRoutes:assetRoutes;
+        const result=handler({db,user,p,method,body,url,dataDir});
+        assert(result!==undefined,'Alamat API tidak ditemukan.',404);
+        send(result);return;
       }
       if(p[0]==='merchandise'){const result=merchandiseRoutes({db,user,p,method,body,url});assert(result!==undefined,'Alamat API tidak ditemukan.',404);send(result);return;}
       if(p[0]==='dashboard'&&method==='GET'){send(dashboard(db,user,url.searchParams.get('module')||'hr',url.searchParams.get('as_of')||undefined));return;}
