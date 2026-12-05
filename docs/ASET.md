@@ -8,7 +8,7 @@ Ruang kerja **Aset** tersedia di pemilih modul Portal untuk akun dengan izin ase
 - **Daftar Aset** menyediakan pencarian, saringan, detail, pencetakan QR satu atau beberapa unit dan ekspor hasil saringan bagi peran yang berhak. Kode vendor lama dengan titik atau tanda hubung tetap disimpan persis. Aset BP baru mendapat nomor lanjutan per kategori dan subkategori. **Jumlah** menghasilkan satu kode untuk setiap unit.
 - **History** mencatat pengecekan, penyerahan, pengembalian, perbaikan, hilang dan penghapusan. Tanggal mengikuti WITA. Pencatatan mundur hingga 30 hari meminta alasan. Penyerahan mencatat pengguna baru, pengembalian mengosongkan pemegang. Laporan hilang dan penghapusan menunggu keputusan pengelola. Tambahkan berita acara untuk penghapusan. Pembatalan pencatatan aset memerlukan alasan.
 - **Inventory** memuat data barang, satuan, kategori, group, ambang stok dan kartu stok. Petugas mencatat barang masuk dan keluar. Pengelola dapat melakukan opname, koreksi dan mutasi pembalik. Saldo sesudah mutasi harus nol atau lebih.
-- **Penyusutan** menampilkan perhitungan bulanan mulai bulan perolehan. **Laporan** menampilkan harga perolehan, beban bulan ini, akumulasi, nilai buku dan jumlah aset per kelompok. Keuangan dapat menyimpan saldo awal yang disahkan dan menutup bulan. Angka periode tertutup dibaca kembali dari snapshot. Gunakan ekspor Excel atau **Cetak / PDF** untuk laporan bertanda tangan.
+- **Penyusutan** menampilkan perhitungan bulanan mulai bulan perolehan. **Laporan** menampilkan harga perolehan, beban bulan ini, akumulasi, nilai buku dan jumlah aset per kelompok. Angka penyusutan dan laporan menggambarkan posisi akhir bulan: aset yang dibatalkan karena salah input tidak dihitung, dan aset Hilang atau Dihapuskan tidak dihitung lagi mulai bulan keluarnya. Keuangan dapat menyimpan saldo awal yang disahkan dan menutup bulan. Angka periode tertutup dibaca kembali dari snapshot. Gunakan ekspor Excel atau **Cetak / PDF** untuk laporan bertanda tangan.
 
 ## Akses
 
@@ -43,10 +43,19 @@ Saat pembekuan disetujui, pakai `mode: "cutover"` pada manifest. Mode ini memeri
 ## Pengujian dan paket rilis
 
 ```sh
-node --test tests/assets.test.mjs tests/asset-finance.test.mjs tests/nav-icons.test.mjs
+node --test tests/assets.test.mjs tests/asset-finance.test.mjs tests/nav-icons.test.mjs tests/role-permissions.test.mjs
 node scripts/verify-assets-import-postgres.mjs
+node scripts/verify-assets-ui.mjs <playwright-core/index.mjs> <chromium>
 ```
 
 Untuk rilis yang disetujui, urutannya migrasi aditif register, persediaan/penyusutan dan akses/impor, lalu `supabase/deploy/portal-api/index.ts` dan paket Pages. Pembangun `scripts/build-assets-deploy.mjs <snapshot> <sha256>` memeriksa snapshot sumber dan menambahkan rute modul ke gateway. Aplikasi lokal memakai skema SQLite di `lib/assets-schema.sql` dan `lib/asset-finance-schema.sql`. Pembuatan PR ini tidak memerlukan akses ke platform vendor atau produksi.
+
+### Rilis PR #56
+
+1. Jalankan migrasi `20261204150401_assets_register.sql`, `20261204150455_asset_inventory_finance.sql`, lalu `20261204201501_asset_access_import.sql`. Migrasi ketiga memberi Super Admin semua izin `assets.*` dan `inventory.*`, sehingga ruang kerja Aset langsung tampil baginya.
+2. Segera sesudahnya deploy `portal-api`: snapshot dasar `1787cf27968fa246a30f18ea158d9f6d730346fbc5244a1a2c808995cf569afd` (master `b6ed07c`) → `0b53355fec76f3aeeb29517c22104d157b37cc7420028562b564195ffd62da86`. Simpan dulu salinan versi aktif. Bila SHA-256 versi aktif berbeda, jalankan `node scripts/build-assets-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya.
+3. Pages ikut merge ke `master`. Ruang kerja Aset hanya tampil bagi akun yang memegang izin `assets.*` atau `inventory.*`, jadi merge sebelum migrasi tidak mengubah tampilan akun lain.
+
+Rollback: deploy kembali salinan `portal-api` dari langkah 2, lalu revert merge bila ruang kerja perlu disembunyikan dari Super Admin. Tabel, izin dan template peran bersifat aditif dan boleh dibiarkan; cabut penugasan peran Aset bila sudah diberikan. Batch impor data vendor belum bisa dihapus dengan skrip, jadi tetapkan alur pratinjau dan cutover sebelum mengimpor ke produksi.
 
 Integrasi penerimaan Pengadaan, Asetku, permintaan barang oleh unit dan cakupan per unit mengikuti tahap setelah operasional awal.

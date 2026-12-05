@@ -14269,7 +14269,7 @@ async function financeData(db, params, month, closed, allRows) {
     values.push(month);
     return await listPage(db, 's.asset_id,s.code,s.name,s.category_name,s.ownership,s.cost,s.expense,s.accumulated,s.book_value', 'FROM asset_depreciation_snapshots s', where, values, 's.code,s.asset_id', params, allRows);
   }
-  where.push('a.acquired_on<?', '(a.voided_at IS NULL OR substr(a.voided_at,1,10)>=?)');
+  where.push('a.acquired_on<?', 'a.voided_at IS NULL', '(a.retired_on IS NULL OR a.retired_on>=?)');
   const nextMonth = periodLabel(periodNo(month) + 1) + '-01';
   values.push(nextMonth, nextMonth);
   const priorPeriod = (await one(db, 'SELECT max(month) AS month FROM asset_depreciation_periods WHERE month<?', month)).month;

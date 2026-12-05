@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {openDb,insert,one,now} from '../lib/db.mjs';
+import {openDb,insert,one,all,now} from '../lib/db.mjs';
 import {seedPermissions} from '../lib/auth.mjs';
 import {assetFinanceRoutes,monthlyDepreciation} from '../lib/inventory.mjs';
 
@@ -96,4 +96,25 @@ test('saldo awal disetujui Keuangan, snapshot per aset tetap sesudah perubahan r
   assert.equal(call('finance','assets/depreciation','GET',{},query('2020-02')).items[0].name,'Printer');
   assert.equal(call('finance','assets/depreciation','GET',{},query('2020-03')).items[0].expense,125);
   assert.throws(()=>call('finance','assets/depreciation/openings','POST',{month:'2020-02',asset_id:asset.id,accumulated:10,note:'Lama'}),/ditutup/);
+});
+test('laporan dan tutup bulan memuat aset yang tercatat pada akhir bulan: salah input tidak pernah, aset hilang keluar sejak bulan keluarnya',t=>{
+  const {db,call}=fixture(t),asset=assetFixture(db);
+  const another=(code,fields)=>insert(db,'assets',{ownership:'REGULER',code,barcode:code,category_id:asset.category_id,subcategory_id:asset.subcategory_id,
+    acquired_on:'2020-01-28',acquisition_cost:401,life_months:4,name:'Printer lain',status:'Tersedia',condition:'Baik',...fields});
+  const lost=another('BP.06.03.01.2020.003',{status:'Hilang',retired_on:'2020-03-11'});
+  // Entered in February by mistake and voided after February had ended, before its close.
+  const mistake=another('BP.06.03.02.2020.004',{acquired_on:'2020-02-03',voided_at:'2020-04-02T01:00:00.000Z',void_reason:'Salah input'});
+  const report=month=>{const [row]=call('finance','assets/reports','GET',{},'month='+month).items;return [row.asset_count,row.cost,row.book_value];};
+  const listed=month=>call('finance','assets/depreciation','GET',{},'month='+month+'&limit=10').items.map(r=>r.asset_id).sort();
+  assert.deepEqual(report('2020-02'),[2,802,400]);
+  assert.deepEqual(listed('2020-02'),[asset.id,lost.id].sort());
+  assert.deepEqual(report('2020-03'),[1,401,100]);
+  assert.deepEqual(listed('2020-03'),[asset.id]);
+  call('finance','assets/depreciation/close','POST',{month:'2020-02'});
+  call('finance','assets/depreciation/close','POST',{month:'2020-03'});
+  const frozen=month=>all(db,'SELECT asset_id FROM asset_depreciation_snapshots WHERE month=? ORDER BY asset_id',month).map(r=>r.asset_id);
+  assert.deepEqual(frozen('2020-02'),[asset.id,lost.id].sort());
+  assert.deepEqual(frozen('2020-03'),[asset.id]);
+  assert(!frozen('2020-02').includes(mistake.id));
+  assert.deepEqual(report('2020-03'),[1,401,100]);
 });

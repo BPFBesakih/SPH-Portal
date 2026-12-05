@@ -28,7 +28,22 @@ const resourceNames={
   'visits.settings':'Kunjungan: pengaturan modul',
   'archives.humas':'E-Arsip: kewenangan Humas (baca semua arsip, klasifikasi, berbagi, izin, hapus/pulihkan, jenis dokumen)',
   'archives.records':'E-Arsip: pengawasan arsip Biasa pada unit cakupan',
-  'archives.officers':'E-Arsip: penunjukan petugas arsip'
+  'archives.officers':'E-Arsip: penunjukan petugas arsip',
+  'assets.registry':'Aset: daftar dan pengecekan aset',
+  'assets.events':'Aset: History (riwayat aset)',
+  'assets.depreciation':'Aset: penyusutan',
+  'assets.labels':'Aset: label QR',
+  'assets.reports':'Aset: Laporan Aktiva Tetap',
+  'inventory.items':'Inventory: data barang',
+  'inventory.stock':'Inventory: mutasi dan kartu stok',
+  'inventory.reports':'Inventory: Rekap Mutasi'
+};
+// Labels for actions whose shared name would mislead in this resource.
+const permissionNames={
+  'assets.registry.values':'Lihat harga dan nilai buku','assets.registry.void':'Batalkan aset salah input',
+  'assets.events.record':'Catat riwayat','assets.events.approve':'Setujui hilang/penghapusan',
+  'assets.depreciation.close':'Tutup bulan','assets.depreciation.adjust':'Atur saldo awal',
+  'assets.labels.print':'Cetak label'
 };
 const actionNames={
   read:'Lihat',create:'Tambah',update:'Ubah',manage:'Kelola',
@@ -58,6 +73,6 @@ export function renderRolePermissionGroups(permissions,selectedCodes=[],editable
   });
   return resources.map(resource=>{
     const name=resourceNames[resource]||resource;
-    return `<div class="permission-group" data-module="${escapeHtml(resource.split('.')[0])}"><h3>${escapeHtml(name)}</h3><div class="permission-grid">${byResource.get(resource).map(permission=>`<label class="check-field"><input type="checkbox" name="permissions[]" value="${escapeHtml(permission.code)}" ${selected.has(permission.code)?'checked':''} ${editable?'':'disabled'}><span>${escapeHtml(actionNames[permission.action]||permission.action)}</span></label>`).join('')}</div></div>`;
+    return `<div class="permission-group" data-module="${escapeHtml(resource.split('.')[0])}"><h3>${escapeHtml(name)}</h3><div class="permission-grid">${byResource.get(resource).map(permission=>`<label class="check-field"><input type="checkbox" name="permissions[]" value="${escapeHtml(permission.code)}" ${selected.has(permission.code)?'checked':''} ${editable?'':'disabled'}><span>${escapeHtml(permissionNames[permission.code]||actionNames[permission.action]||permission.action)}</span></label>`).join('')}</div></div>`;
   }).join('');
 }

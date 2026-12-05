@@ -67,7 +67,7 @@ function registerColumns(ctx) {
     col('Asset Code','code',r=>`<code>${esc(r.code)}</code>`),col('Barcode','barcode',undefined,false),col('Kategori','category_name',undefined,false),col('Sub Kategori','subcategory_name'),col('Nama','name'),col('Jumlah','',()=>'1',false),col('Tgl Perolehan','acquired_on',r=>formatDate(r.acquired_on),false),col('Sumber','source',undefined,false),
     ...(values()?[col('Harga Perolehan','acquisition_cost',r=>esc(money(r.acquisition_cost)),false)]:[]),
     col('Umur Ekonomis (Tahun)','life_months',r=>r.life_months?number(r.life_months/12):'—',false),
-    ...(values()?[col('Tarif penyusutan/bulan','',r=>r.life_months?esc(money(Math.round(r.acquisition_cost/r.life_months))):'—',false)]:[]),
+    ...(values()?[col('Penyusutan/Bulan','',r=>r.life_months?esc(money(Math.round(r.acquisition_cost/r.life_months))):'—',false)]:[]),
     col('Lokasi','location_name'),col('Bidang','unit_name',undefined,false),col('Pengguna','employee_name'),col('Status','status',r=>pill(r.status)),col('Kondisi Barang','condition',r=>pill(r.condition)),
     ...(permitted('assets.events.read')?[col('Histories','histories_count',r=>`<a href="${esc(href(assetPrefix(ctx,r)+'-history',{asset_id:r.id}))}">${number(r.histories_count)} riwayat</a>`,false)]:[])
   ];
@@ -261,7 +261,7 @@ async function labelPreview(rows) {
   printPreview('Cetak Label · '+number(rows.length)+' aset',`<div class="asset-qr-grid">${labelsHtml}</div>`);
 }
 function registerExportColumns() {
-  return [['No','no','number'],['Asset Code','code'],['Barcode','barcode'],['Kategori','category_name'],['Sub Kategori','subcategory_name'],['Nama','name'],['Jumlah','qty','number'],['Tgl Perolehan','acquired_on','date'],['Sumber','source'],...(values()?[['Harga Perolehan','acquisition_cost','money']]:[]),['Umur Ekonomis (Tahun)','years','number'],...(values()?[['Tarif penyusutan/bulan','monthly','money']]:[]),['Lokasi','location_name'],['Bidang','unit_name'],['Pengguna','employee_name'],['Status','status'],['Kondisi Barang','condition'],...(permitted('assets.events.read')?[['Histories','histories_count','number']]:[])];
+  return [['No','no','number'],['Asset Code','code'],['Barcode','barcode'],['Kategori','category_name'],['Sub Kategori','subcategory_name'],['Nama','name'],['Jumlah','qty','number'],['Tgl Perolehan','acquired_on','date'],['Sumber','source'],...(values()?[['Harga Perolehan','acquisition_cost','money']]:[]),['Umur Ekonomis (Tahun)','years','number'],...(values()?[['Penyusutan/Bulan','monthly','money']]:[]),['Lokasi','location_name'],['Bidang','unit_name'],['Pengguna','employee_name'],['Status','status'],['Kondisi Barang','condition'],...(permitted('assets.events.read')?[['Histories','histories_count','number']]:[])];
 }
 async function exportRegister(ctx,columns) {
   const {rows}=await read('assets/register',{...ctx.filter,export:1});
