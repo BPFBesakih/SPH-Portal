@@ -8,10 +8,15 @@ import {grants, has, can, employeeContext, postContext, reportContext, announcem
 import {purchaseFileAllowed} from './purchasing.mjs';
 import {archiveFileLinked} from './archive-files.mjs';
 const attachments = [['briefing_files', 'briefing_id', 'briefing'], ['employee_files', 'employee_id', 'employee'], ['employee_contracts', 'employee_id', 'contract'], ['document_versions', 'document_id', 'document'], ['training_materials', 'training_event_id', 'material'], ['participant_certificates', 'training_participant_id', 'certificate'], ['logbook_files', 'logbook_entry_id', 'logbook'], ['incident_files', 'incident_id', 'incident'], ['announcement_files', 'announcement_id', 'announcement'], ['purchase_attachments', 'request_id', 'purchase'], ['coaching_files', 'coaching_session_id', 'coaching']];
+export async function assetFileLinked(db, id) {
+  const present = db.prepare ? await one(db, "SELECT 1 AS ready FROM sqlite_master WHERE type='table' AND name='asset_event_files'") : await one(db, "SELECT 1 AS ready FROM pg_catalog.pg_tables WHERE schemaname='portal' AND tablename='asset_event_files'");
+  return Boolean(present && await one(db, 'SELECT 1 AS linked FROM asset_event_files WHERE file_id=?', id));
+}
 export async function claimFile(db, user, id) {
   const f = await get(db, 'files', id);
   assert(f.status === 'AVAILABLE' && f.uploaded_by === user.id, 'Berkas tidak tersedia untuk dilampirkan.', 403);
   assert(!await archiveFileLinked(db, id), 'Berkas sudah terhubung ke arsip. Unggah berkas baru untuk objek ini.', 422);
+  assert(!await assetFileLinked(db, id), 'Berkas sudah terhubung ke riwayat aset. Unggah berkas baru untuk objek ini.');
   assert(!await one(db, attachments.map(([table]) => `SELECT 1 AS linked FROM ${table} WHERE file_id=?`).join(' UNION ALL ') + ' LIMIT 1', ...attachments.map(() => id)), 'Berkas sudah terhubung. Unggah berkas baru untuk objek ini.');
   return f;
 }
@@ -23,6 +28,7 @@ export async function linkedFiles(db, type, id) {
 }
 export async function fileAllowed(db, user, id) {
   if (await archiveFileLinked(db, id)) return false;
+  if (await assetFileLinked(db, id)) return await can(db, user, 'assets.events.read');
   for (const material of await all(db, 'SELECT tm.training_event_id,v.document_id FROM training_materials tm JOIN document_versions v ON v.id=tm.document_version_id WHERE v.file_id=?', id)) if (await trainingAllowed(db, user, 'download', await get(db, 'training_events', material.training_event_id)) && await documentAllowed(db, user, 'download', await get(db, 'documents', material.document_id))) return true;
   for (const [table, key, type] of attachments) for (const link of await all(db, `SELECT * FROM ${table} WHERE file_id=?`, id)) {
     if (type === 'briefing' && await briefingAllowed(db, user, 'read', await get(db, 'morning_briefings', link.briefing_id))) return true;
@@ -54,7 +60,7 @@ export async function fileAllowed(db, user, id) {
   return false;
 }
 export async function upload(db, user, b, dataDir) {
-  assert(await announcementsManager(db, user) || (await grants(db, user)).some(g => ['hr.documents.manage', 'hr.employee_files.manage', 'hr.training.manage', 'hr.training.participants', 'security.logbook.create', 'security.incidents.create', 'security.incidents.update', 'purchasing.requests.create', 'purchasing.procurement.manage'].includes(g.code)), 'Akses unggah ditolak.', 403);
+  assert(await announcementsManager(db, user) || await can(db, user, 'assets.events.record') || (await grants(db, user)).some(g => ['hr.documents.manage', 'hr.employee_files.manage', 'hr.training.manage', 'hr.training.participants', 'security.logbook.create', 'security.incidents.create', 'security.incidents.update', 'purchasing.requests.create', 'purchasing.procurement.manage'].includes(g.code)), 'Akses unggah ditolak.', 403);
   return await storeUpload(db, user, b, dataDir);
 }
 export async function storeUpload(db, user, b, dataDir) {
