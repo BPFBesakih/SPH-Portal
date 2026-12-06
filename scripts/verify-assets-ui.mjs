@@ -1,6 +1,7 @@
 // node scripts/verify-assets-ui.mjs <playwright-core/index.mjs> <chromium>
 // Login fiktif pada SQLite lokal. Tidak memerlukan layanan vendor atau data produksi.
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {createServer} from 'node:http';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -15,7 +16,7 @@ const [library,executablePath]=process.argv.slice(2);
 if(!library||!executablePath)throw new Error('Berikan path playwright-core/index.mjs dan Chromium.');
 const {chromium}=await import(pathToFileURL(resolve(library)).href);
 const db=openDb(':memory:');seedPermissions(db);
-const password='FixtureOnly!2026';
+const password=randomUUID();
 for(const [username,roles] of [['pengelola',['ASET_PENGELOLA','PERSEDIAAN_PENGELOLA','ASET_KEUANGAN']],['petugas',['ASET_PETUGAS']]]) {
   const u=insert(db,'users',{username,password_hash:hashPasswordSync(password),status:'ACTIVE',must_change_password:0,failed_login_count:0,password_changed_at:now()});
   for(const role of roles)insert(db,'user_roles',{user_id:u.id,role_id:one(db,'SELECT id FROM roles WHERE code=?',role).id,scope_kind:'ALL'});
@@ -80,6 +81,11 @@ try {
   await submit();await manager.getByRole('link',{name:'Pensil uji'}).click();
   await manager.getByRole('button',{name:'Catat Mutasi'}).click();await dialog.getByLabel('Jumlah',{exact:true}).fill('7');await submit();
   assert.equal(one(db,'SELECT balance FROM inventory_items WHERE code=?','388').balance,7);
+  await manager.getByRole('button',{name:'Edit Barang'}).click();
+  await dialog.getByText('Satuan terkunci', {exact:false}).waitFor();
+  assert(await dialog.getByLabel('Satuan').isDisabled());
+  await dialog.getByLabel('Catatan').fill('Catatan sesudah mutasi');await submit();
+  await manager.getByText('Catatan sesudah mutasi').waitFor();
   await go(manager,'inventory-recap');
   await manager.locator('[data-asset-page="inventory-recap"] td[data-label="Nama Barang"]').filter({hasText:'Pensil uji'}).waitFor();
   await go(manager,'asset-reports');await manager.getByRole('button',{name:'Cetak / PDF'}).click();

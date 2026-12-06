@@ -13906,7 +13906,17 @@ async function assetDecide(db, user, id, b) {
   const decision = enumValue(b.decision, ['APPROVED', 'REJECTED'], 'Keputusan');
   const reason = decision === 'REJECTED' ? text(b.reason, 'Alasan penolakan', 1000) : optionalText(b.reason, 'Catatan keputusan', 1000);
   const a = await get(db, 'assets', event.asset_id);
-  if (decision === 'APPROVED') await update(db, 'assets', a.id, a.row_version, assetEventChanges(a, event));
+  if (decision === 'APPROVED') {
+    const changes = assetEventChanges(a, event);
+    if (changes.retired_on) {
+      const month = changes.retired_on.slice(0, 7);
+      const closed = await one(db, `SELECT p.month FROM asset_depreciation_periods p
+    LEFT JOIN asset_depreciation_snapshots s ON s.month=p.month AND s.asset_id=?
+    WHERE p.month>=? AND (p.month=? OR s.asset_id IS NOT NULL) LIMIT 1`, a.id, month, month);
+      assert(!closed, 'Tanggal keluar memengaruhi periode penyusutan yang telah ditutup.', 409);
+    }
+    await update(db, 'assets', a.id, a.row_version, changes);
+  }
   const updated = await update(db, 'asset_events', id, b.row_version, {
     decision,
     decided_by: user.id,
@@ -14009,6 +14019,7 @@ const catalogTables = {
 };
 const itemSource = `FROM inventory_items i JOIN inventory_categories c ON c.id=i.category_id
   JOIN inventory_units u ON u.id=i.unit_id JOIN inventory_groups g ON g.id=c.group_id`;
+const itemUnitLocked = '(i.balance>0 OR EXISTS (SELECT 1 FROM inventory_movements m WHERE m.item_id=i.id))';
 const movementSource = `FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
   LEFT JOIN users u ON u.id=m.created_by`;
 const movementColumns = `m.id,m.item_id,i.name item_name,i.code,m.kind,m.quantity,m.delta,m.balance_before,m.balance_after,
@@ -14078,6 +14089,10 @@ async function inventoryItem(db, user, id, body) {
       note: optional(values.note, 'Catatan'),
       is_active: integer(values.is_active ?? 1, 'Status aktif', 0, 1)
     };
+    if (id && fields.unit_id !== old.unit_id) {
+      const {unit_locked} = await one(db, 'SELECT ' + itemUnitLocked + ' unit_locked FROM inventory_items i WHERE i.id=?', id);
+      assert(!unit_locked, 'Satuan tidak dapat diubah setelah barang memiliki saldo atau riwayat mutasi.', 409);
+    }
     const same = await one(db, 'SELECT id FROM inventory_items WHERE code=?', fields.code);
     assert(!same || same.id === id, 'Kode barang sudah dipakai.', 409);
     const saved = id ? await update(db, 'inventory_items', id, body.row_version, fields) : await insert(db, 'inventory_items', fields);
@@ -14352,7 +14367,6 @@ async function closePeriod(db, user, body) {
     const last = (await one(db, 'SELECT MAX(month) AS month FROM asset_depreciation_periods')).month;
     assert(!last || periodNo(month) === periodNo(last) + 1, 'Tutup bulan berikutnya secara berurutan.', 409);
     const rows = (await financeData(db, new URLSearchParams(), month, false, true)).items;
-    assert(rows.length > 0, 'Belum ada aset untuk ditutup pada bulan ini.', 409);
     const period = await insert(db, 'asset_depreciation_periods', {
       month,
       closed_by: user.id
@@ -14425,7 +14439,7 @@ async function assetFinanceRoutes({db, user, p, method, body = {}, url}) {
     if (method === 'GET' && p.length === 2) return await listItems(db, user, params);
     if (method === 'GET' && p.length === 3) {
       assert(await asyncSome(['inventory.items.read', 'inventory.stock.read', 'inventory.reports.read'], async permission => await can(db, user, permission)), 'Akses barang ditolak.', 403);
-      const item = await one(db, 'SELECT i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name ' + itemSource + ' WHERE i.id=?', id);
+      const item = await one(db, 'SELECT i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name,' + itemUnitLocked + ' unit_locked ' + itemSource + ' WHERE i.id=?', id);
       assert(item, 'Barang tidak ditemukan.', 404);
       return item;
     }

@@ -558,7 +558,7 @@ test('public form over HTTP: context from Data Guide, receipts, outcome log with
   const page=await fetch(`${s.origin}/penilaian-guide/`);assert.equal(page.headers.get('referrer-policy'),'no-referrer');assert.match(page.headers.get('x-robots-tag'),/noindex/);
   const good=kirimNol(1),unknown=kirimNol(1,{guideId:'G-999'}),wrong=kirimNol(3);
   let r=await s.form('submit',{token:link.token,evaluations:[good,unknown,wrong]});assert.equal(r.status,200);let receipt=await r.json();
-  assert.deepEqual(receipt.accepted,[{evaluationId:good.evaluationId,synced:true,duplicate:false}]);assert.equal(receipt.rejected.length,2);assert(!JSON.stringify(receipt).includes('"reason"'));
+  assert.deepEqual(receipt.accepted,[{evaluationId:good.evaluationId,synced:true,duplicate:false,etika:0}]);assert.equal(receipt.rejected.length,2);assert(!JSON.stringify(receipt).includes('"reason"'));
   await Promise.all([...s.app.sheetTasks]);assert.deepEqual(sheetIds(s.google,witaDate(Date.parse(good.timestamp)).slice(0,7)),[good.evaluationId],'tersalin di latar belakang');
   r=await s.form('submit',{token:link.token,evaluations:[good]});receipt=await r.json();assert.equal(receipt.accepted[0].duplicate,true);
   // Formulir cara baru lewat HTTP: diterima bersama kiriman cara lama dari HP lain.
@@ -580,6 +580,28 @@ test('public form over HTTP: context from Data Guide, receipts, outcome log with
   assert.equal((await s.form('submit',{token:link.token,evaluations:[evaluation(1,{catatan:'x'.repeat(30000)})]})).status,413);
   s.route(s.users.manager,'links','POST',{action:'revoke',pos:1,id:link.link.id,row_version:link.link.row_version});
   r=await s.form('submit',{token:link.token,evaluations:[evaluation(1)]});assert.equal(r.status,404);assert.match((await r.json()).error,/Tautan pos tidak aktif/);
+});
+
+test('guide form retries return the stored Etika, including plus from before the change, only for the same guide and pos',async t=>{
+  const s=await server(t),pos1=s.link(1),pos3=s.link(3);
+  const old=evaluation(1,{criteria:fakta({etika:3})});
+  assert.equal(s.ingest(pos1,[old]).accepted.length,1);
+
+  const submit=async (link,item)=>(await s.form('submit',{token:link.token,evaluations:[item]})).json();
+  const alreadyStored={evaluationId:old.evaluationId,synced:true,duplicate:true,etika:3};
+  assert.deepEqual((await submit(pos1,old)).accepted,[alreadyStored]);
+  assert.deepEqual((await submit(pos1,{...old,criteria:fakta({etika:0})})).accepted,[alreadyStored]);
+
+  const fresh={...old,evaluationId:crypto.randomUUID()};
+  const rejected=await submit(pos1,fresh);
+  assert.equal(rejected.accepted.length,0);
+  assert.deepEqual(rejected.rejected,[{evaluationId:fresh.evaluationId,errors:[etikaPlusDitolak]}]);
+  assert.equal(one(s.db,'SELECT etika FROM visit_evaluations WHERE id=?',fresh.evaluationId),undefined);
+  for(const [link,item] of [[pos3,old],[pos3,{...old,pos:3}],[pos1,{...old,guideId:'G-003'}]]){
+    const mismatch=await submit(link,item);
+    assert.equal(mismatch.accepted.length,0);
+    assert.equal(mismatch.rejected[0].evaluationId,old.evaluationId);
+  }
 });
 
 test('workspace API: permissions, import, sheet status and actions; a slow Google never holds a database transaction',async t=>{

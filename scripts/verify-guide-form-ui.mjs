@@ -17,6 +17,7 @@
 // Playwright diambil dari PLAYWRIGHT_MODULE bila diisi, selain itu dari `playwright`.
 // CHROMIUM_EXECUTABLE_PATH opsional untuk memakai Chromium yang sudah tersedia.
 import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
 import {deflateRawSync,crc32} from 'node:zlib';
 import {tmpdir} from 'node:os';
@@ -33,12 +34,13 @@ import {createApp} from '../server.mjs';
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright');
 const freePort=()=>new Promise(r=>{const probe=createServer().listen(0,'127.0.0.1',()=>{const {port}=probe.address();probe.close(()=>r(port));});});
 const db=openDb(':memory:');seedPermissions(db);
-const user=insert(db,'users',{username:'kunjungan.uji',password_hash:hashPasswordSync('UjiKunjungan!2026'),status:'ACTIVE',must_change_password:0,failed_login_count:0,password_changed_at:now()});
+const password=randomUUID();
+const user=insert(db,'users',{username:'kunjungan.uji',password_hash:hashPasswordSync(password),status:'ACTIVE',must_change_password:0,failed_login_count:0,password_changed_at:now()});
 insert(db,'user_roles',{user_id:user.id,role_id:one(db,"SELECT id FROM roles WHERE code='KUNJUNGAN_PENGELOLA'").id,scope_kind:'ALL'});
 let seq=0;for(const regu of ['A1','A2','D1','D2'])for(let i=1;i<=10;i++){seq++;insert(db,'visit_guides',{id:`G-${String(seq).padStart(3,'0')}`,seq,name:`Guide Contoh ${regu}-${String(i).padStart(2,'0')}`,kategori:regu.startsWith('A')?'Asing':'Domestik',regu,is_active:1});}
 // Dua guide bernama persis sama: daftar saran harus membedakannya lewat ID dan regu.
 for(const [id,regu] of [['G-090','A1'],['G-091','D2']])insert(db,'visit_guides',{id,seq:Number(id.slice(2)),name:'Guide Kembar Uji',kategori:regu.startsWith('A')?'Asing':'Domestik',regu,is_active:1});
-const tokens={1:'1'.repeat(64),3:'3'.repeat(64)};
+const tokens={1:randomBytes(32).toString('hex'),3:randomBytes(32).toString('hex')};
 const petugasUji=insert(db,'visit_assessors',{nama:'Petugas Uji Satu',keterangan:'Pos 1',is_active:1});
 for(const pos of [1,3])insert(db,'guide_form_links',{pos,label:guidePosts[pos],token_hash:digest(tokens[pos]),share_token:tokens[pos],is_active:1,created_by:user.id});
 const google=createFakeGoogle();
@@ -273,7 +275,7 @@ try{
   // Ruang kerja portal (layar laptop).
   const desk=await browser.newContext({viewport:{width:1280,height:900}}),portal=await desk.newPage(),portalErrors=[];
   portal.on('pageerror',e=>portalErrors.push(e.message));
-  await portal.goto(base+'/');await portal.fill('#login-form [name=username]','kunjungan.uji');await portal.fill('#login-form [name=password]','UjiKunjungan!2026');await portal.click('#login-form [type=submit]');
+  await portal.goto(base+'/');await portal.fill('#login-form [name=username]','kunjungan.uji');await portal.fill('#login-form [name=password]',password);await portal.click('#login-form [type=submit]');
   await portal.waitForSelector('.sidebar');await portal.goto(base+'/#visits');await portal.waitForSelector('text=Dashboard Kunjungan');
   await settle();
   await check('Dashboard menghitung penilaian dari portal dan menampilkan status salinan',async()=>{
@@ -571,13 +573,22 @@ try{
     // guide-form sebelum Etika menerima formulir baru tetapi membuang Etika-nya; bahan formulirnya tanpa `etika`.
     const terkirim=[],bentukEtika=e=>typeof e.criteria.seragam==='string'&&typeof e.criteria.etika==='number';
     await page.route('**/api/guide-form/context',async route=>{const res=await route.fetch(),body=await res.json();delete body.penilaian.etika;await route.fulfill({response:res,json:body});});
-    await page.route('**/api/guide-form/submit',route=>{terkirim.push(...JSON.parse(route.request().postData()).evaluations);return route.continue();});
+    await page.route('**/api/guide-form/submit',async route=>{
+      const evaluations=JSON.parse(route.request().postData()).evaluations;
+      terkirim.push(...evaluations);
+      const legacy=evaluations.find(it=>it.guideId==='G-039');
+      if(!legacy)return route.continue();
+      // Edge lama mengonfirmasi kiriman baru tanpa mengembalikan nilai Etika.
+      const response=await route.fetch(),result=await response.json();
+      delete result.accepted.find(it=>it.evaluationId===legacy.evaluationId).etika;
+      await route.fulfill({response,json:result});
+    });
     // Bahan formulir yang tersimpan berasal dari server lama itu.
     await page.evaluate(()=>{const k=DB.getPenilaian();delete k.etika;DB.setPenilaian(k);});
     await simpanDiHp('G-038',{idCard:true,seragam:'lengkap',teguran:['antrean'],berat:'',apresiasi:''});
     // Antrean dari versi sebelum 2.5.0 bisa memuat Etika plus (cara lama G-039, formulir Etika G-034).
-    await simpanDiHp('G-039',{idCard:true,uniform:2,etika:3});
-    await simpanDiHp('G-034',{idCard:true,seragam:'lengkap',etika:4,berat:'',apresiasi:''});
+    const lamaId=await simpanDiHp('G-039',{idCard:true,uniform:2,etika:3});
+    const baruId=await simpanDiHp('G-034',{idCard:true,seragam:'lengkap',etika:4,berat:'',apresiasi:''});
     await pick('Guide Contoh D2-10');await aturEtika(-2);await page.click('#btnSave');await page.waitForFunction(()=>App.state.form.guide===null);
     // Formulir Etika di HP: koreksi G-008, G-009, G-010, antrean lama G-034, dan penilaian baru G-040.
     const etikaDiHp=await page.evaluate(async()=>(await DB.pending()).filter(e=>typeof e.criteria?.seragam==='string'&&typeof e.criteria?.etika==='number').map(e=>e.guideId).sort());
@@ -593,9 +604,17 @@ try{
     const lama=Object.fromEntries(all(db,"SELECT guide_id,versi,teguran,etika FROM visit_evaluations WHERE guide_id IN ('G-038','G-039')").map(r=>[r.guide_id,[r.versi,r.teguran,r.etika]]));
     // Etika plus cara lama di antrean dikirim sebagai 0 (server menolak plus sejak 6 Desember 2026).
     assert.deepEqual(lama,{'G-038':[2,'antrean',-1],'G-039':[1,'',0]});
+    assert.deepEqual(await page.evaluate(async id=>{const e=await DB.get(id);return [e.synced,e.criteria.etika];},lamaId),[true,0]);
     assert.equal(one(db,"SELECT count(*) n FROM visit_evaluations WHERE guide_id IN ('G-008','G-009','G-010','G-034','G-040')").n,0);
     await page.evaluate(()=>App.go('riwayat'));await page.waitForTimeout(300);
-    const riwayat=await page.textContent('#historyList');assert.match(riwayat,/Teguran: Tidak tertib antrean/);assert.match(riwayat,/Uniform Bagus/);assert.match(riwayat,/Etika \+3/);assert.match(riwayat,/Etika \+4/);assert.match(riwayat,/Etika −2/);
+    const riwayat=await page.textContent('#historyList');assert.match(riwayat,/Teguran: Tidak tertib antrean/);assert.match(riwayat,/Uniform Bagus/);assert.doesNotMatch(riwayat,/Etika \+3/);assert.match(riwayat,/Etika \+4/);assert.match(riwayat,/Etika −2/);
+    // Server menyimpan Etika 0 dari percobaan pertama, tetapi konfirmasinya tidak sampai ke HP.
+    const belumDikonfirmasi=await page.evaluate(id=>DB.get(id),baruId);
+    const submit=await fetch(`${base}/api/guide-form/submit`,{
+      method:'POST',headers:{'Content-Type':'application/json',Origin:base},
+      body:JSON.stringify({token:tokens[1],evaluations:[{...belumDikonfirmasi,criteria:{...belumDikonfirmasi.criteria,etika:0}}]}),
+    });
+    assert.deepEqual((await submit.json()).accepted,[{evaluationId:baruId,synced:true,duplicate:false,etika:0}]);
     // Server diperbarui: bahan formulirnya kembali membawa `etika` (Tes Koneksi atau pembaruan 10 menit).
     await page.unroute('**/api/guide-form/context');
     await page.evaluate(async()=>{await Sync.ping();for(let i=0;i<20&&(await Sync.syncNow()).skipped;i++)await new Promise(r=>setTimeout(r,250));});
@@ -605,6 +624,7 @@ try{
     const saved=one(db,"SELECT * FROM visit_evaluations WHERE guide_id='G-040' AND status='aktif'");
     assert(saved,'penilaian baru benar-benar tersimpan di server');assert.deepEqual([saved.etika,saved.teguran,saved.teguran_n],[-2,'',0]);
     assert.equal(one(db,"SELECT etika FROM visit_evaluations WHERE guide_id='G-034' AND status='aktif'").etika,0,'Etika plus di antrean tersimpan 0');
+    assert.deepEqual(await page.evaluate(async id=>{const e=await DB.get(id);return [e.synced,e.criteria.etika];},baruId),[true,0]);
     // Tanpa temuan dengan Etika −2 → 98.
     assert.equal(visitOverview(db,saved.wita_date,saved.wita_date).perGuide.find(g=>g.guideId==='G-040').nilai,98);
     await page.unroute('**/api/guide-form/submit');await settle();

@@ -324,7 +324,7 @@ async function historyClash(db, id, guideId2, pos, ms, day) {
   assert(!unknown, "Riwayat lama pada tanggal ini perlu diimpor ulang oleh Pengelola Kunjungan agar pengantaran tidak dihitung ganda. Penilaian tetap menunggu di HP.", 503);
   return clash;
 }
-async function ingestGuideEvaluations(db, link, items, nowMs = Date.now()) {
+async function ingestGuideEvaluations(db, link, items, nowMs = Date.now(), { etikaMaksKiriman = scoringRules.etikaMaks } = {}) {
   const accepted = [], rejected = [];
   const receivedAt = new Date(nowMs).toISOString(), oldest = nowMs - visitRules.umurMaksHari * 864e5;
   const anyNew = items.some((item) => item.criteria.seragam !== void 0);
@@ -340,11 +340,21 @@ async function ingestGuideEvaluations(db, link, items, nowMs = Date.now()) {
         ...extra
       });
     };
-    if (await one(db, "SELECT id FROM visit_evaluations WHERE id=?", id)) {
+    const saved = await one(db, "SELECT guide_id,pos,etika FROM visit_evaluations WHERE id=?", id);
+    if (saved) {
+      if (saved.guide_id !== item.guideId || Number(saved.pos) !== link.pos) {
+        reject("VALIDASI", "ID ini sudah dipakai untuk penilaian lain. Hubungi Pengelola Kunjungan.");
+        continue;
+      }
       accepted.push({
         evaluationId: item.evaluationId,
-        duplicate: true
+        duplicate: true,
+        etika: saved.etika
       });
+      continue;
+    }
+    if (item.criteria.etika > etikaMaksKiriman) {
+      reject("VALIDASI", etikaPlusDitolak);
       continue;
     }
     const clientMs = Date.parse(item.timestamp);
@@ -423,7 +433,8 @@ async function ingestGuideEvaluations(db, link, items, nowMs = Date.now()) {
     });
     accepted.push({
       evaluationId: item.evaluationId,
-      duplicate: false
+      duplicate: false,
+      etika: v.etika
     });
   }
   return {
@@ -596,19 +607,19 @@ async function takeGuideFormIpSlot(db, action, clientIp, b) {
   return await takeSlot(db, `guide-form\0${action}\0ip\0${clientIp}`, batchSize(action, b), guideFormLimits[action]);
 }
 var optionalCode = (v) => v === void 0 || v === null || v === "" || typeof v === "string" && findingCode.test(v);
-function checkNewCriteria(c, errors) {
+function checkNewCriteria(c, errors, etikaMaksKiriman) {
   if (!seragamValues.includes(c.seragam)) errors.push("criteria.seragam harus lengkap, kurang, atau tidak");
   const teguran = c.teguran ?? [];
   if (!Array.isArray(teguran) || teguran.length > scoringRules.teguranMaks || !teguran.every((code) => typeof code === "string" && findingCode.test(code)) || new Set(teguran).size !== teguran.length) errors.push(`criteria.teguran berisi paling banyak ${scoringRules.teguranMaks} jenis teguran yang berbeda`);
   if (c.etika !== void 0 && c.etika !== null) {
     if (!(Number.isInteger(c.etika) && c.etika >= scoringRules.etikaMin && c.etika <= scoringRules.etikaMaks)) errors.push(`criteria.etika harus bilangan bulat ${scoringRules.etikaMin} sampai ${scoringRules.etikaMaksKiriman}`);
-    else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak);
+    else if (c.etika > etikaMaksKiriman) errors.push(etikaPlusDitolak);
     else if (Array.isArray(teguran) && teguran.length) errors.push("criteria.etika dan criteria.teguran tidak boleh diisi bersamaan");
   }
   if (!optionalCode(c.berat)) errors.push("criteria.berat tidak valid");
   if (!optionalCode(c.apresiasi)) errors.push("criteria.apresiasi tidak valid");
 }
-function checkGuideItem(item, pos) {
+function checkGuideItem(item, pos, etikaMaksKiriman = scoringRules.etikaMaksKiriman) {
   const errors = [];
   if (!item || typeof item !== "object" || Array.isArray(item)) return ["penilaian tidak valid"];
   if (typeof item.evaluationId !== "string" || !uuid.test(item.evaluationId)) errors.push("evaluationId harus UUID");
@@ -620,12 +631,12 @@ function checkGuideItem(item, pos) {
   if (!c || typeof c !== "object" || Array.isArray(c)) errors.push("criteria wajib");
   else {
     if (typeof c.idCard !== "boolean") errors.push("criteria.idCard harus Ya/Tidak");
-    if (c.seragam !== void 0) checkNewCriteria(c, errors);
+    if (c.seragam !== void 0) checkNewCriteria(c, errors, etikaMaksKiriman);
     else {
       if (![-1, 1, 2].includes(c.uniform)) errors.push("criteria.uniform harus -1, 1, atau 2");
       if (c.etika !== void 0 && c.etika !== null) {
         if (!(Number.isInteger(c.etika) && c.etika >= -5 && c.etika <= 5)) errors.push(`criteria.etika harus bilangan bulat -5 sampai ${scoringRules.etikaMaksKiriman}`);
-        else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak);
+        else if (c.etika > etikaMaksKiriman) errors.push(etikaPlusDitolak);
       }
     }
   }
@@ -723,7 +734,7 @@ async function admitGuideForm(db, action, b) {
       local: true
     });
     for (const item of b.evaluations || []) {
-      const errors = checkGuideItem(item, pos);
+      const errors = checkGuideItem(item, pos, scoringRules.etikaMaks);
       if (!errors.length && seen.has(item.evaluationId)) errors.push("evaluationId ganda dalam satu kiriman");
       if (errors.length) {
         local(item, errors);
@@ -766,7 +777,9 @@ var guideFormContext = async (db, link) => ({
   penilaian: await formScoringContext(db)
 });
 async function submitGuideForm(db, admitted, nowMs = Date.now()) {
-  const nilai = admitted.items.length ? await ingestGuideEvaluations(db, admitted.link, admitted.items, nowMs) : {
+  const nilai = admitted.items.length ? await ingestGuideEvaluations(db, admitted.link, admitted.items, nowMs, {
+    etikaMaksKiriman: scoringRules.etikaMaksKiriman
+  }) : {
     accepted: [],
     rejected: []
   };
@@ -806,7 +819,10 @@ function guideFormReceipt(admitted, result) {
     accepted: result.accepted.map((a) => ({
       evaluationId: a.evaluationId,
       synced: true,
-      duplicate: a.duplicate === true
+      duplicate: a.duplicate === true,
+      ...Number.isInteger(a.etika) ? {
+        etika: a.etika
+      } : {}
     })),
     rejected: [...admitted.rejected.map(({ local, ...r }) => r), ...result.rejected.map(({ reason, ...r }) => r)],
     serverTime: now()

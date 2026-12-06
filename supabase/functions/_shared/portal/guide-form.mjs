@@ -39,17 +39,17 @@ export async function takeGuideFormIpSlot(db, action, clientIp, b) {
   return await takeSlot(db, `guide-form\0${action}\0ip\0${clientIp}`, batchSize(action, b), guideFormLimits[action]);
 }
 const optionalCode = v => v === undefined || v === null || v === '' || typeof v === 'string' && findingCode.test(v);
-function checkNewCriteria(c, errors) {
+function checkNewCriteria(c, errors, etikaMaksKiriman) {
   if (!seragamValues.includes(c.seragam)) errors.push('criteria.seragam harus lengkap, kurang, atau tidak');
   const teguran = c.teguran ?? [];
   if (!Array.isArray(teguran) || teguran.length > scoringRules.teguranMaks || !teguran.every(code => typeof code === 'string' && findingCode.test(code)) || new Set(teguran).size !== teguran.length) errors.push(`criteria.teguran berisi paling banyak ${scoringRules.teguranMaks} jenis teguran yang berbeda`);
   if (c.etika !== undefined && c.etika !== null) {
-    if (!(Number.isInteger(c.etika) && c.etika >= scoringRules.etikaMin && c.etika <= scoringRules.etikaMaks)) errors.push(`criteria.etika harus bilangan bulat ${scoringRules.etikaMin} sampai ${scoringRules.etikaMaksKiriman}`); else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak); else if (Array.isArray(teguran) && teguran.length) errors.push('criteria.etika dan criteria.teguran tidak boleh diisi bersamaan');
+    if (!(Number.isInteger(c.etika) && c.etika >= scoringRules.etikaMin && c.etika <= scoringRules.etikaMaks)) errors.push(`criteria.etika harus bilangan bulat ${scoringRules.etikaMin} sampai ${scoringRules.etikaMaksKiriman}`); else if (c.etika > etikaMaksKiriman) errors.push(etikaPlusDitolak); else if (Array.isArray(teguran) && teguran.length) errors.push('criteria.etika dan criteria.teguran tidak boleh diisi bersamaan');
   }
   if (!optionalCode(c.berat)) errors.push('criteria.berat tidak valid');
   if (!optionalCode(c.apresiasi)) errors.push('criteria.apresiasi tidak valid');
 }
-export function checkGuideItem(item, pos) {
+export function checkGuideItem(item, pos, etikaMaksKiriman = scoringRules.etikaMaksKiriman) {
   const errors = [];
   if (!item || typeof item !== 'object' || Array.isArray(item)) return ['penilaian tidak valid'];
   if (typeof item.evaluationId !== 'string' || !uuid.test(item.evaluationId)) errors.push('evaluationId harus UUID');
@@ -60,10 +60,10 @@ export function checkGuideItem(item, pos) {
   const c = item.criteria;
   if (!c || typeof c !== 'object' || Array.isArray(c)) errors.push('criteria wajib'); else {
     if (typeof c.idCard !== 'boolean') errors.push('criteria.idCard harus Ya/Tidak');
-    if (c.seragam !== undefined) checkNewCriteria(c, errors); else {
+    if (c.seragam !== undefined) checkNewCriteria(c, errors, etikaMaksKiriman); else {
       if (![-1, 1, 2].includes(c.uniform)) errors.push('criteria.uniform harus -1, 1, atau 2');
       if (c.etika !== undefined && c.etika !== null) {
-        if (!(Number.isInteger(c.etika) && c.etika >= -5 && c.etika <= 5)) errors.push(`criteria.etika harus bilangan bulat -5 sampai ${scoringRules.etikaMaksKiriman}`); else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak);
+        if (!(Number.isInteger(c.etika) && c.etika >= -5 && c.etika <= 5)) errors.push(`criteria.etika harus bilangan bulat -5 sampai ${scoringRules.etikaMaksKiriman}`); else if (c.etika > etikaMaksKiriman) errors.push(etikaPlusDitolak);
       }
     }
   }
@@ -161,7 +161,7 @@ export async function admitGuideForm(db, action, b) {
       local: true
     });
     for (const item of b.evaluations || []) {
-      const errors = checkGuideItem(item, pos);
+      const errors = checkGuideItem(item, pos, scoringRules.etikaMaks);
       if (!errors.length && seen.has(item.evaluationId)) errors.push('evaluationId ganda dalam satu kiriman');
       if (errors.length) {
         local(item, errors);
@@ -204,7 +204,9 @@ export const guideFormContext = async (db, link) => ({
   penilaian: await formScoringContext(db)
 });
 export async function submitGuideForm(db, admitted, nowMs = Date.now()) {
-  const nilai = admitted.items.length ? await ingestGuideEvaluations(db, admitted.link, admitted.items, nowMs) : {
+  const nilai = admitted.items.length ? await ingestGuideEvaluations(db, admitted.link, admitted.items, nowMs, {
+    etikaMaksKiriman: scoringRules.etikaMaksKiriman
+  }) : {
     accepted: [],
     rejected: []
   };
@@ -244,7 +246,10 @@ export function guideFormReceipt(admitted, result) {
     accepted: result.accepted.map(a => ({
       evaluationId: a.evaluationId,
       synced: true,
-      duplicate: a.duplicate === true
+      duplicate: a.duplicate === true,
+      ...Number.isInteger(a.etika) ? {
+        etika: a.etika
+      } : {}
     })),
     rejected: [...admitted.rejected.map(({local, ...r}) => r), ...result.rejected.map(({reason, ...r}) => r)],
     serverTime: now()

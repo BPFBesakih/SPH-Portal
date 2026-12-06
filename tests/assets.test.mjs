@@ -5,6 +5,7 @@ import { openDb, insert, run, one, get, now, today } from '../lib/db.mjs';
 import { seedPermissions } from '../lib/auth.mjs';
 import { assetRoutes, assetScanToken } from '../lib/assets.mjs';
 import { claimFile, fileAllowed } from '../lib/files.mjs';
+import { assetFinanceRoutes } from '../lib/inventory.mjs';
 
 function fixture(t) {
  const db=openDb(':memory:');
@@ -15,13 +16,13 @@ function fixture(t) {
   insert(db,'user_roles',{user_id:user.id,role_id:one(db,'SELECT id FROM roles WHERE code=?',role).id,scope_kind:'ALL'});
   return user;
  }
- const manager=person('ASET_PENGELOLA'), officer=person('ASET_PETUGAS'), outsider=person('PERSEDIAAN_PETUGAS');
+ const manager=person('ASET_PENGELOLA'), officer=person('ASET_PETUGAS'), outsider=person('PERSEDIAAN_PETUGAS'), finance=person('ASET_KEUANGAN');
  const call=(user,method,path,body={},query={})=>assetRoutes({db,user,p:path.split('/'),method,body,url:new URL('http://local/?'+new URLSearchParams(query))});
  const cat=call(manager,'POST','assets/categories',{code:'06',name:'Aktiva lainnya',life_months:48}).item;
  const sub=call(manager,'POST','assets/subcategories',{category_id:cat.id,code:'27',name:'Penyimpanan data'}).item;
  const location=call(manager,'POST','assets/locations',{name:'Gudang'}).item;
  const body={operation_id:randomUUID(),name:'Flashdisk',acquired_on:'2024-10-12',acquisition_cost:100000,subcategory_id:sub.id,quantity:2,condition:'Baik'};
- return {db,manager,officer,outsider,call,cat,sub,body,location};
+ return {db,manager,officer,outsider,finance,call,cat,sub,body,location};
 }
 
 test('Kode per subkategori berurutan, kekal setelah perubahan dan pembatalan, simpan ulang idempoten',t=>{
@@ -84,4 +85,25 @@ test('Serah terima atomik, bukti privat dan persetujuan penghapusan terikat pada
  assert.equal(get(db,'assets',a.id).retired_on,today());
  assert.throws(()=>call(manager,'POST','assets/events/'+request.id+'/decision',{decision:'APPROVED',row_version:1}),{status:409});
  assert.equal(call(officer,'GET','assets/events',{}, {asset_id:a.id}).rows.find(r=>r.kind==='Penghapusan').files[0].id,file.id);
+});
+
+test('persetujuan kehilangan atau penghapusan menjaga periode penyusutan tertutup dan dapat ditolak',t=>{
+ const {db,manager,officer,finance,call,body}=fixture(t);
+ const [lost,disposed]=call(manager,'POST','assets/register',body).rows;
+ const pending=(asset,event_date,kind)=>insert(db,'asset_events',{
+  asset_id:asset.id,event_date,kind,decision:'PENDING',recorded_by:officer.id
+ });
+ const loss=pending(lost,'2024-11-30','Hilang');
+ const disposal=pending(disposed,'2024-12-15','Penghapusan');
+ assetFinanceRoutes({db,user:finance,p:['assets','depreciation','close'],method:'POST',body:{month:'2024-12'},url:new URL('http://local/')});
+ for (const event of [loss,disposal]) {
+  const path='assets/events/'+event.id+'/decision';
+  assert.throws(()=>call(manager,'POST',path,{decision:'APPROVED',row_version:event.row_version}),
+   {status:409,message:'Tanggal keluar memengaruhi periode penyusutan yang telah ditutup.'});
+  assert.equal(get(db,'assets',event.asset_id).retired_on,null);
+  assert.equal(get(db,'asset_events',event.id).decision,'PENDING');
+  const rejected=call(manager,'POST',path,{decision:'REJECTED',row_version:event.row_version,reason:'Periode telah ditutup'});
+  assert.equal(rejected.event.decision,'REJECTED');
+ }
+ assert.equal(one(db,'SELECT count(*) n FROM asset_depreciation_snapshots WHERE month=?','2024-12').n,2);
 });

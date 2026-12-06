@@ -120,6 +120,16 @@ try{
   });
   await check('duplicates and corrections behave the same in PostgreSQL; rate limits are atomic',async()=>{
     let r=await invoke('submit',{token:link.token,evaluations:[good]});assert.equal(r.data.result.accepted[0].duplicate,true);assert.equal(background.length,0,'kiriman ulang tidak memicu penyalinan');
+    await pg.query('UPDATE portal.visit_evaluations SET etika=3 WHERE id=$1',[good.evaluationId]);
+    try {
+      const previous={...good,criteria:{...good.criteria,etika:3}};
+      for(const item of [previous,good]){
+        const retry=await invoke('submit',{token:link.token,evaluations:[item]});
+        assert.deepEqual(retry.data.result.accepted,[{evaluationId:good.evaluationId,synced:true,duplicate:true,etika:3}]);
+      }
+    } finally {
+      await pg.query('UPDATE portal.visit_evaluations SET etika=0 WHERE id=$1',[good.evaluationId]);
+    }
     const fix=evaluation({timestamp:good.timestamp,koreksiDari:good.evaluationId,criteria:{uniform:-1,idCard:false,etika:-2}});
     r=await invoke('submit',{token:link.token,evaluations:[fix]},'192.0.2.11');assert.equal(r.data.result.accepted.length,1);
     assert.deepEqual({...await one(db,'SELECT status,replaced_by,sheet_dirty FROM visit_evaluations WHERE id=?',good.evaluationId)},{status:'diganti',replaced_by:fix.evaluationId,sheet_dirty:1});

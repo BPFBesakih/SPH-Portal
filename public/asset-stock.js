@@ -59,14 +59,14 @@ export async function stockPage(ctx) {
 async function itemForm(ctx,item) {
   const m=ctx.masters||await catalog(),i=item||{};
   const fields=input('Nama','name',i.name,'text','required maxlength="200"')+input('Kode Barang','code',i.code,'text','required')+
-    select('Satuan','unit_id',m.units,i.unit_id,'Pilih satuan','required')+input('Ambang Stok Menipis','low_stock_threshold',i.low_stock_threshold??0,'number','min="0" step="1" required')+
+    select('Satuan','unit_id',m.units,i.unit_id,'Pilih satuan',i.unit_locked?'disabled':'required')+input('Ambang Stok Menipis','low_stock_threshold',i.low_stock_threshold??0,'number','min="0" step="1" required')+
     select('Kategori','category_id',m.categories,i.category_id,'Pilih kategori','required')+textarea('Catatan','note',i.note)+
     `<label class="check-field"><input name="is_active" type="checkbox" ${(!item||i.is_active)?'checked':''}>Barang aktif</label>`;
   formDialog(item?'Edit Barang':'Tambah Barang',fields,async data=>{
     data.low_stock_threshold=Number(data.low_stock_threshold);
     if(item)await patch('inventory/items/'+item.id,{...data,row_version:item.row_version});else await post('inventory/items',data);
     changed('Barang tersimpan.');
-  },{wide:true});
+  },{wide:true,note:i.unit_locked?'Satuan terkunci karena barang sudah memiliki saldo atau riwayat mutasi.':''});
 }
 
 async function movementForm(item) {

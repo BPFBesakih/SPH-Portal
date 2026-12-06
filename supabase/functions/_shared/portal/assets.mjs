@@ -383,7 +383,17 @@ async function assetDecide(db, user, id, b) {
   const decision = enumValue(b.decision, ['APPROVED', 'REJECTED'], 'Keputusan');
   const reason = decision === 'REJECTED' ? text(b.reason, 'Alasan penolakan', 1000) : optionalText(b.reason, 'Catatan keputusan', 1000);
   const a = await get(db, 'assets', event.asset_id);
-  if (decision === 'APPROVED') await update(db, 'assets', a.id, a.row_version, assetEventChanges(a, event));
+  if (decision === 'APPROVED') {
+    const changes = assetEventChanges(a, event);
+    if (changes.retired_on) {
+      const month = changes.retired_on.slice(0, 7);
+      const closed = await one(db, `SELECT p.month FROM asset_depreciation_periods p
+    LEFT JOIN asset_depreciation_snapshots s ON s.month=p.month AND s.asset_id=?
+    WHERE p.month>=? AND (p.month=? OR s.asset_id IS NOT NULL) LIMIT 1`, a.id, month, month);
+      assert(!closed, 'Tanggal keluar memengaruhi periode penyusutan yang telah ditutup.', 409);
+    }
+    await update(db, 'assets', a.id, a.row_version, changes);
+  }
   const updated = await update(db, 'asset_events', id, b.row_version, {
     decision,
     decided_by: user.id,

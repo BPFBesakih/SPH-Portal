@@ -62,6 +62,32 @@ test('mutasi persediaan idempoten, memeriksa saldo kronologis dan menjaga kartu 
   assert.throws(()=>call('warehouse','inventory/movements/'+out.id+'/reverse','POST',{...reversal,request_id:randomUUID()}),/sudah dibalik/);
   assert.throws(()=>call('clerk','inventory/movements','GET',{},'export=1'),/akses/i);
 });
+test('satuan barang terkunci setelah mutasi, termasuk ketika saldo kembali nol',t=>{
+  const {call}=fixture(t),item=itemFixture(call),path='inventory/items/'+item.id;
+  const unit=call('warehouse','inventory/units','POST',{name:'Lembar'});
+  assert.equal(Boolean(call('warehouse',path).unit_locked),false);
+  assert.equal(call('warehouse',path,'PATCH',{unit_id:unit.id,row_version:item.row_version}).unit_id,unit.id);
+  for(const kind of ['IN','OUT']) {
+    call('clerk','inventory/movements','POST',{item_id:item.id,kind,quantity:10,request_id:randomUUID()});
+    const current=call('warehouse',path);
+    assert.equal(current.balance,kind==='IN'?10:0);
+    assert.equal(Boolean(current.unit_locked),true);
+    assert.throws(()=>call('warehouse',path,'PATCH',{unit_id:item.unit_id,row_version:current.row_version}),{status:409,message:/Satuan/});
+  }
+  const current=call('warehouse',path);
+  const saved=call('warehouse',path,'PATCH',{unit_id:unit.id,name:'Kertas A4',row_version:current.row_version});
+  assert.equal(saved.name,'Kertas A4');
+  assert.equal(saved.unit_id,unit.id);
+  assert.equal(saved.balance,0);
+});
+test('barang bersaldo tanpa riwayat juga mempertahankan satuan',t=>{
+  const {db,call}=fixture(t),item=itemFixture(call),path='inventory/items/'+item.id;
+  const unit=call('warehouse','inventory/units','POST',{name:'Lembar'});
+  db.prepare('UPDATE inventory_items SET balance=? WHERE id=?').run(10,item.id);
+  assert.equal(Boolean(call('warehouse',path).unit_locked),true);
+  assert.throws(()=>call('warehouse',path,'PATCH',{unit_id:unit.id,row_version:item.row_version}),{status:409,message:/Satuan/});
+  assert.equal(call('warehouse',path).balance,10);
+});
 test('penyusutan bulanan mempertahankan pembulatan rupiah, usia ekonomis, dan tanggal keluar',()=>{
   const asset={acquired_on:'2020-01-28',life_months:3,cost:100};
   const periods=['2020-01','2020-02','2020-03','2020-04'];
@@ -117,4 +143,20 @@ test('laporan dan tutup bulan memuat aset yang tercatat pada akhir bulan: salah 
   assert.deepEqual(frozen('2020-03'),[asset.id]);
   assert(!frozen('2020-02').includes(mistake.id));
   assert.deepEqual(report('2020-03'),[1,401,100]);
+});
+
+test('tutup bulan berlanjut setelah satu periode tanpa aset',t=>{
+  const {db,call}=fixture(t),asset=assetFixture(db);
+  const close=month=>call('finance','assets/depreciation/close','POST',{month});
+  close('2020-01');
+  db.prepare('UPDATE assets SET status=?,retired_on=? WHERE id=?').run('Hilang','2020-02-04',asset.id);
+  const replacement=insert(db,'assets',{ownership:'REGULER',code:'Pengganti',barcode:'Pengganti',category_id:asset.category_id,
+    subcategory_id:asset.subcategory_id,acquired_on:'2020-03-01',acquisition_cost:100,life_months:4,name:'Printer pengganti',
+    status:'Tersedia',condition:'Baik'});
+  assert.throws(()=>close('2020-03'),{status:409});
+  const empty=close('2020-02');
+  assert.equal(close('2020-02').id,empty.id);
+  assert.deepEqual(call('finance','assets/reports','GET',{},'month=2020-02'),{month:'2020-02',closed:true,items:[],total:0});
+  assert.equal(close('2020-03').month,'2020-03');
+  assert.equal(one(db,'SELECT asset_id FROM asset_depreciation_snapshots WHERE month=?','2020-03').asset_id,replacement.id);
 });

@@ -294,9 +294,9 @@
         const t0 = Date.now();
         // Penilaian dan catatan review/komplain berbagi kiriman; kunci yang kosong tidak dikirim
         // (server lama mewajibkan `evaluations` berisi, dan memang tidak pernah menerima `laporan`).
-        const nilai = batch.filter(it => !pakaiLaporan(it)), catatan = batch.filter(pakaiLaporan);
+        const nilai = batch.filter(it => !pakaiLaporan(it)).map(payloadDari), catatan = batch.filter(pakaiLaporan);
         const body = { token: link.token };
-        if (nilai.length) body.evaluations = nilai.map(payloadDari);
+        if (nilai.length) body.evaluations = nilai;
         if (catatan.length) body.laporan = catatan.map(payloadLaporan);
         let res;
         try {
@@ -330,14 +330,24 @@
           continue;
         }
 
-        const diterima = new Set((data && Array.isArray(data.accepted) ? data.accepted : [])
-          .filter(a => a && a.evaluationId).map(a => a.evaluationId));
+        const diterima = new Map((data && Array.isArray(data.accepted) ? data.accepted : [])
+          .filter(a => a && a.evaluationId).map(a => [a.evaluationId, a]));
         const ditolakPeta = new Map((data && Array.isArray(data.rejected) ? data.rejected : [])
           .filter(r => r && r.evaluationId).map(r => [r.evaluationId, r]));
+        const etikaTerkirim = new Map(nilai.map(it => [it.evaluationId, it.criteria.etika]));
         for (const it of batch) {
           // ✅ hanya bila evaluationId ini benar-benar ada di `accepted` (ATR-NL-09).
-          if (diterima.has(it.evaluationId)) {
-            await DB.markSynced(it.evaluationId); sent++;
+          const a = diterima.get(it.evaluationId);
+          if (a) {
+            const kiriman = etikaTerkirim.get(it.evaluationId);
+            let etika;
+            if (Number.isInteger(kiriman)) {
+              // Server lama belum mengembalikan Etika. Kiriman ulang bisa menunjuk
+              // ke nilai lama yang berbeda, jadi gunakan isi kiriman hanya bila baru.
+              etika = Number.isInteger(a.etika) ? a.etika : a.duplicate === false ? kiriman : undefined;
+            }
+            await DB.markSynced(it.evaluationId, etika === it.criteria?.etika ? undefined : etika);
+            sent++;
             continue;
           }
           const r = ditolakPeta.get(it.evaluationId);

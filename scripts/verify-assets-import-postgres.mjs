@@ -72,7 +72,7 @@ try{
   await pg.exec("UPDATE assets SET name='Nama yang berubah' WHERE id='asset-1'");
   await assert.rejects(pg.exec(compile({mode:'cutover'})),/Rekonsiliasi database berbeda/);await pg.exec('ROLLBACK');
   console.log('PASS pengesahan saldo awal dan deteksi perubahan data sebelum cutover');
-  const route=(user,path,query='')=>module.routeOperation({db,user,path,method:'GET',body:{},query});
+  const route=(user,path,query='',method='GET',body={})=>module.routeOperation({db,user,path,method,body,query});
   assert.equal((await route(officer,'assets/scan','ownership=REGULER&code='+code)).asset.code,code);
   assert(!Object.hasOwn((await route(officer,'assets/register')).rows[0],'acquisition_cost'));
   assert.equal(Number((await route(finance,'assets/register')).rows[0].acquisition_cost),48000);
@@ -80,4 +80,35 @@ try{
   assert.equal((await route(warehouse,'inventory/items')).items[0].balance,3);
   await route(finance,'assets/reports','month=2024-01');
   console.log('PASS rute snapshot distribusi, QR lama dan akses tiga peran');
+
+  const manager=await account('asset-manager','ASET_PENGELOLA');
+  const close=month=>route(finance,'assets/depreciation/close','','POST',{month});
+  const report=month=>route(finance,'assets/reports','month='+month);
+  const pending=event_date=>insert(db,'asset_events',{asset_id:'asset-1',kind:'Hilang',event_date,decision:'PENDING',recorded_by:officer.id});
+  const decide=(event,decision,reason)=>route(manager,`assets/events/${event.id}/decision`,'','POST',{decision,reason,row_version:event.row_version});
+  const oldEvent=await pending('2024-01-20');
+  await close('2024-01');
+  await assert.rejects(decide(oldEvent,'APPROVED'),e=>e.status===409);
+  assert.equal((await one(db,'SELECT decision FROM asset_events WHERE id=?',oldEvent.id)).decision,'PENDING');
+  await decide(oldEvent,'REJECTED','Periode sudah ditutup');
+  await decide(await pending('2024-02-10'),'APPROVED');
+  assert.equal((await report('2024-01')).items[0].asset_count,1);
+  const empty=await close('2024-02');
+  assert.equal((await close('2024-02')).id,empty.id);
+  assert.deepEqual(await report('2024-02'),{month:'2024-02',closed:true,items:[],total:0});
+  await close('2024-03');
+  console.log('PASS persetujuan kehilangan menjaga laporan yang ditutup; bulan kosong dapat ditutup berurutan');
+
+  const stockManager=await account('stock-manager','PERSEDIAAN_PENGELOLA');
+  const item=await route(stockManager,'inventory/items/item');
+  assert.equal(Number(item.unit_locked),1);
+  const otherUnit=await insert(db,'inventory_units',{name:'Dus'});
+  const patchItem=body=>route(stockManager,'inventory/items/item','','PATCH',{row_version:item.row_version,...body});
+  await assert.rejects(patchItem({unit_id:otherUnit.id}),e=>e.status===409);
+  await patchItem({note:'Metadata tetap bisa disimpan'});
+  const saved=await route(stockManager,'inventory/items/item');
+  assert.equal(saved.unit_id,item.unit_id);
+  assert.equal(saved.balance,3);
+  assert.equal(saved.note,'Metadata tetap bisa disimpan');
+  console.log('PASS satuan barang impor dengan mutasi terkunci, metadata dapat diperbarui');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}

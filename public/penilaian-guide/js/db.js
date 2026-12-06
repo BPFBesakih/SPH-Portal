@@ -606,21 +606,33 @@
       return !!r && (r.jenisEntri === 'review' || r.jenisEntri === 'komplain' || !!r.laporan);
     },
 
-    async markSynced(evaluationId) {
-      const db = await openDB();
-      return new Promise((resolve, reject) => {
-        const t = db.transaction(STORE, 'readwrite');
-        const s = t.objectStore(STORE);
+    async markSynced(evaluationId, etika) {
+      let prior, updated;
+      if (Number.isInteger(etika)) {
+        prior = await tx('readonly', s => wrap(s.get(evaluationId)));
+        if (!prior) return;
+        const data = await decryptObject(prior);
+        if (data.criteria && !DB.bukanPenilaian(data) && data.criteria.etika !== etika) {
+          const payload = { ...data, criteria: { ...data.criteria, etika } };
+          updated = prior.enc ? await encryptObject(payload, true) : { payload };
+        }
+      }
+      let changed = false;
+      await tx('readwrite', s => {
         const g = s.get(evaluationId);
         g.onsuccess = () => {
           const rec = g.result;
           if (!rec) return;
-          rec.syncState = 1; rec.lastError = null; rec.syncedAt = new Date().toISOString();
-          rec.buntu = false; rec.tolakan = 0;
-          s.put(rec);
+          // Enkripsi berjalan di luar transaksi. Jangan timpa isi yang sudah
+          // diperbarui tab lain, tetapi gabungkan status atau koreksi terbarunya.
+          if (updated && (rec.enc !== prior.enc || rec.iv !== prior.iv ||
+              JSON.stringify(rec.payload) !== JSON.stringify(prior.payload))) return;
+          s.put({ ...rec, ...updated, syncState: 1, lastError: null,
+                  syncedAt: new Date().toISOString(), buntu: false, tolakan: 0 });
+          changed = !!updated;
         };
-        t.oncomplete = resolve; t.onerror = () => reject(t.error);
       });
+      if (changed) DB.scheduleBackup();
     },
 
     /**
