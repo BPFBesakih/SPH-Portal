@@ -8,7 +8,8 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {openDb,insert,one} from '../lib/db.mjs';
 import {visitScoreOf} from '../lib/visit-data.mjs';
-import {ruleFinder,defaultScoreRule} from '../lib/visit-scoring.mjs';
+import {ruleFinder,defaultScoreRule,scoringRules,etikaPlusDitolak} from '../lib/visit-scoring.mjs';
+import {checkGuideItem} from '../lib/guide-form.mjs';
 
 const row=(id,etika,extra={})=>({id,pos:1,guide_id:'G-001',guide_name:'Guide Fiktif',uniform:1,id_card:1,review:0,etika,catatan:'',
  evaluated_at:'2026-11-17T01:00:00.000Z',wita_date:'2026-11-17',received_at:'2026-11-17T01:00:05.000Z',status:'aktif',...extra});
@@ -60,4 +61,19 @@ test('nilai pengantaran = 100 − potongan + Etika; Etika plus boleh di atas 100
   assert.equal(visitScoreOf(v2('kurang',0,-10),oldRules),0);
   assert.equal(oldRules('2026-11').pot_id,50);
   assert.equal(oldRule.pot_tidak,50,'aturan yang disimpan tetap utuh');
+});
+
+test('kiriman baru dari HP pos: Etika hanya 0 sampai −10, plus dari HP lama ditolak dengan petunjuk (pemilik, 6 Desember 2026)',()=>{
+  const base={evaluationId:crypto.randomUUID(),guideId:'G-001',guideName:'Guide Fiktif',pos:1,timestamp:new Date().toISOString()};
+  const baru=etika=>checkGuideItem({...base,criteria:{idCard:true,seragam:'lengkap',etika,berat:null,apresiasi:null}},1);
+  const lama=etika=>checkGuideItem({...base,criteria:{idCard:true,uniform:1,etika}},1);
+  for(const etika of [0,-1,-10])assert.deepEqual(baru(etika),[],`Etika ${etika}`);
+  for(const etika of [1,10])assert.deepEqual(baru(etika),[etikaPlusDitolak],`Etika ${etika}`);
+  for(const etika of [11,-11,1.5,'1'])assert.match(baru(etika).join(),/-10 sampai 0/,`Etika ${etika}`);
+  // Cara lama (HP sebelum 2.2) mengikuti aturan yang sama.
+  assert.deepEqual(lama(-5),[]);assert.deepEqual(lama(3),[etikaPlusDitolak]);assert.match(lama(6).join(),/-5 sampai 0/);
+  // Formulir 2.2 (teguran) tidak terdampak.
+  assert.deepEqual(checkGuideItem({...base,criteria:{idCard:true,seragam:'kurang',teguran:['antrean'],berat:null,apresiasi:null}},1),[]);
+  // Kolom, riwayat, dan tanda "server menyimpan Etika" untuk HP tetap −10..+10; hanya kiriman baru yang dibatasi.
+  assert.deepEqual([scoringRules.etikaMin,scoringRules.etikaMaks,scoringRules.etikaMaksKiriman],[-10,10,0]);
 });

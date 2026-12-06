@@ -55,7 +55,7 @@ export const ROUTE_HELP={
   'visits-records':'<strong>Penilaian</strong> — penilaian pengantaran yang dikirim petugas pos.',
   'visits-flags':'<strong>Verifikasi</strong> — periksa laporan pelanggaran berat dan apresiasi dari pos. Pelanggaran berat yang disetujui menggugurkan reward guide pada bulan itu.',
   'visits-links':'<strong>Tautan Pos</strong> — satu tautan aktif per pos. Buka tautan itu sekali di HP pos; petugas pos tidak perlu login.',
-  'visits-scoring':'<strong>Aturan Nilai</strong> — nilai pengantaran = 100 − potongan + Etika. Perubahan aturan berlaku mulai bulan berikutnya.',
+  'visits-scoring':'<strong>Aturan Nilai</strong> — nilai pengantaran = 100 − potongan + Etika (0 sampai −10, tanpa plus). Perubahan aturan berlaku mulai bulan berikutnya.',
   'visits-reports':'<strong>Laporan &amp; Ekspor</strong> — pilih laporan <strong>Harian</strong>, <strong>Mingguan</strong>, atau <strong>Bulanan</strong>, lalu tentukan periodenya. Setiap laporan memuat perbandingan dengan periode sebelumnya, grafik tren, dan <strong>Ekspor Excel</strong>. Status reward hanya ada di laporan bulanan.',
   // Humas · E-Arsip
   archives:'<strong>Ringkasan</strong> — arsip terbaru dan hal yang perlu ditindaklanjuti.',

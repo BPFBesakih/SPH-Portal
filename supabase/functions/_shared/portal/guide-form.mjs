@@ -4,7 +4,7 @@ import {createHmac} from 'node:crypto';
 import {one, run, insert, assert, now} from './db.mjs';
 import {digest} from './auth.mjs';
 import {formGuideList, ingestGuideEvaluations, ingestGuestReports} from './visit-data.mjs';
-import {formScoringContext, scoringRules, seragamValues, findingCode, guestReportRules, guestReportKinds} from './visit-scoring.mjs';
+import {formScoringContext, scoringRules, etikaPlusDitolak, seragamValues, findingCode, guestReportRules, guestReportKinds} from './visit-scoring.mjs';
 export const guidePosts = {
   1: 'Pos 1 — Pintu Masuk',
   3: 'Pos 3 — Pelataran Utama'
@@ -44,7 +44,7 @@ function checkNewCriteria(c, errors) {
   const teguran = c.teguran ?? [];
   if (!Array.isArray(teguran) || teguran.length > scoringRules.teguranMaks || !teguran.every(code => typeof code === 'string' && findingCode.test(code)) || new Set(teguran).size !== teguran.length) errors.push(`criteria.teguran berisi paling banyak ${scoringRules.teguranMaks} jenis teguran yang berbeda`);
   if (c.etika !== undefined && c.etika !== null) {
-    if (!(Number.isInteger(c.etika) && c.etika >= scoringRules.etikaMin && c.etika <= scoringRules.etikaMaks)) errors.push(`criteria.etika harus bilangan bulat ${scoringRules.etikaMin} sampai ${scoringRules.etikaMaks}`); else if (Array.isArray(teguran) && teguran.length) errors.push('criteria.etika dan criteria.teguran tidak boleh diisi bersamaan');
+    if (!(Number.isInteger(c.etika) && c.etika >= scoringRules.etikaMin && c.etika <= scoringRules.etikaMaks)) errors.push(`criteria.etika harus bilangan bulat ${scoringRules.etikaMin} sampai ${scoringRules.etikaMaksKiriman}`); else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak); else if (Array.isArray(teguran) && teguran.length) errors.push('criteria.etika dan criteria.teguran tidak boleh diisi bersamaan');
   }
   if (!optionalCode(c.berat)) errors.push('criteria.berat tidak valid');
   if (!optionalCode(c.apresiasi)) errors.push('criteria.apresiasi tidak valid');
@@ -62,7 +62,9 @@ export function checkGuideItem(item, pos) {
     if (typeof c.idCard !== 'boolean') errors.push('criteria.idCard harus Ya/Tidak');
     if (c.seragam !== undefined) checkNewCriteria(c, errors); else {
       if (![-1, 1, 2].includes(c.uniform)) errors.push('criteria.uniform harus -1, 1, atau 2');
-      if (c.etika !== undefined && c.etika !== null && !(Number.isInteger(c.etika) && c.etika >= -5 && c.etika <= 5)) errors.push('criteria.etika harus bilangan bulat -5 sampai 5');
+      if (c.etika !== undefined && c.etika !== null) {
+        if (!(Number.isInteger(c.etika) && c.etika >= -5 && c.etika <= 5)) errors.push(`criteria.etika harus bilangan bulat -5 sampai ${scoringRules.etikaMaksKiriman}`); else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak);
+      }
     }
   }
   if (item.petugasId !== undefined && item.petugasId !== null && item.petugasId !== '' && (typeof item.petugasId !== 'string' || !uuid.test(item.petugasId))) errors.push('petugasId tidak valid');

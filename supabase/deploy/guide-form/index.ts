@@ -83,10 +83,12 @@ var scoringRules = Object.freeze({
   teguranMaks: 2,
   etikaMin: -10,
   etikaMaks: 10,
+  etikaMaksKiriman: 0,
   potonganMaks: 50,
   catatanMin: 3,
   flagLimit: 500
 });
+var etikaPlusDitolak = "Etika tidak lagi boleh plus: isi 0 sampai \u221210. Buka ulang aplikasi saat online agar diperbarui, lalu tekan Coba lagi.";
 var findingKinds = Object.freeze(["teguran", "berat", "apresiasi", "review", "komplain"]);
 var guestReportRules = Object.freeze({
   keteranganMin: 3,
@@ -599,7 +601,8 @@ function checkNewCriteria(c, errors) {
   const teguran = c.teguran ?? [];
   if (!Array.isArray(teguran) || teguran.length > scoringRules.teguranMaks || !teguran.every((code) => typeof code === "string" && findingCode.test(code)) || new Set(teguran).size !== teguran.length) errors.push(`criteria.teguran berisi paling banyak ${scoringRules.teguranMaks} jenis teguran yang berbeda`);
   if (c.etika !== void 0 && c.etika !== null) {
-    if (!(Number.isInteger(c.etika) && c.etika >= scoringRules.etikaMin && c.etika <= scoringRules.etikaMaks)) errors.push(`criteria.etika harus bilangan bulat ${scoringRules.etikaMin} sampai ${scoringRules.etikaMaks}`);
+    if (!(Number.isInteger(c.etika) && c.etika >= scoringRules.etikaMin && c.etika <= scoringRules.etikaMaks)) errors.push(`criteria.etika harus bilangan bulat ${scoringRules.etikaMin} sampai ${scoringRules.etikaMaksKiriman}`);
+    else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak);
     else if (Array.isArray(teguran) && teguran.length) errors.push("criteria.etika dan criteria.teguran tidak boleh diisi bersamaan");
   }
   if (!optionalCode(c.berat)) errors.push("criteria.berat tidak valid");
@@ -620,7 +623,10 @@ function checkGuideItem(item, pos) {
     if (c.seragam !== void 0) checkNewCriteria(c, errors);
     else {
       if (![-1, 1, 2].includes(c.uniform)) errors.push("criteria.uniform harus -1, 1, atau 2");
-      if (c.etika !== void 0 && c.etika !== null && !(Number.isInteger(c.etika) && c.etika >= -5 && c.etika <= 5)) errors.push("criteria.etika harus bilangan bulat -5 sampai 5");
+      if (c.etika !== void 0 && c.etika !== null) {
+        if (!(Number.isInteger(c.etika) && c.etika >= -5 && c.etika <= 5)) errors.push(`criteria.etika harus bilangan bulat -5 sampai ${scoringRules.etikaMaksKiriman}`);
+        else if (c.etika > scoringRules.etikaMaksKiriman) errors.push(etikaPlusDitolak);
+      }
     }
   }
   if (item.petugasId !== void 0 && item.petugasId !== null && item.petugasId !== "" && (typeof item.petugasId !== "string" || !uuid.test(item.petugasId))) errors.push("petugasId tidak valid");

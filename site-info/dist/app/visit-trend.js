@@ -50,7 +50,7 @@ function scaleOf(values,{zero=false,floor=-Infinity,ceil=Infinity,minSpan=1,tick
  return {lo,hi,ticks:list};
 }
 
-// Panel dan seri. Nilai bisa di atas 100 (Etika plus), paling tinggi 110.
+// Panel dan seri. Data sebelum 6 Desember 2026 bisa di atas 100 (Etika plus), paling tinggi 110.
 const panels=[
  {key:'nilai',title:'Nilai rata-rata',height:96,line:true,scale:{floor:0,ceil:110,minSpan:10},tick:v=>num(v,0),
   series:[{key:'nilai',cls:'s1',label:'Nilai rata-rata',value:s=>s.nilai,text:v=>v==null?'—':num(v)}]},

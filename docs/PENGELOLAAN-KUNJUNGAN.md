@@ -29,7 +29,7 @@ HP pos ──► /api/guide-form (Pages) ──► Edge guide-form ──► bas
 | Jeda | Guide + pos yang sama < 15 menit (selisih mutlak, lintas HP dan di dalam satu kiriman) ditolak. 15–60 menit diperingatkan aplikasi. |
 | Koreksi | Hanya untuk guide, pos, dan tanggal WITA yang sama; baris lama ditandai `diganti`, tidak dihapus; satu baris hanya bisa dikoreksi sekali. |
 | Guide | Harus terdaftar di Data Guide portal. Guide nonaktif tetap diterima. Nama diambil dari Data Guide, bukan dari HP. |
-| Nilai | **Formulir 2.3 (versi 2, PWA 2.3.0):** ID-Card Terpasang/Tidak, Seragam Lengkap/Kurang lengkap/Tidak berseragam, Etika bilangan bulat −10..+10 (tidak boleh bersamaan dengan teguran), pelanggaran berat dan apresiasi masing-masing paling banyak satu kode (catatan wajib ≥ 3 huruf bila dipilih), `petugasId` opsional (harus petugas aktif). **Formulir 2.2** (teguran 0–2 kode berbeda dari daftar aktif, catatan wajib bila jenisnya "perlu catatan") tetap diterima dari HP yang belum diperbarui; tiap teguran disimpan sebagai Etika −1. **Cara lama (versi 1)** tetap diterima: Uniform −1/+1/+2, ID-card Ya/Tidak, Etika −5..+5. Catatan ≤ 500 huruf (disimpan apa adanya; di spreadsheet ditulis sebagai teks, tidak pernah menjadi rumus). |
+| Nilai | **Formulir 2.3 (versi 2, PWA 2.3.0):** ID-Card Terpasang/Tidak, Seragam Lengkap/Kurang lengkap/Tidak berseragam, Etika bilangan bulat 0..−10 sejak 6 Desember 2026, sebelumnya −10..+10 (tidak boleh bersamaan dengan teguran; plus dari HP yang belum diperbarui ditolak dengan petunjuk memperbarui aplikasi), pelanggaran berat dan apresiasi masing-masing paling banyak satu kode (catatan wajib ≥ 3 huruf bila dipilih), `petugasId` opsional (harus petugas aktif). **Formulir 2.2** (teguran 0–2 kode berbeda dari daftar aktif, catatan wajib bila jenisnya "perlu catatan") tetap diterima dari HP yang belum diperbarui; tiap teguran disimpan sebagai Etika −1. **Cara lama (versi 1)** tetap diterima: Uniform −1/+1/+2, ID-card Ya/Tidak, Etika −5..+5. Catatan ≤ 500 huruf (disimpan apa adanya; di spreadsheet ditulis sebagai teks, tidak pernah menjadi rumus). |
 | Jam HP | Jam yang lebih cepat dari server dipotong ke waktu terima, supaya penilaian tidak jatuh di tanggal yang belum terjadi. |
 | Umur kiriman | **Baru:** penilaian yang tertahan di HP lebih dari 30 hari ditolak (pesan jelas di HP). Perlu untuk retensi di bawah. |
 
@@ -49,13 +49,13 @@ Dashboard dan Laporan bisa dibuka untuk **rentang tanggal mana pun** — juga mi
 
 ## Penilaian "100 − potongan + Etika"
 
-Dasar: usulan `usulan-rumus-nilai-pengantaran.md` yang disetujui pemilik 11 November 2026. ID-Card dan seragam dicatat sebagai **fakta**; nilai dihitung portal. Sejak 17 November 2026, atas permintaan pemilik, bagian "Teguran perilaku" diganti **Etika −10 … +10** seperti di aplikasi lama. Berbeda dengan ID-Card dan seragam, Etika adalah penilaian petugas, jadi patokannya disamakan untuk semua pos.
+Dasar: usulan `usulan-rumus-nilai-pengantaran.md` yang disetujui pemilik 11 November 2026. ID-Card dan seragam dicatat sebagai **fakta**; nilai dihitung portal. Sejak 17 November 2026, atas permintaan pemilik, bagian "Teguran perilaku" diganti **Etika −10 … +10** seperti di aplikasi lama. **Sejak 6 Desember 2026 (keputusan pemilik) Etika hanya pengurangan: 0 … −10.** Etika plus yang sudah tersimpan sebelum rilis itu tetap apa adanya dan tetap dihitung; penilaian baru tidak bisa plus (lihat [Rilis Etika hanya pengurangan](#rilis-etika-hanya-pengurangan-pr-56)). Berbeda dengan ID-Card dan seragam, Etika adalah penilaian petugas, jadi patokannya disamakan untuk semua pos.
 
-**Patokan Etika** (disetujui pemilik 18 November 2026), tampil di bawah penghitung Etika di HP, di panduan HP, dan di Aturan Nilai → Petunjuk di formulir pos:
+**Patokan Etika** (disetujui pemilik 18 November 2026; plus dihapus 6 Desember 2026), tampil di bawah penghitung Etika di HP, di panduan HP, dan di Aturan Nilai → Petunjuk di formulir pos:
 
 - **0 = standar**: tertib dan tidak ada catatan khusus.
 - **Minus** hanya untuk perilaku yang perlu ditegur (mis. meninggalkan tamu, main HP saat memandu). Seragam dan ID-Card sudah dinilai sendiri, jadi tidak dikurangi lagi lewat Etika.
-- **Plus** hanya untuk yang benar-benar menonjol (mis. menolong wisatawan). Rapi dan tertib termasuk standar.
+- **Tidak ada plus.** Perilaku yang benar-benar menonjol (mis. menolong wisatawan) dicatat lewat **Apresiasi**, yang tidak masuk nilai. Sebelum 6 Desember 2026 patokannya: plus hanya untuk yang benar-benar menonjol.
 
 Alasannya dari data lama (evaluasi 4 November): Pos 1 sebelum pukul 15.00 umumnya mengisi +1, sesudahnya lebih sering 0, dan Pos 3 hampir selalu 0; 97 dari 99 Etika minus jatuh pada penilaian yang seragamnya sudah tidak sesuai. Karena Etika kini langsung masuk nilai, kebiasaan seperti itu bisa mengubah status reward (mis. 10 pengantaran dengan 3 kali tanpa ID = 94, tetapi menjadi 95 bila setiap pengantaran diberi +1). Dashboard menampilkan Etika rata-rata per petugas untuk memantau patokan ini.
 
@@ -63,11 +63,11 @@ Alasannya dari data lama (evaluasi 4 November): Pos 1 sebelum pukul 15.00 umumny
 | --- | --- | --- |
 | ID-Card | Terpasang / Tidak | Tidak: −20 |
 | Seragam | Lengkap / Kurang lengkap / Tidak berseragam | 0 / −10 / −20 |
-| Etika | −10 … +10 lewat tombol − / + (bawaan 0 = standar, tanpa catatan wajib) | ditambahkan langsung: Etika −3 → −3, Etika +2 → +2 |
+| Etika | 0 … −10 lewat tombol − / + (bawaan 0 = standar, tanpa catatan wajib; sebelum 6 Desember 2026 −10 … +10) | ditambahkan langsung: Etika −3 → −3 (Etika +2 lama → +2) |
 | Pelanggaran berat | paling banyak 1, catatan wajib | tidak dirata-rata; bila **disetujui** Pengelola Kunjungan, guide gugur reward bulan itu |
 | Apresiasi | opsional, catatan wajib | tidak masuk nilai; bila disetujui, penentu saat nilai sama |
 
-- **Nilai pengantaran = 100 − potongan + Etika**, rentang 0–110 (dengan batas aturan di bawah, nilai tidak pernah di bawah 0). **Nilai bulanan = rata-rata** nilai pengantaran guide itu = 100 − (jumlah potongan − jumlah Etika) ÷ jumlah pengantaran.
+- **Nilai pengantaran = 100 − potongan + Etika**, rentang 0–100 untuk penilaian baru (data sebelum 6 Desember 2026 bisa sampai 110; dengan batas aturan di bawah, nilai tidak pernah di bawah 0). **Nilai bulanan = rata-rata** nilai pengantaran guide itu = 100 − (jumlah potongan − jumlah Etika) ÷ jumlah pengantaran.
 - **Layak reward**: nilai ≥ 95, minimal 10 pengantaran, tanpa pelanggaran berat terverifikasi. Status hanya tampil untuk tepat satu bulan kalender. Urutan status: gugur → belum cukup data → di bawah ambang → layak (laporan berat yang belum diputuskan diberi keterangan).
 - **Peringkat**: nilai lebih tinggi didahulukan; bila sama, apresiasi terverifikasi lebih banyak; selebihnya setara. **Jumlah pengantaran tidak pernah menjadi penentu.** Dashboard juga menampilkan guide dengan Etika rata-rata terendah.
 - **Aturan Nilai** (Pengelola Kunjungan): besar potongan, ambang, dan minimal pengantaran disimpan per bulan berlaku. Perubahan hanya untuk bulan depan atau sesudahnya (bulan berjalan dan bulan lalu tidak bisa diubah) dan diaudit. Batas: potongan 0–50, kurang lengkap ≤ tidak berseragam, tanpa ID + tidak berseragam ≤ 90 (supaya pengantaran dengan Etika −10 tidak bernilai di bawah 0), ambang 50–100, minimal 1–60. Potongan per teguran tidak diatur lagi (aturan baru menyimpannya 0). Aturan awal berlaku mulai Januari 2026 (−20/−10/−20, 95, 10).
@@ -199,7 +199,7 @@ Yang layak dicoba:
      Ekspor Excel ketiganya lalu buka sheet-sheetnya.
 8. Laporan & Ekspor → **Mulai migrasi awal** → pilih unduhan .xlsx spreadsheet NilaiGuide (atau salinannya) → pratinjau per bulan → Terapkan. Pilih bulan Maret, dll. di Laporan: angka NilaiGuide ikut terhitung. **Batalkan migrasi** mengembalikan angka seperti semula. Data pratinjau tetap di `data/` dan tidak dikirim ke mana pun.
 9. Masuk sebagai `pimpinan.preview` (tanpa Tautan Pos, ubah guide, atau sinkronkan) dan `sdm.preview` (tanpa ruang kerja Kunjungan).
-10. Penilaian "100 − potongan + Etika": di HP pilih nama petugas, isi ID-Card, Seragam, Etika (tombol − / +, bawaan 0), dan laporan pelanggaran berat/apresiasi (catatan wajib). Lihat nilai di Penilaian (mis. tanpa ID + kurang lengkap + Etika −2 = 68; tanpa temuan + Etika +3 = 103), lalu putuskan laporannya di **Verifikasi** dan lihat status reward di Laporan & Ekspor. Di **Aturan Nilai**, rencanakan potongan bulan depan, tambah petugas atau jenis pelanggaran berat/apresiasi; HP mendapatkannya setelah Pengaturan → Tes Koneksi.
+10. Penilaian "100 − potongan + Etika": di HP pilih nama petugas, isi ID-Card, Seragam, Etika (tombol − / +, bawaan 0), dan laporan pelanggaran berat/apresiasi (catatan wajib). Lihat nilai di Penilaian (mis. tanpa ID + kurang lengkap + Etika −2 = 68; tanpa temuan + Etika −3 = 97; tombol + berhenti di 0), lalu putuskan laporannya di **Verifikasi** dan lihat status reward di Laporan & Ekspor. Di **Aturan Nilai**, rencanakan potongan bulan depan, tambah petugas atau jenis pelanggaran berat/apresiasi; HP mendapatkannya setelah Pengaturan → Tes Koneksi.
 
 Pemeriksaan otomatis:
 
@@ -328,6 +328,23 @@ Rollback:
 
 Validasi (23 November, Node 24.22.3): 425/425 tes aplikasi (termasuk `tests/visit-guest-reports.test.mjs` dan upgrade SQLite lama), 21/21 pemeriksaan PostgreSQL (termasuk kiriman bercampur lewat paket `guide-form`, keputusan lewat paket `portal-api`, batasan basis data, migrasi yang dijalankan ulang), 37/37 alur formulir/ruang kerja (termasuk menu baru di HP, catatan yang ditahan saat server belum siap, dan Verifikasi), 5/5 kelanjutan migrasi, dan 5/5 PWA. Paket `guide-form` dan `portal-api` dapat dibangun ulang dengan hash yang sama.
 
+### Rilis Etika hanya pengurangan (PR #56)
+
+Keputusan pemilik 6 Desember 2026: Etika hanya pengurangan, 0 … −10. Etika plus yang sudah tersimpan tetap apa adanya dan tetap dihitung; penilaian baru tidak bisa plus. Masuk PR #56 (cabang `feat/aset-persediaan`) bersama modul Aset. **Tanpa migrasi basis data**: kolom `etika` tetap −10..+10 karena data lama boleh memuat plus. Bahan formulir tetap mengumumkan Etika −10..+10 sebagai tanda server menyimpan Etika, supaya proksi Pages versi sebelumnya tetap menerimanya; batas kiriman 0 dijaga di HP dan di `guide-form`.
+
+1. Merge ke `master`: Pages menayangkan PWA 2.5.0 (tombol + berhenti di 0, patokan tanpa plus, draf dan koreksi berisi plus dibuka sebagai 0, Etika plus yang masih di antrean HP dikirim sebagai 0) dan teks ruang kerja (Aturan Nilai: Etika 0 … −10). HP pos memperbarui diri saat dibuka dalam keadaan online. PWA 2.5.0 hanya mengirim Etika 0 … −10, jadi aman bersama `guide-form` yang masih aktif.
+2. Edge Function `guide-form`, **sesudah langkah 1**: simpan dulu versi aktif (`a69677b7…`) sebagai titik kembali, lalu deploy `supabase/deploy/guide-form/index.ts` (SHA-256 `d649d0c50d2efec60aa0b9fc60776d6d7ff7ffe76f7241d6f53370c27c17b8c6`). Sesudahnya kiriman Etika plus ditolak dengan pesan "Etika tidak lagi boleh plus …". HP yang belum diperbarui menahan kiriman itu; setelah HP diperbarui, **Coba lagi** mengirimnya dengan Etika 0.
+3. `portal-api`: ikut paket PR #56 (lihat `docs/ASET.md`). Untuk Kunjungan isinya hanya konstanta `etikaMaksKiriman`; penghitungan nilai tidak berubah, jadi urutannya bebas.
+4. Periksa: di HP pos layar Tentang menampilkan 2.5.0 dan tombol + terkunci di 0; simpan satu penilaian dengan Etika −1, lalu cocokkan Etika dan nilainya di Penilaian portal.
+
+Rollback:
+
+- `guide-form` → salinan langkah 2 (kiriman plus dari HP versi lama diterima lagi).
+- Pages → deployment sebelumnya (HP kembali ke PWA 2.4.5 dengan plus saat dibuka online). Kembalikan `guide-form` bersamanya, supaya penilaian plus dari PWA 2.4.5 tidak tertahan di HP.
+- Tidak ada migrasi dan tidak ada data yang diubah.
+
+Validasi (6 Desember 2026, Node 24.22.3): `npm test` 509/511 (dua yang gagal, Cuti khusus dan ringkasan overview Kunjungan, bergantung tanggal dan juga gagal di master `b6ed07c` pada saat yang sama), 21/21 pemeriksaan PostgreSQL Kunjungan (paket `guide-form` menolak plus), 39/39 alur HP pos dan ruang kerja (tombol + terkunci di 0, draf/koreksi plus menjadi 0, antrean plus lama terkirim sebagai 0), 5/5 kelanjutan migrasi. Paket `guide-form`, `portal-api`, dan bundel Pages dibangun ulang dengan hasil identik.
+
 ## Keputusan yang dipakai
 
 - Penyimpanan: basis data portal + salinan spreadsheet baru (keputusan pemilik, 3 November). Retensi 42 hari, umur kiriman 30 hari, rekap harian untuk periode lama (4 November; sebelumnya ringkasan bulanan).
@@ -337,7 +354,8 @@ Validasi (23 November, Node 24.22.3): 425/425 tes aplikasi (termasuk `tests/visi
 - REVIEW belum dipakai (tidak ada di Dashboard, Laporan, dan ekspor).
 - Penilaian "100 − potongan" (keputusan pemilik, 11 November): mulai segera setelah siap; bulan peralihan mencampur baris lama yang dipetakan; verifikasi oleh Pengelola Kunjungan dan diaudit; nama petugas dicatat (pilih sekali per shift di HP pos, tanpa login); besar potongan, ambang 95, dan minimal 10 bisa diubah Pengelola, berlaku bulan berikutnya, diaudit.
 - Etika −10…+10 menggantikan "Teguran perilaku" di formulir pos (permintaan pemilik, 17 November). Rincian penerapan yang dipilih saat implementasi dan **perlu dikonfirmasi pemilik**: Etika ditambahkan 1:1 ke nilai pengantaran (nilai 0–110), bawaan 0 dan tanpa catatan wajib, batas tanpa ID + tidak berseragam ≤ 90, penilaian formulir 2.2 dihitung Etika −1 per teguran, Etika cara lama dihitung apa adanya. Data tetap versi 2 sehingga rollback tidak memerlukan perubahan skema.
-- Patokan Etika untuk petugas (pemilik, 18 November): 0 = standar; minus hanya untuk perilaku yang perlu ditegur, bukan seragam atau ID-Card; plus hanya untuk yang benar-benar menonjol. Ditekankan di formulir HP (disorot, dengan pengingat hukuman ganda), di panduan HP, dan di Aturan Nilai; tanpa catatan wajib.
+- Patokan Etika untuk petugas (pemilik, 18 November): 0 = standar; minus hanya untuk perilaku yang perlu ditegur, bukan seragam atau ID-Card; plus hanya untuk yang benar-benar menonjol (plus dihapus 6 Desember, lihat butir berikutnya). Ditekankan di formulir HP (disorot, dengan pengingat hukuman ganda), di panduan HP, dan di Aturan Nilai; tanpa catatan wajib.
+- Etika hanya pengurangan, 0 … −10 (pemilik, 6 Desember 2026). Plus yang sudah tersimpan tetap dihitung; kiriman baru dengan plus ditolak `guide-form`, dan HP 2.5.0 mengirim plus lama di antreannya sebagai 0. Perilaku yang menonjol dicatat lewat Apresiasi (tidak masuk nilai).
 - Review negatif & komplain wisatawan (keputusan pemilik, 23 November): menu baru di HP pos, terpisah dari Penilaian Baru; komplain yang disetujui menghapus nilai guide bulan kejadian; potongan review tanpa batas; cukup Pengelola Kunjungan yang memutuskan; berlaku sejak rilis. Rincian yang dipilih saat implementasi dan **perlu dikonfirmasi pemilik**: (a) potongan ditetapkan Pengelola per review saat menyetujui, isian awal 5, 1–100 per review, tanpa batas per bulan, nilai akhir paling rendah 0; (b) pelanggaran berat terverifikasi ikut menghapus nilai bulan itu, sama dengan komplain; (c) daftar jenis keluhan awal masih contoh; (d) tanggal kejadian paling lama 7 hari ke belakang.
 - Nama kembar di regu yang sama ditolak di form satuan; di impor hanya diperingatkan.
 - Batas frekuensi formulir: 60 `context` dan 300 penilaian per 10 menit, per tautan dan per IP. Alamat `/penilaian-guide/`, nama ruang kerja "Kunjungan".

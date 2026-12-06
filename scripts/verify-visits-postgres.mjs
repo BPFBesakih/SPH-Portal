@@ -88,7 +88,7 @@ try{
   const edge=(await import(`data:text/javascript;base64,${Buffer.from(edgeSource).toString('base64')}`)).default.fetch;
   const invoke=async(operation,body,ip='192.0.2.10')=>{const r=await edge(new Request('https://fixture.supabase.co/functions/v1/guide-form',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation,client_ip:ip,body})}));return {status:r.status,data:await r.json()};};
   const link=await atomic(()=>visitRoutes({db,user:manager,p:['visits','links'],method:'POST',body:{action:'create',pos:1},url:new URL('https://x.invalid/')},{has,audit}));
-  const evaluation=(extra={})=>({evaluationId:randomUUID(),guideId:'G-001',guideName:'Nama dari HP',pos:1,timestamp:new Date(Date.now()-600000).toISOString(),criteria:{uniform:2,idCard:true,etika:1},catatan:'',...extra});
+  const evaluation=(extra={})=>({evaluationId:randomUUID(),guideId:'G-001',guideName:'Nama dari HP',pos:1,timestamp:new Date(Date.now()-600000).toISOString(),criteria:{uniform:2,idCard:true,etika:0},catatan:'',...extra});
   const good=evaluation();
 
   await check('packaged guide-form serves the active Data Guide list for an active pos link only',async()=>{
@@ -192,26 +192,29 @@ try{
     const v2=evaluation({guideId:'G-010',criteria:{idCard:false,seragam:'kurang',teguran:['antrean'],berat:'pungutan'},petugasId:petugas.id,catatan:'Meminta uang di gerbang.'});
     const v1=evaluation({timestamp:new Date(Date.now()-3600000).toISOString(),criteria:{uniform:1,idCard:true,etika:-1}});
     const noNote=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-7200000).toISOString(),criteria:{idCard:true,seragam:'lengkap',teguran:[],berat:'kasar'}});
-    // Formulir 2.3: Etika −10..+10 menggantikan teguran; di luar rentang, atau bersama teguran, ditolak.
-    const v3=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-3*3600000).toISOString(),criteria:{idCard:true,seragam:'kurang',etika:10,berat:null,apresiasi:null},petugasId:petugas.id});
+    // Formulir 2.3: Etika 0..−10 menggantikan teguran (plus ditolak sejak 6 Desember 2026); di luar
+    // rentang, plus, atau bersama teguran, ditolak.
+    const v3=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-3*3600000).toISOString(),criteria:{idCard:true,seragam:'kurang',etika:-10,berat:null,apresiasi:null},petugasId:petugas.id});
+    const plus=evaluation({guideId:'G-010',timestamp:new Date(Date.now()-6*3600000).toISOString(),criteria:{idCard:true,seragam:'lengkap',etika:2,berat:null,apresiasi:null},petugasId:petugas.id});
     const tooLow=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-4*3600000).toISOString(),criteria:{idCard:true,seragam:'lengkap',etika:-11}});
     const both=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-5*3600000).toISOString(),criteria:{idCard:true,seragam:'lengkap',etika:-1,teguran:['antrean']}});
-    const r=await invoke('submit',{token:fresh.token,evaluations:[v2,v1,noNote,v3,tooLow,both]},'192.0.2.151');assert.equal(r.status,200,JSON.stringify(r.data));
+    const r=await invoke('submit',{token:fresh.token,evaluations:[v2,v1,noNote,v3,tooLow,both,plus]},'192.0.2.151');assert.equal(r.status,200,JSON.stringify(r.data));
     assert.deepEqual(r.data.result.accepted.map(a=>a.evaluationId),[v2.evaluationId,v1.evaluationId,v3.evaluationId]);
     const rejected=Object.fromEntries(r.data.result.rejected.map(x=>[x.evaluationId,x.errors.join(' ')]));
-    assert.deepEqual(Object.keys(rejected).sort(),[noNote,tooLow,both].map(x=>x.evaluationId).sort());
-    assert.match(rejected[noNote.evaluationId],/Catatan wajib/);assert.match(rejected[tooLow.evaluationId],/etika harus bilangan bulat -10 sampai 10/);assert.match(rejected[both.evaluationId],/tidak boleh diisi bersamaan/);
+    assert.deepEqual(Object.keys(rejected).sort(),[noNote,tooLow,both,plus].map(x=>x.evaluationId).sort());
+    assert.match(rejected[noNote.evaluationId],/Catatan wajib/);assert.match(rejected[tooLow.evaluationId],/etika harus bilangan bulat -10 sampai 0/);assert.match(rejected[both.evaluationId],/tidak boleh diisi bersamaan/);
+    assert.match(rejected[plus.evaluationId],/tidak lagi boleh plus/);
     const row=await one(db,'SELECT * FROM visit_evaluations WHERE id=?',v2.evaluationId);
     // Formulir 2.2: tiap teguran dihitung Etika −1.
     assert.deepEqual([row.versi,row.seragam,row.teguran,row.teguran_n,row.uniform,row.etika,row.petugas_nama],[2,'kurang','antrean',1,-1,-1,'Petugas Uji']);
     const row3=await one(db,'SELECT * FROM visit_evaluations WHERE id=?',v3.evaluationId);
-    assert.deepEqual([row3.versi,row3.seragam,row3.teguran,row3.teguran_n,row3.uniform,row3.etika,row3.petugas_nama],[2,'kurang','',0,-1,10,'Petugas Uji']);
+    assert.deepEqual([row3.versi,row3.seragam,row3.teguran,row3.teguran_n,row3.uniform,row3.etika,row3.petugas_nama],[2,'kurang','',0,-1,-10,'Petugas Uji']);
     assert.equal((await one(db,'SELECT versi FROM visit_evaluations WHERE id=?',v1.evaluationId)).versi,1);
     await Promise.all(background.splice(0));
     const month=witaDate(Date.parse(v2.timestamp)).slice(0,7),cells=google.rows(month).find(x=>x[0]===v2.evaluationId);
     assert.deepEqual(cells.slice(13),[2,'Kurang lengkap','antrean','pungutan','','Petugas Uji',100-20-10-1]);
     const cells3=google.rows(witaDate(Date.parse(v3.timestamp)).slice(0,7)).find(x=>x[0]===v3.evaluationId);
-    assert.equal(cells3[8],10);assert.deepEqual(cells3.slice(13),[2,'Kurang lengkap','','','','Petugas Uji',100-10+10]);
+    assert.equal(cells3[8],-10);assert.deepEqual(cells3.slice(13),[2,'Kurang lengkap','','','','Petugas Uji',100-10-10]);
     // Batasan basis data: bentuk cara lama/baru tidak bisa tercampur, kode teguran dijaga.
     await assert.rejects(pg.query("UPDATE portal.visit_evaluations SET seragam='lengkap' WHERE id=$1",[v1.evaluationId]));
     await assert.rejects(pg.query("UPDATE portal.visit_evaluations SET teguran='a,b,c',teguran_n=3 WHERE id=$1",[v2.evaluationId]));

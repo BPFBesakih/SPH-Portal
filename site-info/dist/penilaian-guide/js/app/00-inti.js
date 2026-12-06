@@ -21,7 +21,7 @@
    * Besar potongan ditetapkan portal per bulan dan tidak ada di HP.
    *   idCard   : true = terpasang & terlihat, false = tidak (wajib dipilih)
    *   seragam  : 'lengkap' | 'kurang' | 'tidak' (wajib dipilih)
-   *   etika    : −10 … +10, bawaan 0 (standar, tidak ada catatan khusus)
+   *   etika    : 0 … −10 (sejak 2.5.0; sebelumnya −10 … +10), bawaan 0 (standar, tidak ada catatan khusus)
    *   berat    : kode pelanggaran berat atau '' — diverifikasi Pengelola
    *   apresiasi: kode apresiasi atau '' — diverifikasi Pengelola, tidak masuk nilai
    */
@@ -69,7 +69,7 @@
   // beriringan: kalau APP_VERSION mandek, laporan staff ("versi berapa yang
   // muncul di layar Tentang?") tidak bisa dipakai memastikan HP mana yang
   // sudah menerima pembaruan.
-  const APP_VERSION = '2.4.5';
+  const APP_VERSION = '2.5.0';
 
   const $ = s => document.querySelector(s);
 
@@ -107,10 +107,14 @@
     return isNaN(d) ? '' : `${p(d.getHours())}.${p(d.getMinutes())}`;
   };
 
-  // Etika formulir 2.3: −10 sampai +10, ditambahkan langsung ke nilai pengantaran.
+  // Etika ditambahkan langsung ke nilai pengantaran. Sejak 2.5.0 (pemilik, 6 Desember 2026)
+  // Etika hanya pengurangan: isian dan kiriman 0 sampai −10. Penilaian yang tersimpan
+  // sebelumnya bisa memuat plus sampai +10 (ETIKA_BATAS) dan tetap ditampilkan apa adanya.
   const ETIKA_MIN = -10;
 
-  const ETIKA_MAKS = 10;
+  const ETIKA_MAKS = 0;
+
+  const ETIKA_BATAS = 10;
 
   // Penilaian cara lama (sebelum 2.2.0) masih bisa ada di HP: Uniform −1/+1/+2 dan
   // Etika −5…+5. Dibaca untuk riwayat dan dipetakan seperti di portal.
@@ -148,8 +152,11 @@
   /** true bila isian berasal dari formulir 2.2 (teguran, belum Etika). */
   const caraTeguran = c => caraBaru(c) && typeof c.etika !== 'number';
 
-  /** Batasi angka Etika ke rentangnya; selain angka dianggap 0. */
-  const batasEtika = (v, maks = ETIKA_MAKS) => Math.min(maks, Math.max(-maks, Math.round(Number(v) || 0)));
+  /** Batasi angka Etika ke rentang data tersimpan (±maks); selain angka dianggap 0. */
+  const batasEtika = (v, maks = ETIKA_BATAS) => Math.min(maks, Math.max(-maks, Math.round(Number(v) || 0)));
+
+  /** Etika untuk isian dan kiriman baru: 0 sampai −10, plus menjadi 0. */
+  const etikaKiriman = (v, maks = ETIKA_BATAS) => Math.min(ETIKA_MAKS, batasEtika(v, maks));
 
   /**
    * Etika satu penilaian, sama dengan portal: formulir 2.3 apa adanya, formulir 2.2
@@ -158,7 +165,7 @@
   const etikaDari = c => {
     c = c || {};
     if (caraTeguran(c)) return Array.isArray(c.teguran) ? -c.teguran.length || 0 : 0;
-    return batasEtika(c.etika, caraBaru(c) ? ETIKA_MAKS : ETIKA_LAMA);
+    return batasEtika(c.etika, caraBaru(c) ? ETIKA_BATAS : ETIKA_LAMA);
   };
 
   /** Tampilkan nilai Etika dengan tanda: −3, 0, +2. */
@@ -233,7 +240,7 @@
 
   /* Diekspor supaya berkas lain bisa men-destructure-nya dari App. */
   Object.assign(App, { APP_VERSION, $, $$, TITLES, uuid, fmtTime, esc, jamLokal,
-                       ETIKA_MIN, ETIKA_MAKS, ETIKA_LAMA, UNIFORM_LABEL, SERAGAM_LABEL, TEGURAN_MAKS, PETUGAS_JAM,
-                       nilaiUniform, labelUniform, caraBaru, caraTeguran, batasEtika, etikaDari, tandaEtika,
+                       ETIKA_MIN, ETIKA_MAKS, ETIKA_BATAS, ETIKA_LAMA, UNIFORM_LABEL, SERAGAM_LABEL, TEGURAN_MAKS, PETUGAS_JAM,
+                       nilaiUniform, labelUniform, caraBaru, caraTeguran, batasEtika, etikaKiriman, etikaDari, tandaEtika,
                        temuanDari, ringkasKriteria, kritKosong });
 })();

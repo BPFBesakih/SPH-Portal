@@ -5,7 +5,7 @@
 // Portal SQLite di memori + Google Drive/Sheets TIRUAN (scripts/fake-google-sheets.mjs),
 // data guide fiktif. Memeriksa skenario UJI-01/02/03/05/10/13/17/27 PRD di HP pos,
 // daftar saran nama guide (nama + ID · regu, filter, keyboard, nama kembar),
-// isian "100 − potongan + Etika" (ID, seragam, Etika −10…+10 lewat tombol dengan patokan dan pengingat hukuman ganda, laporan berat
+// isian "100 − potongan + Etika" (ID, seragam, Etika 0…−10 lewat tombol, tanpa plus, dengan patokan dan pengingat hukuman ganda, laporan berat
 // dengan catatan wajib, nama petugas sekali per shift), koreksi/draf dari formulir lama,
 // penilaian Etika yang ditahan di HP selama server belum menyimpan Etika, menu Review Negatif
 // dan Komplain di HP pos (petugas wajib, guide dari daftar, draf, antrean bersama, ditahan selama
@@ -190,27 +190,30 @@ try{
     assert.equal(await page.inputValue('#guideInput'),'Guide Contoh D1-02');assert.equal(await page.evaluate(()=>App.state.form.guide.guideId),'G-022');
     assert(await page.isHidden('#guideSaran'));assert.equal(await page.evaluate(()=>window.__kirim),0);
   });
-  await check('Isian 100 − potongan + Etika: Etika −10…+10 lewat tombol, bawaan 0, tanpa catatan wajib; ID dan seragam wajib; nama petugas sekali per shift',async()=>{
+  await check('Isian 100 − potongan + Etika: Etika 0…−10 lewat tombol (tanpa plus), bawaan 0, tanpa catatan wajib; ID dan seragam wajib; nama petugas sekali per shift',async()=>{
     await page.evaluate(()=>App.go('nilai'));
     assert.equal(await page.locator('#teguranList, [data-teguran]').count(),0,'daftar teguran tidak ada lagi');
     assert.equal(await page.textContent('#etikaNilai'),'0');
     // Patokan Etika selalu terlihat; baris "0 = standar" disorot selama angkanya 0.
     const patokan=await page.textContent('#etikaPatokan');
     assert.match(patokan,/0 = standar/);assert.match(patokan,/Minus \(sampai −10\) hanya untuk perilaku yang perlu ditegur/);assert.match(patokan,/Seragam dan ID-Card sudah dinilai di atas, jangan dikurangi lagi/);
-    assert.match(patokan,/Plus \(sampai \+10\) hanya untuk yang benar-benar menonjol/);assert.match(patokan,/Rapi dan tertib termasuk standar/);
+    assert.match(patokan,/Tidak ada plus\./);assert.match(patokan,/catat lewat ⭐ Apresiasi/);assert.doesNotMatch(patokan,/sampai \+10/);
     assert.deepEqual(await patokanAktif(),['nol']);assert.equal(await pengingatGanda(),false);
+    // Sejak 2.5.0 Etika tidak bisa plus: di 0 tombol + terkunci.
+    assert(await page.isDisabled(etikaBtn(1)),'tidak ada plus');assert(!await page.isDisabled(etikaBtn(-1)));
     const tutorial=await page.evaluate(()=>App.TUT.map(t=>t.b).join(' '));assert.match(tutorial,/Etika: 0 = standar/);assert.doesNotMatch(tutorial,/Teguran/);
     assert.match(await page.textContent('#petunjukId'),/Terpasang = kartu ID resmi/);
     assert.equal(await page.$$eval('#beratSelect option',o=>o.length),6);assert(await page.isVisible('#petugasSelect'),'nama petugas diminta');
     await page.fill('#guideInput','Guide Contoh A1-0');await pilihSaran('Guide Contoh A1-03');await page.click('#btnSave');
     assert.match(await page.textContent('#toastWrap'),/Pilih ID-Card dan Seragam/);
     await page.click('.criterion[data-crit="idCard"] .seg[data-val="1"]');await page.click('.criterion[data-crit="seragam"] .seg[data-val="kurang"]');
-    // Di batas bawah/atas tombolnya terkunci, jadi angkanya tidak pernah melewati −10/+10.
+    // Di batas bawah/atas tombolnya terkunci, jadi angkanya tidak pernah melewati −10 atau 0.
     await aturEtika(-10);assert.equal(await page.textContent('#etikaNilai'),'−10');assert(await page.isDisabled(etikaBtn(-1)));assert(await page.$eval('#etikaNilai',e=>e.classList.contains('minus')));
     // Seragam kurang lengkap sudah dipotong: Etika minus memunculkan pengingat hukuman ganda.
     assert.deepEqual(await patokanAktif(),['minus']);assert.equal(await pengingatGanda(),true);assert.match(await page.textContent('#etikaGanda'),/sudah dipotong/);
-    await aturEtika(10);assert.equal(await page.textContent('#etikaNilai'),'+10');assert(await page.isDisabled(etikaBtn(1)));assert(!await page.isDisabled(etikaBtn(-1)));assert(await page.$eval('#etikaNilai',e=>e.classList.contains('plus')));
-    assert.deepEqual(await patokanAktif(),['plus']);assert.equal(await pengingatGanda(),false);
+    await aturEtika(0);assert.equal(await page.textContent('#etikaNilai'),'0');assert(await page.isDisabled(etikaBtn(1)));assert(!await page.isDisabled(etikaBtn(-1)));
+    assert.deepEqual(await patokanAktif(),['nol']);assert.equal(await pengingatGanda(),false);
+    assert.equal(await page.evaluate(()=>{App.ubahEtika(5);return App.state.form.crit.etika;}),0,'langkah plus berhenti di 0');
     await aturEtika(-2);assert.equal(await page.textContent('#etikaNilai'),'−2');assert.equal(await page.getAttribute('#etikaNilai','aria-label'),'Etika minus 2');
     assert.deepEqual(await patokanAktif(),['minus']);assert.equal(await pengingatGanda(),true);
     // Pengingat mengikuti seragam: dengan seragam lengkap dan ID terpasang, Etika minus tanpa pengingat.
@@ -237,8 +240,8 @@ try{
   await check('UJI-05 guide & pos sama < 15 menit ditahan aplikasi tanpa tombol lanjut',async()=>{assert.match(await page.textContent('#guideAmbigu'),/server akan menolaknya/);assert.equal(await page.$('#guideAmbigu [data-lanjut]'),null);});
   await page.click('#guideAmbigu [data-fix]');await page.waitForSelector('#koreksiBar:not([hidden])');
   await check('Koreksi membuka isian lama (seragam, Etika) untuk dibetulkan',async()=>{assert.deepEqual(await page.evaluate(()=>App.state.form.crit),{idCard:true,seragam:'kurang',etika:-2,berat:'',apresiasi:''});assert.equal(await page.textContent('#etikaNilai'),'−2');assert.match(await page.textContent('#koreksiBar'),/Seragam Kurang lengkap, Etika −2/);});
-  await page.click('.criterion[data-crit="seragam"] .seg[data-val="tidak"]');await aturEtika(1);await page.click('#btnSave');await until(c=>c.synced===2,'koreksi');
-  await check('UJI-10 koreksi menandai baris lama diganti, dengan jam yang sama dan Etika baru',async()=>{const [a,b]=all(db,'SELECT * FROM visit_evaluations ORDER BY received_at');assert.equal(a.status,'diganti');assert.equal(b.status,'aktif');assert.equal(b.koreksi_dari,a.id);assert.equal(b.evaluated_at,a.evaluated_at);assert.deepEqual([a.etika,b.etika,b.seragam],[-2,1,'tidak']);});
+  await page.click('.criterion[data-crit="seragam"] .seg[data-val="tidak"]');await aturEtika(-1);await page.click('#btnSave');await until(c=>c.synced===2,'koreksi');
+  await check('UJI-10 koreksi menandai baris lama diganti, dengan jam yang sama dan Etika baru',async()=>{const [a,b]=all(db,'SELECT * FROM visit_evaluations ORDER BY received_at');assert.equal(a.status,'diganti');assert.equal(b.status,'aktif');assert.equal(b.koreksi_dari,a.id);assert.equal(b.evaluated_at,a.evaluated_at);assert.deepEqual([a.etika,b.etika,b.seragam],[-2,-1,'tidak']);});
   await ctx.setOffline(true);for(const name of ['Guide Contoh A2-01','Guide Contoh D1-02','Guide Contoh D2-03']){await pick(name,'lengkap','0');await page.click('#btnSave');await page.waitForTimeout(250);}
   assert.equal((await page.evaluate(()=>DB.counts())).pending,3);
   await ctx.setOffline(false);await page.evaluate(()=>window.dispatchEvent(new Event('online')));await until(c=>c.pending===0&&c.synced===5,'antrean offline');
@@ -260,11 +263,11 @@ try{
   await check('UJI-27 tempel tautan Pos 3; pemilih pos muncul',async()=>{assert(await page.isVisible('#homePos'));assert.equal((await page.$$eval('#homePos option',o=>o.length)),2);});
   const csv=await page.evaluate(async()=>{let out='';const orig=App.download;App.download=(n,c)=>{out=c;};await App.exportCsv();App.download=orig;return out;});
   await check('UJI-17 CSV menulis temuan per pengantaran, jumlah Etika, dan rinciannya',async()=>{const lines=csv.split('\n').filter(l=>l.includes('A1-03'));
-    assert(lines.some(l=>/;Tidak berseragam;1;;;;Petugas Uji Satu;/.test(l)),lines.join('\n'));assert(lines.some(l=>/;Kurang lengkap;-2;;;;Petugas Uji Satu;/.test(l)),'koreksi tercatat di bagian dibetulkan');
-    // Rekap harian: 1 antar, 0 tanpa ID, 0 kurang lengkap, 1 tidak berseragam, jumlah Etika +1.
-    assert(lines.some(l=>/;Guide Contoh A1-03;G-003;A1;1;0;0;1;1;0;0;/.test(l)),lines.join('\n'));
+    assert(lines.some(l=>/;Tidak berseragam;-1;;;;Petugas Uji Satu;/.test(l)),lines.join('\n'));assert(lines.some(l=>/;Kurang lengkap;-2;;;;Petugas Uji Satu;/.test(l)),'koreksi tercatat di bagian dibetulkan');
+    // Rekap harian: 1 antar, 0 tanpa ID, 0 kurang lengkap, 1 tidak berseragam, jumlah Etika −1.
+    assert(lines.some(l=>/;Guide Contoh A1-03;G-003;A1;1;0;0;1;-1;0;0;/.test(l)),lines.join('\n'));
     assert.match(csv,/TANPA ID;KURANG LENGKAP;TIDAK BERSERAGAM;JUMLAH ETIKA;/);assert.match(csv,/;Seragam;Etika;Teguran \(formulir 2\.2\);/);});
-  await check('Riwayat HP menampilkan seragam, Etika, laporan berat, dan nama petugas',async()=>{await page.evaluate(()=>App.go('riwayat'));await page.waitForTimeout(300);const t=await page.textContent('#historyList');assert.match(t,/Seragam Tidak berseragam/);assert.match(t,/Etika \+1/);assert.match(t,/Etika −2/);assert.doesNotMatch(t,/Teguran:/);assert.match(t,/Berat: Meminta uang/);assert.match(t,/👤 Petugas Uji Satu/);});
+  await check('Riwayat HP menampilkan seragam, Etika, laporan berat, dan nama petugas',async()=>{await page.evaluate(()=>App.go('riwayat'));await page.waitForTimeout(300);const t=await page.textContent('#historyList');assert.match(t,/Seragam Tidak berseragam/);assert.match(t,/Etika −1/);assert.match(t,/Etika −2/);assert.doesNotMatch(t,/Teguran:/);assert.match(t,/Berat: Meminta uang/);assert.match(t,/👤 Petugas Uji Satu/);});
   assert.deepEqual(errors,[]);
 
   // Ruang kerja portal (layar laptop).
@@ -276,8 +279,8 @@ try{
   await check('Dashboard menghitung penilaian dari portal dan menampilkan status salinan',async()=>{
     await portal.goto(base+'/#visits-records');await portal.goto(base+'/#visits');await portal.waitForSelector('.stat-value');
     const values=await portal.$$eval('.stat-card .stat-value',els=>els.map(e=>e.textContent.trim()));assert.equal(values[0],'5','5 pengantaran aktif (1 diganti), termasuk nama kembar');
-    // Tidak berseragam (−20) + 3 tanpa ID (−60), Etika +1, dari 5 pengantaran → 100 − (80 − 1) ÷ 5 = 84,2.
-    assert.equal(values[2],'84,2');const main=await portal.textContent('main');assert.match(main,/semua baris sudah tersalin/);assert.match(main,/1 laporan menunggu verifikasi/);assert.match(main,/Per petugas penilai/);
+    // Tidak berseragam (−20) + 3 tanpa ID (−60), Etika −1, dari 5 pengantaran → 100 − (80 + 1) ÷ 5 = 83,8.
+    assert.equal(values[2],'83,8');const main=await portal.textContent('main');assert.match(main,/semua baris sudah tersalin/);assert.match(main,/1 laporan menunggu verifikasi/);assert.match(main,/Per petugas penilai/);
   });
   await check('Verifikasi: Pengelola menyetujui laporan pelanggaran berat; guide itu gugur reward',async()=>{
     await portal.goto(base+'/#visits-flags');await portal.waitForSelector('[data-visit="flag-approve"]');assert.match(await portal.textContent('main'),/Meminta uang parkir ke tamu\./);
@@ -385,9 +388,9 @@ try{
     assert.notEqual(await portal.textContent('.stat-card .stat-value'),'—');
     await portal.unroute('**/api/visits/report?**');
   });
-  await check('Aturan Nilai: Etika −10…+10 tanpa potongan teguran; rencana bulan depan disimpan dan dibatalkan; petugas dan jenis apresiasi ditambah',async()=>{
+  await check('Aturan Nilai: Etika 0…−10 tanpa potongan teguran; rencana bulan depan disimpan dan dibatalkan; petugas dan jenis apresiasi ditambah',async()=>{
     await portal.goto(base+'/#visits-scoring');await portal.waitForSelector('[data-visit="rule-edit"]');const main=await portal.textContent('main');
-    assert.match(main,/Tanpa ID-Card/);assert.match(main,/100 − potongan \+ Etika/);assert.match(main,/−10 … \+10/);assert.doesNotMatch(main,/Per teguran/);
+    assert.match(main,/Tanpa ID-Card/);assert.match(main,/100 − potongan \+ Etika/);assert.match(main,/0 … −10/);assert.doesNotMatch(main,/\+10/);assert.match(main,/Tidak ada plus/);assert.doesNotMatch(main,/Per teguran/);
     assert.match(main,/Etika: 0 = standar \(tertib, tidak ada catatan khusus\)\. Minus hanya untuk perilaku yang perlu ditegur, bukan untuk seragam atau ID-Card/);
     assert.equal(await portal.locator('[data-visit="type-new"][data-jenis="teguran"]').count(),0,'jenis teguran tidak diatur lagi');
     await portal.click('[data-visit="rule-edit"]');assert.equal(await portal.locator('dialog [name=pot_teguran]').count(),0);
@@ -534,14 +537,16 @@ try{
     assert.deepEqual(await isianDiHp(id),{idCard:true,seragam:'kurang',etika:-1,berat:'',apresiasi:''});assert.equal(await nilaiDiHp(id),89);
     assert.equal(dialogs,0);
   });
-  await check('Draf versi sebelumnya: teguran 2.2 menjadi Etika −1 per teguran; Etika cara lama dibatasi −5…+5, formulir Etika −10…+10',async()=>{
+  await check('Draf versi sebelumnya: teguran 2.2 menjadi Etika −1 per teguran; Etika cara lama dibatasi −5, formulir Etika −10; Etika plus dibuka sebagai 0',async()=>{
     const pulihkan=crit=>page.evaluate(async crit=>{await DB.simpanDraftSegera({...App.state.form,crit});App.state.form.crit={};await App.loadDraft();return App.state.form.crit;},crit);
     assert.deepEqual(await pulihkan({idCard:true,seragam:'lengkap',teguran:['antrean','merokok-hp'],berat:'',apresiasi:''}),{idCard:true,seragam:'lengkap',etika:-2,berat:'',apresiasi:''});
     assert.equal((await pulihkan({idCard:true,seragam:'lengkap',teguran:[],berat:'',apresiasi:''})).etika,0);
     assert.deepEqual(await pulihkan({idCard:true,uniform:1,etika:-7}),{idCard:true,seragam:null,etika:-5,berat:'',apresiasi:''});
-    assert.equal((await pulihkan({idCard:false,seragam:'tidak',etika:7,berat:'',apresiasi:''})).etika,7);
-    assert.equal((await pulihkan({idCard:false,seragam:'tidak',etika:25,berat:'',apresiasi:''})).etika,10);
-    assert.equal(await page.textContent('#etikaNilai'),'+10');
+    assert.equal((await pulihkan({idCard:true,uniform:1,etika:3})).etika,0);
+    assert.equal((await pulihkan({idCard:false,seragam:'tidak',etika:-25,berat:'',apresiasi:''})).etika,-10);
+    assert.equal((await pulihkan({idCard:false,seragam:'tidak',etika:7,berat:'',apresiasi:''})).etika,0);
+    assert.equal((await pulihkan({idCard:false,seragam:'tidak',etika:25,berat:'',apresiasi:''})).etika,0);
+    assert.equal(await page.textContent('#etikaNilai'),'0');assert(await page.isDisabled(etikaBtn(1)));
     await page.evaluate(()=>{DB.hapusDraft();App.resetForm(true);});assert.equal(await page.textContent('#etikaNilai'),'0');
   });
   await check('Laporan nonaktif tetap terlihat dalam koreksi/draf dan hanya hilang setelah dipilih Tidak ada',async()=>{
@@ -562,7 +567,7 @@ try{
     assert.equal(await page.$('#beratSelect option[value="kasar"]'),null);assert.equal(await page.$('#apresiasiSelect option[value="menolong"]'),null,'laporan baru tidak menawarkan jenis nonaktif');
     await page.evaluate(()=>{DB.setPenilaian(window.__penilaianBefore);delete window.__penilaianBefore;App.renderPenilaianForm();});
   });
-  await check('Server belum menyimpan Etika: penilaian Etika ditahan di HP (bukan ditolak), formulir lama tetap terkirim; setelah server siap terkirim sendiri',async()=>{
+  await check('Server belum menyimpan Etika: penilaian Etika ditahan di HP (bukan ditolak), formulir lama tetap terkirim; setelah server siap terkirim sendiri; Etika plus lama di antrean dikirim sebagai 0',async()=>{
     // guide-form sebelum Etika menerima formulir baru tetapi membuang Etika-nya; bahan formulirnya tanpa `etika`.
     const terkirim=[],bentukEtika=e=>typeof e.criteria.seragam==='string'&&typeof e.criteria.etika==='number';
     await page.route('**/api/guide-form/context',async route=>{const res=await route.fetch(),body=await res.json();delete body.penilaian.etika;await route.fulfill({response:res,json:body});});
@@ -570,34 +575,38 @@ try{
     // Bahan formulir yang tersimpan berasal dari server lama itu.
     await page.evaluate(()=>{const k=DB.getPenilaian();delete k.etika;DB.setPenilaian(k);});
     await simpanDiHp('G-038',{idCard:true,seragam:'lengkap',teguran:['antrean'],berat:'',apresiasi:''});
+    // Antrean dari versi sebelum 2.5.0 bisa memuat Etika plus (cara lama G-039, formulir Etika G-034).
     await simpanDiHp('G-039',{idCard:true,uniform:2,etika:3});
-    await pick('Guide Contoh D2-10');await aturEtika(2);await page.click('#btnSave');await page.waitForFunction(()=>App.state.form.guide===null);
-    // Formulir Etika di HP: koreksi G-008, G-009, G-010 dan penilaian baru G-040.
+    await simpanDiHp('G-034',{idCard:true,seragam:'lengkap',etika:4,berat:'',apresiasi:''});
+    await pick('Guide Contoh D2-10');await aturEtika(-2);await page.click('#btnSave');await page.waitForFunction(()=>App.state.form.guide===null);
+    // Formulir Etika di HP: koreksi G-008, G-009, G-010, antrean lama G-034, dan penilaian baru G-040.
     const etikaDiHp=await page.evaluate(async()=>(await DB.pending()).filter(e=>typeof e.criteria?.seragam==='string'&&typeof e.criteria?.etika==='number').map(e=>e.guideId).sort());
-    assert.deepEqual(etikaDiHp,['G-008','G-009','G-010','G-040']);
+    assert.deepEqual(etikaDiHp,['G-008','G-009','G-010','G-034','G-040']);
     await page.evaluate(async()=>{Sync.Settings.set({forceOffline:false});await Sync.refreshGuides({force:true});await Sync.syncNow();});
-    await until(c=>c.pending===4,'formulir lama terkirim, formulir Etika menunggu');
+    await until(c=>c.pending===5,'formulir lama terkirim, formulir Etika menunggu');
     await page.waitForFunction(()=>!document.querySelector('#serverNotice').hidden);
-    assert.match(await page.textContent('#serverNotice'),/4 penilaian menunggu portal diperbarui/);
+    assert.match(await page.textContent('#serverNotice'),/5 penilaian menunggu portal diperbarui/);
     assert.equal(await page.evaluate(()=>DB.getPenilaian().etika),undefined,'tanda Etika dari server sebelumnya tidak terbawa');
     assert.deepEqual(terkirim.filter(bentukEtika),[],'tidak ada formulir Etika yang dikirim ke server lama');
     assert.deepEqual(terkirim.map(e=>e.guideId).sort(),['G-038','G-039']);
     assert(await page.evaluate(async()=>(await DB.pending()).every(e=>!e.tolakan&&!e.lastError)),'ditahan bukan ditolak');assert.equal((await page.evaluate(()=>DB.counts())).buntu,0);
     const lama=Object.fromEntries(all(db,"SELECT guide_id,versi,teguran,etika FROM visit_evaluations WHERE guide_id IN ('G-038','G-039')").map(r=>[r.guide_id,[r.versi,r.teguran,r.etika]]));
-    assert.deepEqual(lama,{'G-038':[2,'antrean',-1],'G-039':[1,'',3]});
-    assert.equal(one(db,"SELECT count(*) n FROM visit_evaluations WHERE guide_id IN ('G-008','G-009','G-010','G-040')").n,0);
+    // Etika plus cara lama di antrean dikirim sebagai 0 (server menolak plus sejak 6 Desember 2026).
+    assert.deepEqual(lama,{'G-038':[2,'antrean',-1],'G-039':[1,'',0]});
+    assert.equal(one(db,"SELECT count(*) n FROM visit_evaluations WHERE guide_id IN ('G-008','G-009','G-010','G-034','G-040')").n,0);
     await page.evaluate(()=>App.go('riwayat'));await page.waitForTimeout(300);
-    const riwayat=await page.textContent('#historyList');assert.match(riwayat,/Teguran: Tidak tertib antrean/);assert.match(riwayat,/Uniform Bagus/);assert.match(riwayat,/Etika \+3/);assert.match(riwayat,/Etika \+2/);
+    const riwayat=await page.textContent('#historyList');assert.match(riwayat,/Teguran: Tidak tertib antrean/);assert.match(riwayat,/Uniform Bagus/);assert.match(riwayat,/Etika \+3/);assert.match(riwayat,/Etika \+4/);assert.match(riwayat,/Etika −2/);
     // Server diperbarui: bahan formulirnya kembali membawa `etika` (Tes Koneksi atau pembaruan 10 menit).
     await page.unroute('**/api/guide-form/context');
     await page.evaluate(async()=>{await Sync.ping();for(let i=0;i<20&&(await Sync.syncNow()).skipped;i++)await new Promise(r=>setTimeout(r,250));});
     await until(c=>c.pending===0,'formulir Etika terkirim setelah server siap');
     await page.waitForFunction(()=>document.querySelector('#serverNotice').hidden);
-    assert.deepEqual(terkirim.filter(bentukEtika).map(e=>[e.guideId,e.criteria.etika]).sort(),[['G-008',-1],['G-009',-1],['G-010',0],['G-040',2]]);
+    assert.deepEqual(terkirim.filter(bentukEtika).map(e=>[e.guideId,e.criteria.etika]).sort(),[['G-008',-1],['G-009',-1],['G-010',0],['G-034',0],['G-040',-2]]);
     const saved=one(db,"SELECT * FROM visit_evaluations WHERE guide_id='G-040' AND status='aktif'");
-    assert(saved,'penilaian baru benar-benar tersimpan di server');assert.deepEqual([saved.etika,saved.teguran,saved.teguran_n],[2,'',0]);
-    // Tanpa temuan dengan Etika +2 → 102.
-    assert.equal(visitOverview(db,saved.wita_date,saved.wita_date).perGuide.find(g=>g.guideId==='G-040').nilai,102);
+    assert(saved,'penilaian baru benar-benar tersimpan di server');assert.deepEqual([saved.etika,saved.teguran,saved.teguran_n],[-2,'',0]);
+    assert.equal(one(db,"SELECT etika FROM visit_evaluations WHERE guide_id='G-034' AND status='aktif'").etika,0,'Etika plus di antrean tersimpan 0');
+    // Tanpa temuan dengan Etika −2 → 98.
+    assert.equal(visitOverview(db,saved.wita_date,saved.wita_date).perGuide.find(g=>g.guideId==='G-040').nilai,98);
     await page.unroute('**/api/guide-form/submit');await settle();
   });
 

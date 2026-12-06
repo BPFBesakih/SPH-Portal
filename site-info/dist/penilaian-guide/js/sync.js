@@ -148,7 +148,7 @@
     return hasil;
   }
 
-  /** true bila penilaian berasal dari formulir 2.3 (Etika −10…+10). */
+  /** true bila penilaian berasal dari formulir 2.3+ (Etika; sejak 2.5.0 hanya 0…−10). */
   const pakaiEtika = item => { const c = item.criteria || {}; return typeof c.seragam === 'string' && typeof c.etika === 'number'; };
 
   /**
@@ -213,14 +213,16 @@
     const c = item.criteria || {};
     // Formulir 2.3 mengirim Etika; penilaian 2.2 (teguran) dan cara lama yang masih
     // tertahan di HP tetap dikirim dalam bentuk lamanya dan dipetakan portal.
+    // Server menolak Etika plus sejak 6 Desember 2026. Plus yang masih di antrean (dibuat
+    // versi sebelum 2.5.0) dikirim sebagai 0 supaya tidak tertahan selamanya.
     const criteria = pakaiEtika(item)
-      ? { idCard: !!c.idCard, seragam: c.seragam, etika: App.batasEtika(c.etika),
+      ? { idCard: !!c.idCard, seragam: c.seragam, etika: App.etikaKiriman(c.etika),
           berat: c.berat || null, apresiasi: c.apresiasi || null }
       : typeof c.seragam === 'string'
       ? { idCard: !!c.idCard, seragam: c.seragam, teguran: Array.isArray(c.teguran) ? c.teguran.slice(0, 2) : [],
           berat: c.berat || null, apresiasi: c.apresiasi || null }
       : { idCard: !!c.idCard, uniform: App.nilaiUniform(c.uniform),
-          etika: App.batasEtika(c.etika, App.ETIKA_LAMA) };
+          etika: App.etikaKiriman(c.etika, App.ETIKA_LAMA) };
     const p = {
       evaluationId: item.evaluationId,
       guideId: item.guideId,

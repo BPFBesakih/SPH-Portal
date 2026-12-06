@@ -67,11 +67,14 @@ const count=v=>v==null?'—':number(v);
 const reviewCell=g=>g.review==null?'—':`${number(g.review)}${g.potonganReview?` <span class="muted text-small">(−${number(g.potonganReview)})</span>`:''}${g.reviewMenunggu?`<br><span class="muted text-small">${number(g.reviewMenunggu)} menunggu</span>`:''}`;
 const komplainCell=g=>g.komplain==null?'—':`${number(g.komplain)}${g.komplainMenunggu?`<br><span class="muted text-small">${number(g.komplainMenunggu)} menunggu</span>`:''}`;
 const rankCell=r=>r.peringkat==null?'<span class="muted" title="Nilai bulan ini dihapus (komplain atau pelanggaran berat)">—</span>':number(r.peringkat);
-// Ringkasan aturan yang dipakai, mis. "tanpa ID −20 · kurang lengkap −10 · …". Etika
-// −10…+10 ditambahkan langsung ke nilai (Etika menggantikan teguran sejak 17 November 2026).
-// Patokan Etika (pemilik, 18 November 2026); teks yang sama tampil di formulir HP pos.
-const etikaPatokan='0 = standar (tertib, tidak ada catatan khusus). Minus hanya untuk perilaku yang perlu ditegur, bukan untuk seragam atau ID-Card yang sudah dinilai sendiri. Plus hanya untuk yang benar-benar menonjol, mis. menolong wisatawan; rapi dan tertib termasuk standar.';
-const ruleLine=r=>r?`tanpa ID −${r.pot_id} · kurang lengkap −${r.pot_kurang} · tidak berseragam −${r.pot_tidak} · Etika −10…+10`:'';
+// Ringkasan potongan yang dipakai, mis. "tanpa ID −20 · kurang lengkap −10 · …". Etika
+// ditambahkan langsung ke nilai (Etika menggantikan teguran sejak 17 November 2026). Rentang
+// Etika tidak ditulis per bulan: sejak 6 Desember 2026 hanya 0…−10, tetapi plus yang
+// tersimpan sebelumnya tetap dihitung, jadi laporan bulan lama masih bisa memuatnya.
+// Patokan Etika (pemilik, 18 November 2026, tanpa plus sejak 6 Desember 2026); teks yang
+// sama tampil di formulir HP pos.
+const etikaPatokan='0 = standar (tertib, tidak ada catatan khusus). Minus hanya untuk perilaku yang perlu ditegur, bukan untuk seragam atau ID-Card yang sudah dinilai sendiri. Tidak ada plus: perilaku yang benar-benar menonjol, mis. menolong wisatawan, dicatat lewat Apresiasi.';
+const ruleLine=r=>r?`tanpa ID −${r.pot_id} · kurang lengkap −${r.pot_kurang} · tidak berseragam −${r.pot_tidak}`:'';
 const monthLabel=m=>formatDate(m+'-01',{month:'long',year:'numeric'});
 const when=t=>t?`${formatDate(t)} ${formatTime(t)}`:'—';
 const range=()=>`from=${M.from}&to=${M.to}`;
@@ -789,10 +792,10 @@ function scoringPage(){
  const types=k=>d.jenis.filter(t=>t.jenis===k).map(t=>`<tr class="${t.aktif?'':'visit-dim'}"><td>${esc(t.label)}<br><span class="muted text-small">${esc(t.kode)}</span></td><td>${t.perlu_catatan?'Wajib':'Tidak'}</td><td>${t.aktif?'Aktif':'Nonaktif'}</td>${manage?`<td>${btn('Ubah','type-edit','settings','text',`data-kode="${esc(t.kode)}"`)}</td>`:''}</tr>`);
  const typeCard=k=>card(kindLabel[k],kindNote(k,reports),
   table(['Jenis','Catatan','Status',...(manage?['']:[])],types(k)),manage?btn('Tambah','type-new','plus','outlined',`data-jenis="${k}"`):'');
- // Teguran perilaku diganti Etika (−10…+10) sejak 17 November 2026; jenis teguran lama
+ // Teguran perilaku diganti Etika sejak 17 November 2026 (hanya 0…−10 sejak 6 Desember); jenis teguran lama
  // tetap tersimpan untuk label penilaian formulir 2.2, tetapi tidak lagi diatur di sini.
  return `${head('Aturan Nilai',`Nilai pengantaran = 100 − potongan + Etika. Petugas pos mencatat ID-Card, seragam, dan Etika; besar potongan ditetapkan di sini. Perubahan berlaku mulai bulan depan dan diaudit.${reports?' Review negatif dan komplain yang disetujui menentukan nilai akhir bulanan.':''}`)}
- <div class="stats-grid">${stat('Tanpa ID-Card',`−${now.pot_id}`)}${stat('Seragam kurang lengkap',`−${now.pot_kurang}`)}${stat('Tidak berseragam',`−${now.pot_tidak}`)}${stat('Etika','−10 … +10','ditambahkan langsung; 0 = standar')}${stat('Ambang layak reward',number(now.ambang))}${stat('Minimal pengantaran',number(now.minimal),'di bawahnya: belum cukup data')}${reports?`${stat('Review negatif',`−${d.petunjuk.pot_review}`,'bawaan per review; bisa diubah saat menyetujui')}${stat('Komplain','nilai dihapus','begitu juga pelanggaran berat yang disetujui')}`:''}</div>
+ <div class="stats-grid">${stat('Tanpa ID-Card',`−${now.pot_id}`)}${stat('Seragam kurang lengkap',`−${now.pot_kurang}`)}${stat('Tidak berseragam',`−${now.pot_tidak}`)}${stat('Etika','0 … −10','hanya pengurangan; 0 = standar')}${stat('Ambang layak reward',number(now.ambang))}${stat('Minimal pengantaran',number(now.minimal),'di bawahnya: belum cukup data')}${reports?`${stat('Review negatif',`−${d.petunjuk.pot_review}`,'bawaan per review; bisa diubah saat menyetujui')}${stat('Komplain','nilai dihapus','begitu juga pelanggaran berat yang disetujui')}`:''}</div>
  <div class="visit-stack">${card(`Aturan bulan ${monthLabel(a.bulan_ini)} dan sesudahnya`,`${monthLabel(a.bulan_depan)}: ${ruleLine(next)}, ambang ${next.ambang}, minimal ${next.minimal} pengantaran. Aturan bulan berjalan tidak bisa diubah.`,
   table(['Berlaku mulai','Tanpa ID','Kurang lengkap','Tidak berseragam','Ambang','Minimal','Status'],a.riwayat.slice().reverse().map(ruleRow)),manage?btn(`Atur ${monthLabel(a.bulan_depan)}`,'rule-edit','settings','primary'):'')}
  <div class="visit-grid">${typeCard('berat')}${typeCard('apresiasi')}</div>
@@ -807,7 +810,7 @@ function ruleDialog(){
  const a=M.scoring.aturan,r=a.bulan_depan_aturan,num=(name,label,min,max)=>`<label class="field"><span>${label}</span><input type="number" name="${name}" min="${min}" max="${max}" step="1" required value="${esc(r[name])}"></label>`;
  formDialog(`Aturan mulai ${monthLabel(a.bulan_depan)}`,`${num('pot_id','Potongan tanpa ID-Card',0,50)}${num('pot_kurang','Potongan seragam kurang lengkap',0,50)}${num('pot_tidak','Potongan tidak berseragam',0,50)}${num('ambang','Ambang layak reward',50,100)}${num('minimal','Minimal pengantaran sebulan',1,60)}`,
   async data=>{await post('visits/scoring/rule',{...data,berlaku_mulai:a.bulan_depan});toast(`Aturan ${monthLabel(a.bulan_depan)} disimpan.`);refresh();},
-  {note:'Tanpa ID + tidak berseragam paling banyak 90 (supaya Etika −10 tidak membawa nilai di bawah 0), dan "kurang lengkap" tidak boleh lebih besar dari "tidak berseragam". Etika −10…+10 ditambahkan langsung ke nilai. Bulan berjalan tetap memakai aturannya.'});
+  {note:'Tanpa ID + tidak berseragam paling banyak 90 (supaya Etika −10 tidak membawa nilai di bawah 0), dan "kurang lengkap" tidak boleh lebih besar dari "tidak berseragam". Etika 0…−10 ditambahkan langsung ke nilai (tidak ada plus). Bulan berjalan tetap memakai aturannya.'});
 }
 function typeDialog(t,jenis){
  const k=t?t.jenis:jenis;
