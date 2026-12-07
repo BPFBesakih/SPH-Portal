@@ -60,16 +60,10 @@ Untuk rilis yang disetujui, urutannya migrasi aditif register, persediaan/penyus
 
 Rollback: deploy kembali salinan `portal-api` dari langkah 2, lalu revert merge bila ruang kerja perlu disembunyikan dari Super Admin. Revert merge juga mengembalikan HP pos ke PWA 2.4.5 (Etika plus), jadi kembalikan `guide-form` bersamanya. Tabel, izin dan template peran bersifat aditif dan boleh dibiarkan; cabut penugasan peran Aset bila sudah diberikan. Batch impor data vendor belum bisa dihapus dengan skrip, jadi tetapkan alur pratinjau dan cutover sebelum mengimpor ke produksi.
 
-### Rilis Nama Pengguna (memuat rilis urutan "Terakhir diinput")
+### Rilis urutan "Terakhir diinput" dan Nama Pengguna
 
-Tanpa migrasi: nama yang tidak cocok dengan pegawai disimpan di kolom `assets.legacy_employee`, kolom yang sama dengan nama Pengguna hasil impor. Simpan dulu salinan `portal-api` aktif, lalu deploy `supabase/deploy/portal-api/index.ts` SHA-256 `3250935589e57368b6e0c69ee9cbf10f44cfc66cd5b269daac81b48fafd5d081`. Hasil ini sama, baik dibangun dari snapshot master `481b94a` (`a3392fcb…`) maupun dari rilis urutan (`0bfa24d7…`). Bila SHA-256 versi aktif berbeda, jalankan `node scripts/build-assets-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya. Deploy `portal-api` sebelum merge: Pages baru dengan API lama tidak menyimpan Nama Pengguna (Tambah Aset bernama pengguna ditolak, Edit Data Aset mengabaikan perubahan nama).
+Tanpa migrasi: nama yang tidak cocok dengan pegawai disimpan di kolom `assets.legacy_employee`, kolom yang sama dengan nama Pengguna hasil impor. Simpan dulu salinan `portal-api` aktif, lalu deploy `supabase/deploy/portal-api/index.ts` SHA-256 `3250935589e57368b6e0c69ee9cbf10f44cfc66cd5b269daac81b48fafd5d081`, dibangun dari snapshot master `481b94a` (`a3392fcb12c6529070f973b6859dd6f9f0eb2093c7221cfce852c8a8004d9af6`). Bila SHA-256 versi aktif berbeda, jalankan `node scripts/build-assets-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya. Deploy `portal-api` sebelum merge: Pages baru dengan API lama tidak menyimpan Nama Pengguna (Tambah Aset bernama pengguna ditolak, Edit Data Aset mengabaikan perubahan nama) dan pilihan urutan belum berpengaruh.
 
 Rollback: deploy kembali salinan `portal-api` dan revert merge. Nama yang sudah tersimpan sebagai teks tetap tampil di kolom Pengguna.
-
-### Rilis urutan "Terakhir diinput"
-
-Tanpa migrasi. Simpan dulu salinan `portal-api` aktif, lalu deploy `supabase/deploy/portal-api/index.ts`: snapshot dasar `a3392fcb12c6529070f973b6859dd6f9f0eb2093c7221cfce852c8a8004d9af6` (master `481b94a`) → `0bfa24d7f4bbc14bd2f9f2a4721da97733f372d2569e349c48145a8e11a2a275`. Bila SHA-256 versi aktif berbeda, jalankan `node scripts/build-assets-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya. Pages ikut merge ke `master`. Deploy `portal-api` sebelum atau bersamaan dengan Pages; Pages baru dengan API lama tetap jalan, hanya pilihan urutan belum berpengaruh dan kolom **Diinput** kosong.
-
-Rollback: deploy kembali salinan `portal-api` dan revert merge.
 
 Integrasi penerimaan Pengadaan, Asetku, permintaan barang oleh unit dan cakupan per unit mengikuti tahap setelah operasional awal.
