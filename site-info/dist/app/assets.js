@@ -173,6 +173,18 @@ function lookup(label,name,rows,selected) {
   const value=options.find(o=>o.id===selected)?.label||'';
   return `<label class="field"><span>${esc(label)}</span><input name="${name}" list="${list}" value="${esc(value)}" autocomplete="off" placeholder="Ketik untuk mencari…"></label><datalist id="${list}">${options.map(o=>`<option value="${esc(o.label)}" data-id="${esc(o.id)}"></option>`).join('')}</datalist>`;
 }
+// Nama Pengguna diketik bebas. Nama yang dipilih dari daftar pegawai menautkan aset ke pegawai itu; Portal juga mencocokkan nama yang diketik.
+function holderField(label,employees,current='') {
+  const counts=new Map();
+  for(const r of employees)counts.set(r.name,(counts.get(r.name)||0)+1);
+  const options=employees.map(r=>`<option value="${esc(r.name+(counts.get(r.name)>1?' · '+(r.code||r.id):''))}" data-id="${esc(r.id)}"></option>`).join('');
+  return `<label class="field"><span>${esc(label)}</span><input name="holder_name" list="asset-holder-names" value="${esc(current||'')}" maxlength="200" autocomplete="off" placeholder="Ketik nama pengguna…"></label><datalist id="asset-holder-names">${options}</datalist>`;
+}
+function holderValue(form) {
+  const field=form.elements.holder_name,value=field.value.trim().replace(/\s+/g,' ');
+  const found=[...field.list.options].find(o=>o.value===value);
+  return found?{employee_id:found.dataset.id}:{holder_name:value};
+}
 function lookupId(form,name,label) {
   const field=form.elements[name],value=field.value.trim();
   if(!value)return null;
@@ -193,18 +205,20 @@ async function assetForm(ctx,a) {
     (a?input('Lokasi','location_name',v.location_name,'text','readonly'):lookup('Lokasi','location_id',m.locations,v.location_id))+lookup('Bidang','org_unit_id',m.units,v.org_unit_id)+
     (!a?select('Status','status',['Tersedia','Digunakan'],'Tersedia',null):'')+
     (a?input('Kondisi','condition',v.condition,'text','readonly'):select('Kondisi','condition',conditions,v.condition||'Baik',null,'required'))+
-    (!a?lookup('Pengguna','employee_id',m.employees,v.employee_id):'')+
+    holderField('Nama Pengguna',m.employees,a?v.employee_name:'')+
     textarea('Catatan','notes',v.notes);
   const modal=formDialog(a?'Edit Data Aset · '+a.code:'Tambah Aset',fields,async(d,f)=>{
     const life=Math.round(Number(d.life_years)*12);
     if(life<1||Math.abs(life-Number(d.life_years)*12)>0.001)throw new Error('Masa ekonomis harus setara dengan jumlah bulan utuh.');
-    const body={name:d.name,subcategory_id:d.subcategory_id,acquired_on:d.acquired_on,life_months:life,source:d.source,org_unit_id:lookupId(f,'org_unit_id','bidang'),notes:d.notes};
+    const body={name:d.name,subcategory_id:d.subcategory_id,acquired_on:d.acquired_on,life_months:life,source:d.source,org_unit_id:lookupId(f,'org_unit_id','bidang'),notes:d.notes,...holderValue(f)};
     if(values())body.acquisition_cost=Number(d.acquisition_cost);
     if(a) await patch('assets/register/'+a.id,{...body,row_version:a.row_version});
-    else await post('assets/register',{...body,quantity:Number(d.quantity),status:d.status,condition:d.condition,location_id:lookupId(f,'location_id','lokasi'),employee_id:lookupId(f,'employee_id','pengguna'),operation_id:key});
+    else await post('assets/register',{...body,quantity:Number(d.quantity),status:d.status,condition:d.condition,location_id:lookupId(f,'location_id','lokasi'),operation_id:key});
     changed(a?'Data aset tersimpan.':number(d.quantity)+' aset tersimpan.');
-  },{wide:true,note:a?'Perubahan lokasi, kondisi, pemegang, dan status dicatat lewat Tambah Riwayat/Pengecekan.':'Setiap unit mendapat satu kode aset. Nomor mengikuti urutan kategori dan subkategori.'});
+  },{wide:true,note:a?'Perubahan Nama Pengguna tercatat otomatis di History. Lokasi, kondisi, dan status diubah lewat Tambah Riwayat/Pengecekan.':'Setiap unit mendapat satu kode aset. Nomor mengikuti urutan kategori dan subkategori. Isi Nama Pengguna untuk aset yang sedang digunakan.'});
   const f=modal.querySelector('form');
+  // Status awal mengikuti Nama Pengguna: terisi berarti Digunakan, kosong berarti Tersedia.
+  if(!a)f.elements.holder_name.addEventListener('input',()=>{f.elements.status.value=f.elements.holder_name.value.trim()?'Digunakan':'Tersedia';});
   f.elements.category_id.addEventListener('change',()=>{
     f.elements.subcategory_id.innerHTML=opts(subcategories(f.elements.category_id.value),'','Pilih subkategori');
     const life=m.categories.find(c=>c.id===f.elements.category_id.value)?.life_months;
@@ -222,7 +236,7 @@ async function eventForm(ctx,a) {
     select('Jenis','kind',events,'Pengecekan',null,'required')+input('Tanggal','event_date',today(),'date','required max="'+today()+'"')+
     textarea('Catatan','notes')+select('Kondisi','condition',conditions,a.condition,null)+
     input('Dari Lokasi','from_location',a.location_name||'—','text','readonly')+lookup('Ke Lokasi','location_id',m.locations,a.location_id)+
-    input('Dari Pengguna','from_employee',a.employee_name||'—','text','readonly')+lookup('Ke Pengguna','employee_id',m.employees,null)+
+    input('Dari Pengguna','from_employee',a.employee_name||'—','text','readonly')+holderField('Ke Pengguna',m.employees)+
     textarea('Alasan tanggal mundur','backdate_reason')+
     '<label class="field full"><span>Lampiran · berita acara untuk Penghapusan</span><input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx"></label>';
   let uploaded,file;
@@ -230,13 +244,13 @@ async function eventForm(ctx,a) {
     const attachment=f.elements.attachment.files[0];
     if(attachment&&file!==attachment){uploaded=(await uploadFile(attachment)).id;file=attachment;}
     await post('assets/events',{asset_id:a.id,row_version:a.row_version,kind:d.kind,event_date:d.event_date,notes:d.notes,condition:d.condition,
-      location_id:lookupId(f,'location_id','lokasi'),employee_id:d.kind==='Penyerahan'?lookupId(f,'employee_id','pengguna'):null,
+      location_id:lookupId(f,'location_id','lokasi'),...(d.kind==='Penyerahan'?holderValue(f):{}),
       file_ids:attachment?[uploaded]:[],backdate_reason:d.backdate_reason||''});
     changed(['Hilang','Penghapusan'].includes(d.kind)?'Riwayat diajukan untuk disetujui.':'Riwayat dan kondisi aset tersimpan.');
   },{wide:true});
   const f=modal.querySelector('form'),update=()=>{
-    f.elements.employee_id.required=f.elements.kind.value==='Penyerahan';
-    f.elements.employee_id.disabled=!f.elements.employee_id.required;
+    f.elements.holder_name.required=f.elements.kind.value==='Penyerahan';
+    f.elements.holder_name.disabled=!f.elements.holder_name.required;
     f.elements.attachment.required=f.elements.kind.value==='Penghapusan';
     f.elements.backdate_reason.required=f.elements.event_date.value<today();
     f.elements.backdate_reason.closest('label').hidden=!f.elements.backdate_reason.required;

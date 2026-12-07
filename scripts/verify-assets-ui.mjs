@@ -81,6 +81,20 @@ try {
   const [sorted]=await Promise.all([manager.waitForEvent('download'),manager.getByRole('button',{name:'Unduh Cepat'}).click()]);
   assert(sorted.suggestedFilename().endsWith('.xlsx'));
   if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/desktop-aset.png',fullPage:true});
+  // Nama Pengguna diketik bebas: Tambah Aset menyesuaikan status, Edit Data Aset mencatat Penyerahan di History.
+  await manager.getByRole('button',{name:'Tambah Aset',exact:true}).click();
+  await dialog.getByLabel('Nama Pengguna').fill('Ruang Rapat');
+  assert.equal(await dialog.getByLabel('Status').inputValue(),'Digunakan');
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/tambah-aset.png'});
+  await dialog.getByRole('button',{name:'Batal'}).click();
+  const editedCode=await manager.locator('td[data-label="Asset Code"]').first().textContent();
+  await manager.getByRole('button',{name:'Edit',exact:true}).first().click();
+  await dialog.getByLabel('Nama Pengguna').fill('Ruang Rapat');
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/edit-aset.png'});
+  await submit();
+  await manager.locator('td[data-label="Pengguna"]',{hasText:'Ruang Rapat'}).first().waitFor();
+  assert.equal(one(db,'SELECT legacy_employee FROM assets WHERE code=?',editedCode).legacy_employee,'Ruang Rapat');
+  assert.equal(one(db,"SELECT notes FROM asset_events WHERE kind='Penyerahan'").notes,'Diubah lewat Edit Data Aset · Pengguna: — → Ruang Rapat');
 
   await go(manager,'asset-scan');await manager.getByLabel('Kode / barcode aset').fill(asset.code);
   await manager.getByLabel('Kode / barcode aset').press('Enter');await manager.getByRole('heading',{name:'Aset ditemukan'}).waitFor();

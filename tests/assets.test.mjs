@@ -124,3 +124,40 @@ test('Daftar Aset dapat diurutkan dari yang terakhir diinput, termasuk data impo
  assert.deepEqual(call(manager,'GET','assets/register',{},{sort:'latest',export:'1'}).rows.map(r=>r.id),[late.id,second.id,first.id]);
  assert.throws(()=>call(officer,'GET','assets/register',{},{sort:'harga'}),/Urutan tidak valid/);
 });
+
+test('Nama Pengguna diketik bebas, ditautkan ke pegawai bila namanya cocok, dan perubahan lewat Edit tercatat di History',t=>{
+ const {db,manager,officer,call,body}=fixture(t);
+ const employee=insert(db,'employees',{employee_no:'0007',full_name:'Ni Made Ayu',employment_status:'AKTIF',joined_on:'2024-01-01'});
+ const histories=id=>call(officer,'GET','assets/events',{},{asset_id:id}).rows;
+ // Nama di luar daftar pegawai tetap tersimpan sebagai teks; status awal harus Digunakan.
+ assert.throws(()=>call(manager,'POST','assets/register',{...body,quantity:1,holder_name:'Ruang Rapat',status:'Tersedia',operation_id:randomUUID()}),/Nama Pengguna/);
+ const free=call(manager,'POST','assets/register',{...body,quantity:1,holder_name:'  Ruang   Rapat ',status:'Digunakan',operation_id:randomUUID()}).rows[0];
+ assert.deepEqual([free.employee_id,free.employee_name,free.status],[null,'Ruang Rapat','Digunakan']);
+ // Nama yang sama dengan pegawai aktif (tanpa memperhatikan huruf besar) ditautkan ke pegawai tersebut.
+ const linked=call(manager,'POST','assets/register',{...body,quantity:1,holder_name:'ni made AYU',status:'Digunakan',operation_id:randomUUID()}).rows[0];
+ assert.deepEqual([linked.employee_id,linked.employee_name],[employee.id,'Ni Made Ayu']);
+ // Edit: ganti nama → Penyerahan otomatis hari ini dengan catatan dari/ke.
+ const moved=call(manager,'PATCH','assets/register/'+free.id,{holder_name:'Ni Made Ayu',row_version:free.row_version}).asset;
+ assert.deepEqual([moved.employee_id,moved.employee_name,moved.status],[employee.id,'Ni Made Ayu','Digunakan']);
+ let [event]=histories(free.id);
+ assert.deepEqual([event.kind,event.event_date,event.notes,event.employee_id],['Penyerahan',today(),'Diubah lewat Edit Data Aset · Pengguna: Ruang Rapat → Ni Made Ayu',employee.id]);
+ // Edit tanpa mengubah nama tidak menambah riwayat.
+ const same=call(manager,'PATCH','assets/register/'+free.id,{name:'Proyektor',holder_name:'Ni Made Ayu',row_version:moved.row_version}).asset;
+ assert.equal(histories(free.id).length,1);
+ // Edit: kosongkan nama → Pengembalian, status Tersedia.
+ const cleared=call(manager,'PATCH','assets/register/'+free.id,{holder_name:'',row_version:same.row_version}).asset;
+ assert.deepEqual([cleared.employee_id,cleared.employee_name,cleared.status],[null,null,'Tersedia']);
+ assert.equal(histories(free.id).find(e=>e.kind==='Pengembalian').notes,'Diubah lewat Edit Data Aset · Pengguna: Ni Made Ayu → —');
+ // Data lama berupa teks yang sama dengan nama pegawai ditautkan diam-diam saat disimpan ulang, tanpa riwayat baru.
+ run(db,"UPDATE assets SET employee_id=NULL,legacy_employee='NI MADE AYU' WHERE id=?",linked.id);
+ const relinked=call(manager,'PATCH','assets/register/'+linked.id,{holder_name:'NI MADE AYU',row_version:get(db,'assets',linked.id).row_version}).asset;
+ assert.equal(relinked.employee_id,employee.id);
+ assert.equal(histories(linked.id).length,0);
+ // Tambah Riwayat Penyerahan menerima nama bebas dan tidak mewajibkan lokasi tujuan.
+ call(officer,'POST','assets/events',{asset_id:free.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',notes:'Dipinjam',row_version:cleared.row_version});
+ const handed=get(db,'assets',free.id);
+ assert.deepEqual([handed.employee_id,handed.legacy_employee,handed.status],[null,'Tamu Pura','Digunakan']);
+ assert(histories(free.id).some(e=>e.kind==='Penyerahan' && e.notes==='Dipinjam · Pengguna: — → Tamu Pura'));
+ // Petugas tanpa izin kelola tidak bisa mengubah pengguna lewat Edit.
+ assert.throws(()=>call(officer,'PATCH','assets/register/'+free.id,{holder_name:'Lain',row_version:handed.row_version}),{status:403});
+});

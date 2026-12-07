@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PGlite} from '@electric-sql/pglite';
 import {prepareImport,importEntities} from './import-assets-legacy.mjs';
-import {insert,one} from '../supabase/functions/_shared/portal/db.mjs';
+import {insert,one,today} from '../supabase/functions/_shared/portal/db.mjs';
 
 const cronShim=`CREATE SCHEMA IF NOT EXISTS cron;CREATE TABLE IF NOT EXISTS cron.job(jobid bigserial PRIMARY KEY,jobname text UNIQUE,schedule text NOT NULL,command text NOT NULL);
 CREATE OR REPLACE FUNCTION cron.schedule(job_name text,schedule text,command text) RETURNS bigint LANGUAGE sql AS $shim$ INSERT INTO cron.job(jobname,schedule,command) VALUES(job_name,schedule,command) ON CONFLICT(jobname) DO UPDATE SET schedule=EXCLUDED.schedule,command=EXCLUDED.command RETURNING jobid $shim$;`;
@@ -124,4 +124,15 @@ try{
   await assert.rejects(route(officer,'assets/register','sort=harga'),/Urutan tidak valid/);
   assert.equal((await route(stockManager,'inventory/items','sort=latest')).items[0].id,'item');
   console.log('PASS urutan terakhir diinput pada Daftar Aset dan Daftar Inventory');
+
+  // Nama Pengguna teks bebas: Edit mencatat Penyerahan/Pengembalian, Tambah Riwayat menerima nama tanpa lokasi.
+  const named=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'Ruang  Rapat',row_version:fresh.row_version})).asset;
+  assert.deepEqual([named.employee_name,named.status],['Ruang Rapat','Digunakan']);
+  const handover=await one(db,"SELECT kind,notes FROM asset_events WHERE asset_id=? ORDER BY created_at DESC LIMIT 1",fresh.id);
+  assert.deepEqual([handover.kind,handover.notes],['Penyerahan','Diubah lewat Edit Data Aset · Pengguna: — → Ruang Rapat']);
+  const back=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'',row_version:named.row_version})).asset;
+  assert.deepEqual([back.employee_name,back.status],[null,'Tersedia']);
+  await route(officer,'assets/events','','POST',{asset_id:fresh.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',row_version:back.row_version});
+  assert.deepEqual(Object.values(await one(db,'SELECT legacy_employee,status FROM assets WHERE id=?',fresh.id)),['Tamu Pura','Digunakan']);
+  console.log('PASS Nama Pengguna teks bebas lewat Edit Data Aset dan Penyerahan');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}
