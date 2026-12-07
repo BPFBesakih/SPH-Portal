@@ -13533,10 +13533,11 @@ const eventKinds = ['Pengecekan', 'Penyerahan', 'Pengembalian', 'Perbaikan', 'Se
 const assetFrom = ` FROM assets a
  JOIN asset_categories c ON c.id=a.category_id JOIN asset_subcategories s ON s.id=a.subcategory_id
  LEFT JOIN asset_locations l ON l.id=a.location_id LEFT JOIN employees e ON e.id=a.employee_id LEFT JOIN org_units u ON u.id=a.org_unit_id`;
+const assetInputAt = `CASE WHEN a.legacy_id IS NOT NULL AND a.created_at NOT LIKE '____-__-__T%' THEN NULL ELSE a.created_at END`;
 const assetFields = `a.id,a.ownership,a.code,a.barcode,a.name,a.category_id,c.name category_name,a.subcategory_id,s.name subcategory_name,
  a.acquired_on,a.life_months,a.source,a.location_id,coalesce(l.name,a.legacy_location) location_name,
  a.org_unit_id,coalesce(u.name,a.legacy_unit) unit_name,a.employee_id,coalesce(e.full_name,a.legacy_employee) employee_name,
- e.ended_on employee_ended_on,a.status,a.condition,a.last_checked_on,a.retired_on,a.notes,a.row_version,
+ e.ended_on employee_ended_on,a.status,a.condition,a.last_checked_on,a.retired_on,a.notes,a.created_at,${assetInputAt} input_at,a.row_version,
  (SELECT count(*) FROM asset_events h WHERE h.asset_id=a.id) histories_count`;
 const masterTables = Object.freeze({
   categories: 'asset_categories',
@@ -13563,6 +13564,40 @@ async function assetActiveReference(db, table, id, label) {
   assert(row.is_active !== 0 && (!row.ended_on || row.ended_on > today()), label + ' sudah tidak aktif.');
   return row.id;
 }
+const holderKey = name => String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+async function assetHolder(db, b) {
+  if (b.employee_id) {
+    const id = await assetActiveReference(db, 'employees', b.employee_id, 'Pengguna');
+    return {
+      employee_id: id,
+      legacy_employee: null,
+      name: (await get(db, 'employees', id)).full_name
+    };
+  }
+  const typed = optionalText(typeof b.holder_name === 'string' ? b.holder_name.trim().replace(/\s+/g, ' ') : b.holder_name, 'Nama pengguna', 200);
+  if (!typed || (/^-+$/).test(typed)) return {
+    employee_id: null,
+    legacy_employee: null,
+    name: ''
+  };
+  const key = holderKey(typed);
+  const active = await all(db, 'SELECT id,full_name FROM employees WHERE is_active=1 AND (ended_on IS NULL OR ended_on>?)', today());
+  const found = active.filter(e => holderKey(e.full_name) === key);
+  return found.length === 1 ? {
+    employee_id: found[0].id,
+    legacy_employee: null,
+    name: found[0].full_name
+  } : {
+    employee_id: null,
+    legacy_employee: typed,
+    name: typed
+  };
+}
+async function holderName(db, a) {
+  return a.employee_id ? (await one(db, 'SELECT full_name FROM employees WHERE id=?', a.employee_id))?.full_name ?? '' : a.legacy_employee ?? '';
+}
+const transferNote = (from, to) => 'Pengguna: ' + (from || '—') + ' → ' + (to || '—');
+const joinNotes = (...parts) => parts.filter(Boolean).join(' · ') || null;
 async function assetMasters(db, owner) {
   const where = owner ? ' WHERE ownership=?' : '', args = owner ? [enumValue(owner, owners, 'Kepemilikan')] : [];
   return {
@@ -13677,9 +13712,10 @@ async function assetRegister(db, user, q) {
     args.push(term, term);
   }
   const filter = ' WHERE ' + where.join(' AND '), exporting = q.get('export') === '1';
+  const order = q.get('sort') && enumValue(q.get('sort'), ['latest'], 'Urutan') === 'latest' ? `(${assetInputAt}) IS NULL,${assetInputAt} DESC,a.code DESC,a.id DESC` : 'a.code,a.id';
   if (exporting) await requireAsset(db, user, 'assets.reports.export');
   const total = Number((await one(db, 'SELECT count(*) AS n FROM assets a' + filter, ...args)).n);
-  const rows = await all(db, 'SELECT ' + await assetColumns(db, user) + assetFrom + filter + ' ORDER BY a.code,a.id' + (exporting ? '' : ' LIMIT ? OFFSET ?'), ...args, ...exporting ? [] : [page_size, (page - 1) * page_size]);
+  const rows = await all(db, 'SELECT ' + await assetColumns(db, user) + assetFrom + filter + ' ORDER BY ' + order + (exporting ? '' : ' LIMIT ? OFFSET ?'), ...args, ...exporting ? [] : [page_size, (page - 1) * page_size]);
   if (exporting) await audit(db, user, 'EXPORT', 'assets', 'register', {
     row_count: rows.length
   });
@@ -13714,13 +13750,15 @@ async function assetMetadata(db, user, b, old) {
   if (creating) {
     fields.status = enumValue(b.status || 'Tersedia', ['Tersedia', 'Digunakan'], 'Status awal');
     fields.condition = enumValue(b.condition || 'Baik', conditions, 'Kondisi');
-    fields.employee_id = await assetActiveReference(db, 'employees', b.employee_id, 'Pengguna');
-    assert(fields.status === 'Digunakan' === Boolean(fields.employee_id), 'Pilih pengguna untuk aset Digunakan. Aset Tersedia harus tanpa pengguna.');
+    const holder = await assetHolder(db, b);
+    fields.employee_id = holder.employee_id;
+    fields.legacy_employee = holder.legacy_employee;
+    assert(fields.status === 'Digunakan' === Boolean(holder.name), 'Isi Nama Pengguna untuk aset Digunakan. Aset Tersedia harus tanpa pengguna.');
     fields.location_id = await assetActiveReference(db, 'asset_locations', b.location_id, 'Lokasi');
     fields.org_unit_id = await assetActiveReference(db, 'org_units', b.org_unit_id, 'Bidang');
   } else {
-    for (const key of ['status', 'condition', 'location_id', 'employee_id']) {
-      assert(b[key] === undefined || (b[key] || null) === (old[key] || null), 'Gunakan Tambah Riwayat untuk mengubah lokasi, pengguna, status, atau kondisi.');
+    for (const key of ['status', 'condition', 'location_id']) {
+      assert(b[key] === undefined || (b[key] || null) === (old[key] || null), 'Gunakan Tambah Riwayat untuk mengubah lokasi, status, atau kondisi.');
     }
     if (b.org_unit_id !== undefined) fields.org_unit_id = await assetActiveReference(db, 'org_units', b.org_unit_id, 'Bidang');
   }
@@ -13780,11 +13818,51 @@ async function assetEdit(db, user, id, b, voiding) {
   const {fields} = await assetMetadata(db, user, b, old);
   const first = await one(db, 'SELECT min(event_date) AS first_date FROM asset_events WHERE asset_id=?', id);
   assert(!first?.first_date || fields.acquired_on <= first.first_date, 'Tanggal perolehan melampaui riwayat pertama.');
-  await update(db, 'assets', id, b.row_version, fields);
+  assert(old.row_version === b.row_version, 'Data sudah berubah. Muat ulang sebelum menyimpan.', 409);
+  let holderChanges = {};
+  if (b.holder_name !== undefined || b.employee_id !== undefined) {
+    const next = await assetHolder(db, b);
+    const changed = next.employee_id && old.employee_id ? next.employee_id !== old.employee_id : holderKey(next.name) !== holderKey(await holderName(db, old));
+    if (changed) holderChanges = await assetHolderEvent(db, user, old, next); else if (next.employee_id && !old.employee_id) holderChanges = {
+      employee_id: next.employee_id,
+      legacy_employee: null
+    };
+  }
+  await update(db, 'assets', id, b.row_version, {
+    ...fields,
+    ...holderChanges
+  });
   await audit(db, user, 'UPDATE', 'assets', id, {
-    fields: Object.keys(fields)
+    fields: [...Object.keys(fields), ...Object.keys(holderChanges)]
   });
   return await assetDetail(db, user, id);
+}
+async function assetHolderEvent(db, user, a, holder) {
+  assert(!await one(db, "SELECT id FROM asset_events WHERE asset_id=? AND decision='PENDING'", a.id), 'Selesaikan persetujuan yang terbuka untuk aset ini.', 409);
+  const kind = holder.name ? 'Penyerahan' : 'Pengembalian';
+  const keepStatus = kind === 'Pengembalian' && a.status !== 'Digunakan';
+  const h = {
+    asset_id: a.id,
+    kind,
+    event_date: today(),
+    backdate_reason: null,
+    notes: joinNotes('Diubah lewat Edit Data Aset', transferNote(await holderName(db, a), holder.name), keepStatus && 'Status tetap ' + a.status),
+    condition: null,
+    from_location_id: a.location_id,
+    from_employee_id: a.employee_id,
+    location_id: null,
+    employee_id: holder.employee_id,
+    decision: 'APPROVED',
+    recorded_by: user.id
+  };
+  const changes = assetEventChanges(a, h, holder, keepStatus);
+  const event = await insert(db, 'asset_events', h);
+  await audit(db, user, 'RECORD', 'asset_events', event.id, {
+    asset_id: a.id,
+    kind,
+    source: 'edit'
+  });
+  return changes;
 }
 async function assetEventList(db, q) {
   const where = [], args = [];
@@ -13809,7 +13887,7 @@ async function assetEventList(db, q) {
     page_size
   };
 }
-function assetEventChanges(a, h) {
+function assetEventChanges(a, h, holder, keepStatus = false) {
   assert(!a.voided_at && !a.retired_on && !['Hilang', 'Dihapuskan'].includes(a.status), 'Aset sudah keluar dari register.', 409);
   const changes = {};
   if (h.condition) changes.condition = h.condition;
@@ -13820,16 +13898,19 @@ function assetEventChanges(a, h) {
   if (h.kind === 'Pengecekan') changes.last_checked_on = h.event_date;
   if (h.kind === 'Penyerahan') {
     assert(['Tersedia', 'Digunakan'].includes(a.status), 'Aset sedang dalam perbaikan.');
-    assert(h.employee_id && h.location_id, 'Isi pengguna dan lokasi tujuan penyerahan.');
+    assert(holder?.name, 'Isi pengguna tujuan penyerahan.');
     Object.assign(changes, {
       status: 'Digunakan',
-      employee_id: h.employee_id,
-      legacy_employee: null
+      employee_id: holder.employee_id,
+      legacy_employee: holder.legacy_employee
     });
   }
   if (h.kind === 'Pengembalian') {
-    assert(a.status === 'Digunakan', 'Aset ini belum diserahkan.');
-    Object.assign(changes, {
+    assert(keepStatus || a.status === 'Digunakan', 'Aset ini belum diserahkan.');
+    Object.assign(changes, keepStatus ? {
+      employee_id: null,
+      legacy_employee: null
+    } : {
       status: 'Tersedia',
       employee_id: null,
       legacy_employee: null
@@ -13867,21 +13948,26 @@ async function assetRecordEvent(db, user, b) {
   assert(Array.isArray(files) && files.length <= 8 && files.every(id => typeof id === 'string') && new Set(files).size === files.length, 'Daftar lampiran tidak valid.');
   assert(kind !== 'Penghapusan' || files.length, 'Berita acara wajib dilampirkan untuk penghapusan.');
   const pending = ['Penghapusan', 'Hilang'].includes(kind);
+  const holder = kind === 'Penyerahan' ? await assetHolder(db, b) : kind === 'Pengembalian' ? {
+    employee_id: null,
+    legacy_employee: null,
+    name: ''
+  } : null;
   const h = {
     asset_id: a.id,
     kind,
     event_date: day,
     backdate_reason,
-    notes: optionalText(b.notes, 'Catatan', 2000),
+    notes: joinNotes(optionalText(b.notes, 'Catatan', 2000), holder && transferNote(await holderName(db, a), holder.name)),
     condition: b.condition ? enumValue(b.condition, conditions, 'Kondisi') : null,
     from_location_id: a.location_id,
     from_employee_id: a.employee_id,
     location_id: await assetActiveReference(db, 'asset_locations', b.location_id, 'Lokasi tujuan'),
-    employee_id: kind === 'Penyerahan' ? await assetActiveReference(db, 'employees', b.employee_id, 'Pengguna tujuan') : null,
+    employee_id: holder?.employee_id ?? null,
     decision: pending ? 'PENDING' : 'APPROVED',
     recorded_by: user.id
   };
-  const changes = assetEventChanges(a, h);
+  const changes = assetEventChanges(a, h, holder);
   const event = await insert(db, 'asset_events', h);
   for (const id of files) {
     const file = await claimFile(db, user, id);
@@ -14020,6 +14106,7 @@ const catalogTables = {
 const itemSource = `FROM inventory_items i JOIN inventory_categories c ON c.id=i.category_id
   JOIN inventory_units u ON u.id=i.unit_id JOIN inventory_groups g ON g.id=c.group_id`;
 const itemUnitLocked = '(i.balance>0 OR EXISTS (SELECT 1 FROM inventory_movements m WHERE m.item_id=i.id))';
+const itemInputAt = `CASE WHEN i.legacy_id IS NOT NULL AND i.created_at NOT LIKE '____-__-__T%' THEN NULL ELSE i.created_at END`;
 const movementSource = `FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
   LEFT JOIN users u ON u.id=m.created_by`;
 const movementColumns = `m.id,m.item_id,i.name item_name,i.code,m.kind,m.quantity,m.delta,m.balance_before,m.balance_after,
@@ -14117,7 +14204,8 @@ async function listItems(db, user, params) {
     args.push(integer(params.get('active'), 'Aktif', 0, 1));
   }
   if (params.get('low') === '1') where.push('i.is_active=1 AND i.balance<=i.low_stock_threshold');
-  return await listPage(db, 'i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name', itemSource, where, args, 'i.name,i.code,i.id', params);
+  const order = params.get('sort') && enumValue(params.get('sort'), ['latest'], 'Urutan') === 'latest' ? `(${itemInputAt}) IS NULL,${itemInputAt} DESC,i.code DESC,i.id DESC` : 'i.name,i.code,i.id';
+  return await listPage(db, `i.*,${itemInputAt} input_at,c.name category_name,g.name group_name,g.id group_id,u.name unit_name`, itemSource, where, args, order, params);
 }
 async function listMovements(db, user, params, report) {
   await requireAccess(db, user, report ? 'inventory.reports.read' : 'inventory.stock.read');

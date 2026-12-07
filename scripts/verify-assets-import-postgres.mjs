@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PGlite} from '@electric-sql/pglite';
 import {prepareImport,importEntities} from './import-assets-legacy.mjs';
-import {insert,one} from '../supabase/functions/_shared/portal/db.mjs';
+import {insert,one,today} from '../supabase/functions/_shared/portal/db.mjs';
 
 const cronShim=`CREATE SCHEMA IF NOT EXISTS cron;CREATE TABLE IF NOT EXISTS cron.job(jobid bigserial PRIMARY KEY,jobname text UNIQUE,schedule text NOT NULL,command text NOT NULL);
 CREATE OR REPLACE FUNCTION cron.schedule(job_name text,schedule text,command text) RETURNS bigint LANGUAGE sql AS $shim$ INSERT INTO cron.job(jobname,schedule,command) VALUES(job_name,schedule,command) ON CONFLICT(jobname) DO UPDATE SET schedule=EXCLUDED.schedule,command=EXCLUDED.command RETURNING jobid $shim$;`;
@@ -111,4 +111,52 @@ try{
   assert.equal(saved.balance,3);
   assert.equal(saved.note,'Metadata tetap bisa disimpan');
   console.log('PASS satuan barang impor dengan mutasi terkunci, metadata dapat diperbarui');
+
+  // Urutan "Terakhir diinput": data impor memakai waktu input platform lama, aset baru memakai waktu simpan Portal.
+  const imported=(await one(db,"SELECT created_at FROM assets WHERE id='asset-1'")).created_at;
+  const fresh=(await route(manager,'assets/register','','POST',{operation_id:randomUUID(),name:'Aset baru Portal',subcategory_id:(await one(db,"SELECT subcategory_id FROM assets WHERE id='asset-1'")).subcategory_id,acquired_on:'2024-03-15',life_months:48,quantity:1})).rows[0];
+  await pg.exec("UPDATE assets SET created_at='2020-01-02T03:04:05.000Z' WHERE id='asset-1'");
+  const byCode=(await route(officer,'assets/register')).rows.map(r=>r.code),latest=(await route(officer,'assets/register','sort=latest')).rows;
+  assert.deepEqual(latest.map(r=>r.id),[fresh.id,'asset-1']);
+  assert.equal(latest[1].created_at,'2020-01-02T03:04:05.000Z');
+  assert.deepEqual(byCode,[...byCode].sort());
+  await pg.exec(`UPDATE assets SET created_at='${imported}' WHERE id='asset-1'`);
+  await assert.rejects(route(officer,'assets/register','sort=harga'),/Urutan tidak valid/);
+  assert.equal((await route(stockManager,'inventory/items','sort=latest')).items[0].id,'item');
+  console.log('PASS urutan terakhir diinput pada Daftar Aset dan Daftar Inventory');
+
+  // Nama Pengguna teks bebas: Edit mencatat Penyerahan/Pengembalian, Tambah Riwayat menerima nama tanpa lokasi.
+  const named=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'Ruang  Rapat',row_version:fresh.row_version})).asset;
+  assert.deepEqual([named.employee_name,named.status],['Ruang Rapat','Digunakan']);
+  const handover=await one(db,"SELECT kind,notes FROM asset_events WHERE asset_id=? ORDER BY created_at DESC LIMIT 1",fresh.id);
+  assert.deepEqual([handover.kind,handover.notes],['Penyerahan','Diubah lewat Edit Data Aset · Pengguna: — → Ruang Rapat']);
+  const back=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'',row_version:named.row_version})).asset;
+  assert.deepEqual([back.employee_name,back.status],[null,'Tersedia']);
+  await route(officer,'assets/events','','POST',{asset_id:fresh.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',row_version:back.row_version});
+  assert.deepEqual(Object.values(await one(db,'SELECT legacy_employee,status FROM assets WHERE id=?',fresh.id)),['Tamu Pura','Digunakan']);
+  console.log('PASS Nama Pengguna teks bebas lewat Edit Data Aset dan Penyerahan');
+
+  // Waktu impor (now()::text tanpa "T") berarti waktu input asli tidak tercatat: input_at kosong dan data ditaruh paling akhir.
+  assert.match(imported,/^\d{4}-\d{2}-\d{2} /);
+  const freshRow=await one(db,'SELECT created_at FROM assets WHERE id=?',fresh.id);
+  assert.deepEqual((await route(officer,'assets/register','sort=latest')).rows.map(r=>[r.id,r.input_at]),[[fresh.id,freshRow.created_at],['asset-1',null]]);
+  await pg.exec("UPDATE assets SET created_at='2099-01-01 00:00:00+00' WHERE id='asset-1'");
+  assert.deepEqual((await route(officer,'assets/register','sort=latest')).rows.map(r=>r.id),[fresh.id,'asset-1']);
+  assert.equal((await route(officer,'assets/register/asset-1')).asset.input_at,null);
+  await pg.exec(`UPDATE assets SET created_at='${imported}' WHERE id='asset-1'`);
+  const pen=await route(stockManager,'inventory/items','','POST',{code:'389',name:'Pena baru',category_id:'icat',unit_id:'unit',low_stock_threshold:1});
+  await pg.exec("UPDATE inventory_items SET created_at='2099-01-01 00:00:00+00' WHERE id='item'");
+  assert.deepEqual((await route(stockManager,'inventory/items','sort=latest')).items.map(r=>[r.id,r.input_at]),[[pen.id,pen.created_at],['item',null]]);
+  console.log('PASS data impor tanpa waktu input asli tidak dianggap terbaru');
+
+  // Nama pegawai berspasi ganda tetap cocok; data lama bernama pengguna tetapi berstatus Tersedia tetap mencatat Pengembalian.
+  const spaced=await insert(db,'employees',{employee_no:'9001',full_name:' I  Wayan   Sudi ',employment_status:'AKTIF',joined_on:'2024-01-01'});
+  const linked=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'i wayan sudi',row_version:(await one(db,'SELECT row_version FROM assets WHERE id=?',fresh.id)).row_version})).asset;
+  assert.equal(linked.employee_id,spaced.id);
+  await pg.exec(`UPDATE assets SET employee_id=NULL,legacy_employee='Ruang Rapat',status='Tersedia',row_version=row_version+1 WHERE id='${fresh.id}'`);
+  const kept=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'-',row_version:(await one(db,'SELECT row_version FROM assets WHERE id=?',fresh.id)).row_version})).asset;
+  assert.deepEqual([kept.employee_name,kept.status],[null,'Tersedia']);
+  const returned=await one(db,"SELECT kind,notes FROM asset_events WHERE asset_id=? AND notes LIKE '%Status tetap%'",fresh.id);
+  assert.deepEqual([returned.kind,returned.notes],['Pengembalian','Diubah lewat Edit Data Aset · Pengguna: Ruang Rapat → — · Status tetap Tersedia']);
+  console.log('PASS pencocokan nama pegawai berspasi ganda dan Pengembalian data lama tercatat');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}

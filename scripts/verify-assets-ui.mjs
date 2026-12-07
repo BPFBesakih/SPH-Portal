@@ -23,6 +23,9 @@ for(const [username,roles] of [['pengelola',['ASET_PENGELOLA','PERSEDIAAN_PENGEL
 }
 const category=insert(db,'asset_categories',{ownership:'REGULER',code:'06',name:'Aktiva lainnya',life_months:48});
 insert(db,'asset_subcategories',{ownership:'REGULER',code:'27',name:'Penyimpanan data',category_id:category.id});
+// Dua pegawai aktif yang namanya sama setelah dinormalkan (spasi ganda, huruf besar/kecil).
+const ketut=insert(db,'employees',{employee_no:'0102',full_name:'Ketut  Rai',employment_status:'AKTIF',joined_on:'2024-01-01'});
+insert(db,'employees',{employee_no:'0103',full_name:'ketut rai',employment_status:'AKTIF',joined_on:'2024-01-01'});
 const group=insert(db,'inventory_groups',{name:'Operasional'});
 insert(db,'inventory_categories',{name:'ATK',group_id:group.id});insert(db,'inventory_units',{name:'Buah'});
 const dir=mkdtempSync(join(tmpdir(),'portal-aset-ui-'));
@@ -70,6 +73,66 @@ try {
   await dialog.getByRole('button',{name:'Tutup'}).click();
   const [download]=await Promise.all([manager.waitForEvent('download'),manager.getByRole('button',{name:'Unduh Cepat'}).click()]);
   assert(download.suggestedFilename().endsWith('.xlsx'));
+  // Aset impor tanpa waktu input asli mendapat waktu impor berformat teks PostgreSQL. Dibuat jauh di masa depan
+  // agar urutan lama (created_at mentah) pasti salah menaruhnya paling atas.
+  const legacyCode='BP.06.27.01.2019.001';
+  insert(db,'assets',{ownership:'REGULER',code:legacyCode,barcode:legacyCode,name:'Lemari impor',category_id:category.id,subcategory_id:one(db,"SELECT id FROM asset_subcategories WHERE code='27'").id,
+    acquired_on:'2019-01-10',acquisition_cost:1000000,life_months:48,status:'Tersedia',condition:'Baik',legacy_id:'gts-asset-ui-1',created_at:'2099-01-01 00:00:00+00'});
+  // Urutan "Terakhir diinput" tetap terbawa ke halaman berikutnya dan ekspor.
+  await manager.getByLabel('Urutan').selectOption({label:'Terakhir diinput'});
+  await manager.getByRole('button',{name:'Terapkan'}).click();
+  await manager.locator('[data-asset-page="asset-list"] th',{hasText:'Diinput'}).waitFor();
+  assert.match(await manager.evaluate(()=>location.hash),/sort=latest/);
+  assert.equal(await manager.getByLabel('Urutan').inputValue(),'latest');
+  assert.equal(await manager.locator('td[data-label="Asset Code"]').first().textContent(),one(db,'SELECT code FROM assets WHERE legacy_id IS NULL ORDER BY created_at DESC,code DESC LIMIT 1').code);
+  assert.match(await manager.locator('td[data-label="Diinput"]').first().textContent(),/\d{4}, \d{2}\.\d{2}$/);
+  assert.equal(await manager.locator('td[data-label="Asset Code"]').last().textContent(),legacyCode);
+  assert.equal(await manager.locator('td[data-label="Diinput"]').last().textContent(),'Tidak tercatat');
+  const [sorted]=await Promise.all([manager.waitForEvent('download'),manager.getByRole('button',{name:'Unduh Cepat'}).click()]);
+  assert(sorted.suggestedFilename().endsWith('.xlsx'));
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/desktop-aset.png',fullPage:true});
+  // Nama Pengguna diketik bebas: Tambah Aset menyesuaikan status, Edit Data Aset mencatat Penyerahan di History.
+  await manager.getByRole('button',{name:'Tambah Aset',exact:true}).click();
+  await dialog.getByLabel('Nama Pengguna').fill('Ruang Rapat');
+  assert.equal(await dialog.getByLabel('Status').inputValue(),'Digunakan');
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/tambah-aset.png'});
+  // Tanda strip berarti tanpa pengguna, sama dengan server: status kembali Tersedia dan aset tersimpan.
+  await dialog.getByLabel('Nama Pengguna').fill(' - ');
+  assert.equal(await dialog.getByLabel('Status').inputValue(),'Tersedia');
+  await dialog.getByLabel('Nama',{exact:true}).fill('Kursi tanpa pengguna');
+  await dialog.getByLabel('Kategori',{exact:true}).selectOption({label:'Aktiva lainnya'});
+  await dialog.getByLabel('Sub Kategori').selectOption({label:'Penyimpanan data'});
+  await submit();
+  const dashAsset=one(db,"SELECT status,employee_id,legacy_employee FROM assets WHERE name='Kursi tanpa pengguna'");
+  assert.deepEqual([dashAsset.status,dashAsset.employee_id,dashAsset.legacy_employee],['Tersedia',null,null]);
+  // Status Digunakan tanpa nama ditolak sebelum dikirim.
+  await manager.getByRole('button',{name:'Tambah Aset',exact:true}).click();
+  await dialog.getByLabel('Nama',{exact:true}).fill('Meja uji');
+  await dialog.getByLabel('Kategori',{exact:true}).selectOption({label:'Aktiva lainnya'});
+  await dialog.getByLabel('Sub Kategori').selectOption({label:'Penyimpanan data'});
+  await dialog.getByLabel('Nama Pengguna').fill('-');await dialog.getByLabel('Status').selectOption('Digunakan');
+  await dialog.getByRole('button',{name:'Simpan',exact:true}).click();
+  await dialog.locator('.form-error',{hasText:'Isi Nama Pengguna untuk aset Digunakan'}).waitFor();
+  assert.equal(one(db,"SELECT count(*) n FROM assets WHERE name='Meja uji'").n,0);
+  await dialog.getByRole('button',{name:'Batal'}).click();
+  const editedCode=await manager.locator('td[data-label="Asset Code"]').first().textContent();
+  await manager.getByRole('button',{name:'Edit',exact:true}).first().click();
+  await dialog.getByLabel('Nama Pengguna').fill('Ruang Rapat');
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/edit-aset.png'});
+  await submit();
+  await manager.locator('td[data-label="Pengguna"]',{hasText:'Ruang Rapat'}).first().waitFor();
+  assert.equal(one(db,'SELECT legacy_employee FROM assets WHERE code=?',editedCode).legacy_employee,'Ruang Rapat');
+  assert.equal(one(db,"SELECT notes FROM asset_events WHERE kind='Penyerahan'").notes,'Diubah lewat Edit Data Aset · Pengguna: — → Ruang Rapat');
+  // Nama pegawai yang sama setelah dinormalkan diberi penanda di saran; memilih salah satunya menautkan pegawai itu.
+  await manager.getByRole('button',{name:'Edit',exact:true}).first().click();
+  const holderOptions=await dialog.locator('datalist#asset-holder-names option').evaluateAll(list=>list.map(o=>o.value));
+  const ketutOptions=holderOptions.filter(v=>/^ketut\s+rai/i.test(v));
+  assert.equal(ketutOptions.length,2);
+  assert(ketutOptions.every(v=>v.includes(' · ')),'Pilihan nama kembar harus diberi penanda.');
+  await dialog.getByLabel('Nama Pengguna').fill(ketutOptions.find(v=>v.startsWith('Ketut  Rai')));
+  await submit();
+  await manager.locator('td[data-label="Pengguna"]',{hasText:'Ketut'}).first().waitFor();
+  assert.equal(one(db,'SELECT employee_id FROM assets WHERE code=?',editedCode).employee_id,ketut.id);
 
   await go(manager,'asset-scan');await manager.getByLabel('Kode / barcode aset').fill(asset.code);
   await manager.getByLabel('Kode / barcode aset').press('Enter');await manager.getByRole('heading',{name:'Aset ditemukan'}).waitFor();
@@ -86,6 +149,13 @@ try {
   assert(await dialog.getByLabel('Satuan').isDisabled());
   await dialog.getByLabel('Catatan').fill('Catatan sesudah mutasi');await submit();
   await manager.getByText('Catatan sesudah mutasi').waitFor();
+  insert(db,'inventory_items',{code:'0001',name:'Map impor',category_id:one(db,"SELECT id FROM inventory_categories WHERE name='ATK'").id,
+    unit_id:one(db,"SELECT id FROM inventory_units WHERE name='Buah'").id,legacy_id:'gts-item-ui-1',created_at:'2099-01-01 00:00:00+00'});
+  await go(manager,'inventory-list?sort=latest');
+  await manager.locator('[data-asset-page="inventory-list"] th',{hasText:'Diinput'}).waitFor();
+  assert.equal(await manager.locator('td[data-label="Nama Barang"]').first().textContent(),'Pensil uji');
+  assert.equal(await manager.locator('td[data-label="Nama Barang"]').last().textContent(),'Map impor');
+  assert.equal(await manager.locator('[data-asset-page="inventory-list"] td[data-label="Diinput"]').last().textContent(),'Tidak tercatat');
   await go(manager,'inventory-recap');
   await manager.locator('[data-asset-page="inventory-recap"] td[data-label="Nama Barang"]').filter({hasText:'Pensil uji'}).waitFor();
   await go(manager,'asset-reports');await manager.getByRole('button',{name:'Cetak / PDF'}).click();
@@ -96,6 +166,10 @@ try {
   await go(mobile,'asset-list');assert.equal(await mobile.locator('#main').getByText('Harga Perolehan',{exact:true}).count(),0);
   assert.equal(await mobile.getByRole('button',{name:'Tambah Aset',exact:true}).count(),0);
   assert(await mobile.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth),'Lebar tabel melampaui layar HP.');
+  await go(mobile,'asset-list?sort=latest');
+  assert(await mobile.locator('td[data-label="Diinput"]').first().isVisible());
+  assert(await mobile.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth),'Lebar tabel urutan terakhir diinput melampaui layar HP.');
+  if(process.env.ASSET_UI_SHOTS)await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-aset.png',fullPage:true});
   await go(mobile,'asset-scan');
   // Feed an actual QR into a synthetic local camera stream; exercise the same decoder used by phones.
   await mobile.evaluate(async image=>{
