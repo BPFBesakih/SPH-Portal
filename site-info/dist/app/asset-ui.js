@@ -1,0 +1,63 @@
+import {api, refresh} from './api.js';
+import {esc, icon, toast, localToday, number, dialog} from './ui.js';
+import {createXlsx} from './xlsx-export.js';
+
+export const today = localToday;
+export const monthNow = () => today().slice(0,7);
+export const money = value => value == null ? '—' : 'Rp '+number(value);
+export const display = value => esc(value == null || value === '' ? '—' : value);
+export function query(params) {
+  const result = new URLSearchParams();
+  for (const [key,value] of Object.entries(params)) if (value != null && value !== '') result.set(key,value);
+  return result.toString();
+}
+export const read = (path,params={}) => api(path+'?'+query(params));
+export const href = (route,params={}) => '#'+route+(query(params) ? '?'+query(params) : '');
+export function navigate(route,params={}) {
+  const hash=href(route,params);
+  if(location.hash===hash) refresh(); else location.hash=hash;
+}
+export const changed = (message) => { toast(message); refresh(); };
+export function link(label,route,params={},ico='arrow',kind='outlined') {
+  return `<a class="button ${kind}" href="${esc(href(route,params))}">${icon(ico)}<span>${esc(label)}</span></a>`;
+}
+export function action(label,task,id='',ico='plus',kind='outlined') {
+  return `<button type="button" class="button ${kind}" data-as-action="${esc(task)}" data-id="${esc(id)}">${icon(ico)}<span>${esc(label)}</span></button>`;
+}
+export const heading = (title,description,actions='') => `<header class="page-heading"><div><h1>${esc(title)}</h1>${description?`<p>${esc(description)}</p>`:''}</div><div class="actions">${actions}</div></header>`;
+export const section = (title,body,tools='') => `<section class="card">${title || tools ? `<header class="card-header"><h2>${esc(title)}</h2><div class="actions">${tools}</div></header>`:''}${body}</section>`;
+export function stat(label,value,ico,route,params={}) {
+  return `<a class="stat-card asset-stat" href="${esc(href(route,params))}"><span class="stat-top">${esc(label)}<span class="stat-icon">${icon(ico)}</span></span><strong class="stat-value">${esc(value)}</strong></a>`;
+}
+export const pill = value => `<span class="badge ${['Baik','Tersedia','Digunakan','Disetujui','Masuk','Aktif'].includes(value)?'positive':['Hilang','Rusak Berat','Ditolak','Dihapuskan'].includes(value)?'negative':['Perbaikan','Rusak Ringan','Menunggu persetujuan','Menipis'].includes(value)?'warm':'neutral'}">${esc(value)}</span>`;
+// A cell renderer returns trusted markup. Column values use escaping by default.
+export function table(columns,rows,empty='Belum ada data.',className='') {
+  if (!rows.length) return `<p class="asset-empty">${esc(empty)}</p>`;
+  return `<div class="table-wrap asset-table ${className}" tabindex="0" aria-label="Tabel, geser untuk melihat semua kolom"><table><thead><tr>${columns.map(c=>`<th scope="col">${esc(c.title)}</th>`).join('')}</tr></thead><tbody>${rows.map((r,i)=>`<tr>${columns.map(c=>`<td data-label="${esc(c.title)}" class="${c.compact===false?'asset-desktop-cell':''}">${c.render?c.render(r,i):display(r[c.key])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+export const col = (title,key,render,compact=true) => ({title,key,render,compact});
+export function pager(ctx,count,size=25) {
+  const page=Number(ctx.params.page)||1, button=(label,target,disabled)=>disabled?`<button class="chip" disabled>${label}</button>`:`<a class="chip" href="${esc(href(ctx.route,{...ctx.params,page:target}))}">${label}</a>`;
+  return `<div class="table-footer"><span>${count?`${number((page-1)*size+1)}–${number(Math.min(page*size,count))} dari ${number(count)}`:'0 catatan'}</span><div class="actions">${button('Sebelumnya',page-1,page<=1)}${button('Berikutnya',page+1,page*size>=count)}</div></div>`;
+}
+export function input(label,name,value='',type='text',attrs='') {
+  return `<label class="field"><span>${esc(label)}</span><input type="${type}" name="${esc(name)}" value="${esc(value)}" ${attrs}></label>`;
+}
+export const textarea = (label,name,value='',attrs='') => `<label class="field full"><span>${esc(label)}</span><textarea name="${esc(name)}" ${attrs}>${esc(value)}</textarea></label>`;
+export function opts(items,value='',blank='Pilih…') {
+  const option=(id,label)=>`<option value="${esc(id)}" ${String(id)===String(value??'')?'selected':''}>${esc(label)}</option>`;
+  return (blank==null?'':option('',blank))+items.map(i=>typeof i==='string'?option(i,i):option(i.id,i.name)).join('');
+}
+export const select = (label,name,items,value='',blank='Pilih…',attrs='') => `<label class="field"><span>${esc(label)}</span><select name="${esc(name)}" aria-label="${esc(label)}" ${attrs}>${opts(items,value,blank)}</select></label>`;
+export const filterForm = (fields,route,details='') => `<form class="asset-filters" data-asset-filter><div class="asset-filter-row">${fields}<button class="button primary" type="submit">${icon('search')} Terapkan</button><a href="#${esc(route)}" class="button text">Reset</a></div>${details?`<details><summary>${icon('filter')} Saringan lainnya</summary><div class="asset-filter-row">${details}</div></details>`:''}</form>`;
+export function downloadExcel(name,columns,rows,signature=false) {
+  const sheets=[{name:name.slice(0,31),columns:columns.map(([header,key,kind='text'])=>({header,key,kind,width:Math.max(15,header.length+3)})),rows}];
+  if(signature) sheets.push({name:'Pengesahan',columns:[{header:'Laporan',key:'report',width:30},{header:'Tanggal',key:'date',kind:'date'},{header:'Disusun oleh',key:'prepared',width:28},{header:'Diperiksa oleh',key:'checked',width:28},{header:'Disahkan oleh',key:'approved',width:28}],rows:[{report:name,date:today()}]});
+  const url=URL.createObjectURL(createXlsx(sheets)), a=document.createElement('a');
+  a.href=url;a.download=name+'.xlsx';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+export function printPreview(title,body) {
+  const modal=dialog(title,`<div class="asset-print-body">${body}</div><div class="form-actions"><button class="button primary" type="button" data-print>${icon('document')} Cetak</button></div>`,{wide:true});
+  modal.classList.add('asset-print-dialog');
+  modal.querySelector('[data-print]').addEventListener('click',()=>window.print());
+}

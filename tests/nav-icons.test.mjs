@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {assetNavGroups} from '../public/assets.js';
 import {icon} from '../public/ui.js';
 
 const source=name=>readFile(new URL(`../public/${name}`,import.meta.url),'utf8');
@@ -16,6 +17,7 @@ async function menus(){
     common:entries(slice(app,'const commonNav=','];')),
     admin:entries(slice(app,'const adminNav=','];')),
     modules:{
+      ...Object.fromEntries(assetNavGroups.map(([name,links])=>['aset-'+name,links.map(([route,label,icon])=>({route,label,icon}))])),
       hr:entries(slice(navs,'hr:[','security:[')),
       security:entries(slice(navs,'security:[','purchasing:')),
       purchasing:entries(slice(await source('purchasing.js'),'purchasingNav=[','];')),
@@ -36,7 +38,7 @@ test('ikon menu dan modul benar-benar ada (bukan ikon cadangan)',async()=>{
 
 test('satu sidebar tidak memakai ikon yang sama untuk dua menu',async()=>{
   const {workspace,common,admin,modules}=await menus();
-  assert.equal(workspace.length,6);
+  assert.equal(workspace.length,7);
   for(const [key,nav] of Object.entries(modules)){
     const seen=new Map(),dupes=[];
     for(const m of [...workspace,...common,...nav,...admin]){
@@ -51,5 +53,5 @@ test('panduan memakai ikon modul yang sama dengan pemilih modul',async()=>{
   const guide=slice(await source('help-guide.js'),'const MODULE_ICONS={','};');
   const icons=Object.fromEntries([...guide.matchAll(/([a-z]+):'([a-z]+)'/g)].map(([,key,ico])=>[key,ico]));
   const byLabel=Object.fromEntries(workspace.map(m=>[m.label,m.icon]));
-  assert.deepEqual(icons,{hr:byLabel['Modul SDM'],security:byLabel['Modul Keamanan'],purchasing:byLabel['Modul Pengadaan'],merchandise:byLabel['Modul Bisnis'],visits:byLabel['Modul Kunjungan'],humas:byLabel['Modul Humas']});
+  assert.deepEqual(icons,{hr:byLabel['Modul SDM'],security:byLabel['Modul Keamanan'],purchasing:byLabel['Modul Pengadaan'],merchandise:byLabel['Modul Bisnis'],visits:byLabel['Modul Kunjungan'],humas:byLabel['Modul Humas'],assets:byLabel['Modul Aset']});
 });

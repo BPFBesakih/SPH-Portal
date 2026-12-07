@@ -46,8 +46,9 @@ test('malformed scoring context is retryable instead of silently dropping config
  }
 });
 test('submit receipt keeps only confirmation fields',async()=>{
- const response=await handleGuideForm(request('submit',{evaluations:[{evaluationId:id}]}),env,async()=>Response.json({ok:true,result:{serverTime:'x',accepted:[{evaluationId:id,duplicate:false,row:12},{evaluationId:'bukan'}],rejected:[{evaluationId:id,errors:['jeda'],terlaluCepat:true,internal:'must-not-leak'}]}}));
- const data=await response.json();assert.deepEqual(data.accepted,[{evaluationId:id,synced:true,duplicate:false}]);assert.equal(data.rejected[0].terlaluCepat,true);assert(!JSON.stringify(data).includes('must-not-leak'));
+ const oldId='0b8f7f5e-5d0c-4c1e-9a45-1f1e7a8b9c0e';
+ const response=await handleGuideForm(request('submit',{evaluations:[{evaluationId:id},{evaluationId:oldId}]}),env,async()=>Response.json({ok:true,result:{serverTime:'x',accepted:[{evaluationId:id,duplicate:true,etika:3,row:'must-not-leak'},{evaluationId:oldId,duplicate:false},{evaluationId:'bukan'}],rejected:[{evaluationId:id,errors:['jeda'],terlaluCepat:true,internal:'must-not-leak'}]}}));
+ const data=await response.json();assert.deepEqual(data.accepted,[{evaluationId:id,synced:true,duplicate:true,etika:3},{evaluationId:oldId,synced:true,duplicate:false}]);assert.equal(data.rejected[0].terlaluCepat,true);assert(!JSON.stringify(data).includes('must-not-leak'));
 });
 test('cross-origin, cross-site, wrong method, path, type and token never reach the function',async()=>{
  assert.equal((await handleGuideForm(request('context',{},{Origin:'https://attacker.test'}),env,fail)).status,403);

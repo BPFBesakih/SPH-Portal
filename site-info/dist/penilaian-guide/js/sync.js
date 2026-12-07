@@ -148,7 +148,7 @@
     return hasil;
   }
 
-  /** true bila penilaian berasal dari formulir 2.3 (Etika −10…+10). */
+  /** true bila penilaian berasal dari formulir 2.3+ (Etika; sejak 2.5.0 hanya 0…−10). */
   const pakaiEtika = item => { const c = item.criteria || {}; return typeof c.seragam === 'string' && typeof c.etika === 'number'; };
 
   /**
@@ -213,14 +213,16 @@
     const c = item.criteria || {};
     // Formulir 2.3 mengirim Etika; penilaian 2.2 (teguran) dan cara lama yang masih
     // tertahan di HP tetap dikirim dalam bentuk lamanya dan dipetakan portal.
+    // Server menolak Etika plus sejak 6 Desember 2026. Plus yang masih di antrean (dibuat
+    // versi sebelum 2.5.0) dikirim sebagai 0 supaya tidak tertahan selamanya.
     const criteria = pakaiEtika(item)
-      ? { idCard: !!c.idCard, seragam: c.seragam, etika: App.batasEtika(c.etika),
+      ? { idCard: !!c.idCard, seragam: c.seragam, etika: App.etikaKiriman(c.etika),
           berat: c.berat || null, apresiasi: c.apresiasi || null }
       : typeof c.seragam === 'string'
       ? { idCard: !!c.idCard, seragam: c.seragam, teguran: Array.isArray(c.teguran) ? c.teguran.slice(0, 2) : [],
           berat: c.berat || null, apresiasi: c.apresiasi || null }
       : { idCard: !!c.idCard, uniform: App.nilaiUniform(c.uniform),
-          etika: App.batasEtika(c.etika, App.ETIKA_LAMA) };
+          etika: App.etikaKiriman(c.etika, App.ETIKA_LAMA) };
     const p = {
       evaluationId: item.evaluationId,
       guideId: item.guideId,
@@ -292,9 +294,9 @@
         const t0 = Date.now();
         // Penilaian dan catatan review/komplain berbagi kiriman; kunci yang kosong tidak dikirim
         // (server lama mewajibkan `evaluations` berisi, dan memang tidak pernah menerima `laporan`).
-        const nilai = batch.filter(it => !pakaiLaporan(it)), catatan = batch.filter(pakaiLaporan);
+        const nilai = batch.filter(it => !pakaiLaporan(it)).map(payloadDari), catatan = batch.filter(pakaiLaporan);
         const body = { token: link.token };
-        if (nilai.length) body.evaluations = nilai.map(payloadDari);
+        if (nilai.length) body.evaluations = nilai;
         if (catatan.length) body.laporan = catatan.map(payloadLaporan);
         let res;
         try {
@@ -328,14 +330,24 @@
           continue;
         }
 
-        const diterima = new Set((data && Array.isArray(data.accepted) ? data.accepted : [])
-          .filter(a => a && a.evaluationId).map(a => a.evaluationId));
+        const diterima = new Map((data && Array.isArray(data.accepted) ? data.accepted : [])
+          .filter(a => a && a.evaluationId).map(a => [a.evaluationId, a]));
         const ditolakPeta = new Map((data && Array.isArray(data.rejected) ? data.rejected : [])
           .filter(r => r && r.evaluationId).map(r => [r.evaluationId, r]));
+        const etikaTerkirim = new Map(nilai.map(it => [it.evaluationId, it.criteria.etika]));
         for (const it of batch) {
           // ✅ hanya bila evaluationId ini benar-benar ada di `accepted` (ATR-NL-09).
-          if (diterima.has(it.evaluationId)) {
-            await DB.markSynced(it.evaluationId); sent++;
+          const a = diterima.get(it.evaluationId);
+          if (a) {
+            const kiriman = etikaTerkirim.get(it.evaluationId);
+            let etika;
+            if (Number.isInteger(kiriman)) {
+              // Server lama belum mengembalikan Etika. Kiriman ulang bisa menunjuk
+              // ke nilai lama yang berbeda, jadi gunakan isi kiriman hanya bila baru.
+              etika = Number.isInteger(a.etika) ? a.etika : a.duplicate === false ? kiriman : undefined;
+            }
+            await DB.markSynced(it.evaluationId, etika === it.criteria?.etika ? undefined : etika);
+            sent++;
             continue;
           }
           const r = ditolakPeta.get(it.evaluationId);

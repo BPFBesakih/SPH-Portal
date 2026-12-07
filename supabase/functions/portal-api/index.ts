@@ -4,7 +4,7 @@ import postgres from 'npm:postgres@3.4.7';
 import {createHash,randomUUID} from 'node:crypto';
 import {AppError,assert,one,run,audit,now} from '../_shared/portal/db.mjs';
 import {createIdentity} from '../_shared/portal/identity.mjs';
-import {createDriveStorage} from '../_shared/portal/drive.mjs';
+import {createDriveStorage,driveModuleForOperation} from '../_shared/portal/drive.mjs';
 import {routeOperation} from '../_shared/portal/router.mjs';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -72,7 +72,7 @@ export default {
   const requestId=randomUUID();let identity,storage,workCompleted=false;
   try{
    assert(req.method==='POST','Metode tidak diizinkan.',405);
-   const b=await readBody(req),env=Deno.env.toObject();identity=createIdentity(env);storage=createDriveStorage(env,undefined,{module:b.action==='quick-report'?'patroli':undefined});
+   const b=await readBody(req),env=Deno.env.toObject();identity=createIdentity(env);storage=createDriveStorage(env,undefined,{module:b.action==='quick-report'?'patroli':b.path==='assets/events'?driveModuleForOperation(b.path):undefined});
    const client=database(env);
    if(b.action==='quick-report'){
     assert(['context','submit'].includes(b.operation)&&b.body&&typeof b.body==='object'&&!Array.isArray(b.body),'Permintaan tidak valid.',400);
@@ -95,14 +95,17 @@ export default {
    const verified=await identity.verify(b.access_token);assert(uuid.test(verified?.id),'Sesi berakhir. Silakan masuk kembali.',401);
    const claims=JSON.parse(atob(b.access_token.split('.')[1].replaceAll('-','+').replaceAll('_','/')));assert(claims.sub===verified.id&&uuid.test(claims.session_id),'Sesi berakhir. Silakan masuk kembali.',401);
    const result=await transaction(client,identity,storage,async db=>{
-    if(b.method==='GET'&&b.path==='merchandise/stock-export')await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    if(b.method==='GET'&&(b.path==='merchandise/stock-export'||b.path==='assets/reports'||b.path==='assets/depreciation'||b.path?.startsWith('inventory/')))await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     const user=await one(db,"SELECT * FROM users WHERE id=? AND status='ACTIVE'",verified.id);assert(user,'Akun tidak aktif.',401);user.request_id=requestId;
     const session=await one(db,'SELECT id FROM portal_auth_private.web_sessions WHERE token_hash=? AND user_id=? AND auth_session_id=? AND revoked_at IS NULL AND expires_at>clock_timestamp() AND lease_hash=? AND lease_until>clock_timestamp() AND version=?',b.session_hash,user.id,claims.session_id,b.lease_hash,b.session_version);
     assert(session,'Sesi berakhir. Silakan masuk kembali.',401);
     assert(!user.employee_id||(await one(db,'SELECT is_active FROM employees WHERE id=?',user.employee_id))?.is_active===1,'Profil pegawai tidak aktif.',401);
     assert(typeof b.query==='string'&&b.query.length<=2048&&b.body&&typeof b.body==='object'&&!Array.isArray(b.body),'Permintaan tidak valid.',400);
-    const result=await routeOperation({db,user,path:b.path,method:b.method,body:b.body,query:b.query});workCompleted=true;return result;
+    const result=await routeOperation({db,user,path:b.path,method:b.method,body:b.body,query:b.query});
+    if(b.path==='assets/events')await storage.finalize();
+    return result;
    },b.method!=='GET');
+   workCompleted=true;
    return Response.json({ok:true,result},{headers:{'Cache-Control':'no-store','X-SPH-Modules-Revision':'20261016.1'}});
   }catch(error){
    if(!workCompleted){await storage?.rollback();await identity?.rollback();}

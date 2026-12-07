@@ -72,7 +72,8 @@ export async function handleGuideForm(request,env,fetchImpl=globalThis.fetch.bin
   }
   if(!Array.isArray(r.accepted)||!Array.isArray(r.rejected))throw new Error('Invalid receipt');
   return respond({serverTime:r.serverTime,
-   accepted:r.accepted.filter(a=>uuid.test(a?.evaluationId)).map(a=>({evaluationId:a.evaluationId,synced:true,duplicate:a.duplicate===true})),
+    accepted:r.accepted.filter(a=>uuid.test(a?.evaluationId)).map(a=>({evaluationId:a.evaluationId,synced:true,duplicate:a.duplicate===true,
+     ...(Number.isInteger(a.etika)&&Math.abs(a.etika)<=10?{etika:a.etika}:{})})),
    rejected:r.rejected.map(x=>({evaluationId:uuid.test(x?.evaluationId)?x.evaluationId:null,errors:Array.isArray(x?.errors)?x.errors.map(e=>String(e).slice(0,500)).slice(0,5):['Ditolak'],...(x?.terlaluCepat?{terlaluCepat:true,sudahDinilai:true}:{})}))});
  }catch{return respond({error:'Kiriman belum dapat dikonfirmasi. HP akan mencoba lagi.'},503);}
 }

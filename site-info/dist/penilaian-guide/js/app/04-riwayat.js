@@ -16,7 +16,7 @@
 
   const App = window.App;
   const { $, fmtTime, esc, jamLokal, nilaiUniform, labelUniform, caraBaru, caraTeguran, etikaDari, tandaEtika,
-          ringkasKriteria, SERAGAM_LABEL, kritKosong } = App;
+          ringkasKriteria, SERAGAM_LABEL, kritKosong, ETIKA_MAKS } = App;
 
   /**
    * Tiga keadaan, bukan dua:
@@ -175,9 +175,11 @@
     // Koreksi selalu memakai formulir 2.3. Cara lama dibuka dengan pemetaannya (Uniform −1
     // = tidak berseragam, selain itu lengkap; Etika apa adanya); formulir 2.2 membawa
     // tegurannya sebagai Etika −1 per teguran — sama dengan cara portal menghitungnya.
+    // Koreksi adalah kiriman baru, jadi Etika plus dari penilaian lama dibuka sebagai 0 (2.5.0).
+    const etika = Math.min(ETIKA_MAKS, etikaDari(c));
     const crit = caraBaru(c)
-      ? { ...kritKosong(), idCard: !!c.idCard, seragam: c.seragam, etika: etikaDari(c), berat: c.berat || '', apresiasi: c.apresiasi || '' }
-      : { ...kritKosong(), idCard: !!c.idCard, seragam: nilaiUniform(c.uniform) >= 1 ? 'lengkap' : 'tidak', etika: etikaDari(c) };
+      ? { ...kritKosong(), idCard: !!c.idCard, seragam: c.seragam, etika, berat: c.berat || '', apresiasi: c.apresiasi || '' }
+      : { ...kritKosong(), idCard: !!c.idCard, seragam: nilaiUniform(c.uniform) >= 1 ? 'lengkap' : 'tidak', etika };
     App.state.form = { pos: Number(asal.pos), guide: g, crit, catatan: asal.catatan || '', lanjutJeda: null };
     App.tampilkanPos();
     $('#guideInput').value = g.guideName;

@@ -14,7 +14,7 @@
 
   const App = window.App;
   const { $, $$, uuid, fmtTime, esc, jamLokal, ETIKA_MIN, ETIKA_MAKS, ETIKA_LAMA, PETUGAS_JAM,
-          batasEtika, tandaEtika, ringkasKriteria, kritKosong } = App;
+          batasEtika, etikaKiriman, tandaEtika, ringkasKriteria, kritKosong } = App;
 
   /**
    * Daftar bawaan = contoh di usulan rumus, sama dengan isi awal migrasi portal.
@@ -165,10 +165,11 @@
       const form = App.state.form;
       // Draf versi sebelumnya: cara lama (Uniform/Etika −5…+5) hanya membawa ID-Card dan
       // Etika; formulir 2.2 membawa teguran yang diubah menjadi Etika −1 per teguran.
+      // Draf adalah penilaian baru, jadi Etika plus dari versi sebelum 2.5.0 dibuka sebagai 0.
       const lama = d.crit || {};
-      const etika = lama.uniform === undefined && typeof lama.etika === 'number' ? batasEtika(lama.etika)
+      const etika = lama.uniform === undefined && typeof lama.etika === 'number' ? etikaKiriman(lama.etika)
         : Array.isArray(lama.teguran) ? (-lama.teguran.length || 0)
-        : batasEtika(lama.etika, ETIKA_LAMA);
+        : etikaKiriman(lama.etika, ETIKA_LAMA);
       const crit = { ...kritKosong(), idCard: typeof lama.idCard === 'boolean' ? lama.idCard : null,
                      seragam: ['lengkap', 'kurang', 'tidak'].includes(lama.seragam) ? lama.seragam : null, etika,
                      berat: typeof lama.berat === 'string' ? lama.berat : '', apresiasi: typeof lama.apresiasi === 'string' ? lama.apresiasi : '' };
@@ -191,7 +192,7 @@
     return tandaEtika(batasEtika(v));
   }
 
-  /** Ubah Etika formulir dengan tombol − / +, tetap di dalam −10 … +10. */
+  /** Ubah Etika formulir dengan tombol − / +, tetap di dalam 0 … −10 (tidak ada plus sejak 2.5.0). */
   App.ubahEtika = function ubahEtika(langkah) {
     const c = App.state.form.crit;
     c.etika = Math.min(ETIKA_MAKS, Math.max(ETIKA_MIN, batasEtika(c.etika) + Number(langkah)));
@@ -215,7 +216,9 @@
         el.classList.toggle('unset', c.seragam === null);
         el.querySelectorAll('.seg').forEach(b => b.classList.toggle('on', b.dataset.val === c.seragam));
       } else if (k === 'etika') {
-        // 0 sudah jawaban sah (standar), jadi Etika tidak pernah "belum diisi".
+        // 0 sudah jawaban sah (standar), jadi Etika tidak pernah "belum diisi". Isian dari
+        // jalur mana pun tidak pernah plus, supaya angka di layar sama dengan yang dikirim.
+        if (batasEtika(c.etika) > ETIKA_MAKS) c.etika = ETIKA_MAKS;
         const n = batasEtika(c.etika);
         const angka = $('#etikaNilai');
         if (angka) {
@@ -227,9 +230,9 @@
         const kurang = el.querySelector('[data-step="-1"]'), tambah = el.querySelector('[data-step="1"]');
         if (kurang) kurang.toggleAttribute('disabled', n <= ETIKA_MIN);
         if (tambah) tambah.toggleAttribute('disabled', n >= ETIKA_MAKS);
-        // Patokan: 0 = standar, minus hanya perilaku yang perlu ditegur, plus hanya yang
-        // menonjol. Baris yang sesuai angka sekarang disorot supaya terbaca saat menekan.
-        const arah = n < 0 ? 'minus' : n > 0 ? 'plus' : 'nol';
+        // Patokan: 0 = standar, minus hanya perilaku yang perlu ditegur; tidak ada plus.
+        // Baris yang sesuai angka sekarang disorot supaya terbaca saat menekan.
+        const arah = n < 0 ? 'minus' : 'nol';
         el.querySelectorAll('[data-patokan]').forEach(li => li.classList.toggle('aktif', li.dataset.patokan === arah));
         // Seragam dan ID-Card sudah dipotong sendiri: Etika minus untuk hal yang sama
         // berarti hukuman ganda. Hanya pengingat; perilaku lain tetap boleh ditegur.
@@ -387,7 +390,7 @@
       criteria: {
         idCard: !!crit.idCard,
         seragam: crit.seragam,
-        etika: batasEtika(crit.etika),
+        etika: etikaKiriman(crit.etika),
         berat: crit.berat || '',
         apresiasi: crit.apresiasi || '',
       },

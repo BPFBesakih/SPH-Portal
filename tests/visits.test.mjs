@@ -7,7 +7,7 @@ import {seedPermissions,hashPasswordSync,grants} from '../lib/auth.mjs';
 import {visitRoutes,isVisitSheetAction} from '../lib/visits.mjs';
 import {takeGuideFormIpSlot,admitGuideForm,checkGuideItem,guideFormLimits} from '../lib/guide-form.mjs';
 import {ingestGuideEvaluations,visitOverview,witaDate,shiftDate,monthLastDay,visitRules} from '../lib/visit-data.mjs';
-import {scoringRules} from '../lib/visit-scoring.mjs';
+import {scoringRules,etikaPlusDitolak} from '../lib/visit-scoring.mjs';
 import {runVisitSheetSync,checkVisitSheetConnection,visitSheetHeader} from '../lib/visit-sheets.mjs';
 import {createFakeGoogle} from '../scripts/fake-google-sheets.mjs';
 import {createApp} from '../server.mjs';
@@ -34,7 +34,10 @@ const clean=i=>{
   const c=i.criteria,criteria=c.seragam!==undefined?{idCard:c.idCard,seragam:c.seragam,teguran:c.teguran||[],etika:Number.isInteger(c.etika)?c.etika:null,berat:c.berat||null,apresiasi:c.apresiasi||null}:{idCard:c.idCard,uniform:c.uniform,etika:c.etika??0};
   return {evaluationId:i.evaluationId,guideId:i.guideId,guideName:i.guideName,pos:i.pos,timestamp:i.timestamp,criteria,catatan:i.catatan||'',...(i.koreksiDari?{koreksiDari:i.koreksiDari}:{}),...(i.petugasId?{petugasId:i.petugasId}:{})};
 };
-// Isian cara baru. Formulir 2.3 mengirim etika (−10..+10); tanpa etika = formulir 2.2 (teguran).
+// Isian cara baru. Formulir 2.3 mengirim etika (−10..0 sejak 6 Desember 2026; data lama bisa
+// sampai +10); tanpa etika = formulir 2.2 (teguran). evaluation() bawaan berbentuk cara lama dengan
+// Etika +1 seperti data lama: dipakai langsung ke ingest. Kiriman lewat formulir memakai kirimNol.
+const kirimNol=(pos=1,extra={})=>evaluation(pos,{criteria:{uniform:2,idCard:true,etika:0},...extra});
 const fakta=(extra={})=>({idCard:true,seragam:'lengkap',teguran:[],berat:null,apresiasi:null,...extra});
 const evaluation=(pos=1,extra={})=>({evaluationId:crypto.randomUUID(),guideId:'G-001',guideName:'Nama dari HP',pos,timestamp:iso(-30),criteria:{uniform:2,idCard:true,etika:1},catatan:'',...extra});
 const at=(ms,extra={})=>evaluation(extra.pos||1,{timestamp:new Date(ms).toISOString(),...extra});
@@ -76,7 +79,7 @@ test('pos links: one active per pos, private copy on demand, rotate and revoke a
 test('guide form admission checks token, pos, shape and both rate limits',t=>{
   const f=fixture(t),link=f.route(f.users.manager,'links','POST',{action:'create',pos:3});
   for(const token of [undefined,'','z'.repeat(64),'b'.repeat(64)])assert.throws(()=>admitGuideForm(f.db,'context',{token}),e=>e.status===404);
-  const good=evaluation(3),wrongPos=evaluation(1),bad=evaluation(3,{evaluationId:'bukan-uuid'}),legacy=evaluation(3,{criteria:{uniform:0,idCard:true}});
+  const good=kirimNol(3),wrongPos=kirimNol(1),bad=kirimNol(3,{evaluationId:'bukan-uuid'}),legacy=evaluation(3,{criteria:{uniform:0,idCard:true}});
   const admitted=admitGuideForm(f.db,'submit',{token:link.token,evaluations:[good,wrongPos,bad,legacy,good]});
   assert.equal(admitted.items.length,1);assert.equal(admitted.items[0].evaluationId,good.evaluationId);
   assert.equal(admitted.rejected.length,4);assert.match(admitted.rejected[0].errors.join(),/pos tautan \(Pos 3\)/);assert.match(admitted.rejected[3].errors.join(),/ganda/);
@@ -244,11 +247,13 @@ test('isian cara baru diperiksa: jenis temuan, catatan wajib, petugas terdaftar,
   assert.deepEqual(checkGuideItem(item(fakta({berat:'Bukan Kode!'})),1),['criteria.berat tidak valid']);
   assert.deepEqual(checkGuideItem(item(fakta(),{petugasId:'x'}),1),['petugasId tidak valid']);
   assert.deepEqual(checkGuideItem(item(fakta()),1),[]);assert.deepEqual(checkGuideItem(item({uniform:1,idCard:true,etika:0}),1),[],'cara lama tetap diterima');
-  // Etika formulir 2.3: bilangan bulat −10..+10, tidak bersama teguran. Cara lama tetap −5..+5.
-  for(const etika of [-10,0,10])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),[],`Etika ${etika}`);
-  for(const etika of [-11,11,1.5,'2'])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),['criteria.etika harus bilangan bulat -10 sampai 10'],`Etika ${etika}`);
+  // Etika formulir 2.3: bilangan bulat −10..0 (plus ditolak sejak 6 Desember 2026), tidak bersama
+  // teguran. Cara lama −5..0.
+  for(const etika of [-10,0])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),[],`Etika ${etika}`);
+  for(const etika of [1,10])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),[etikaPlusDitolak],`Etika ${etika}`);
+  for(const etika of [-11,11,1.5,'2'])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),['criteria.etika harus bilangan bulat -10 sampai 0'],`Etika ${etika}`);
   assert.deepEqual(checkGuideItem(item(fakta({etika:-1,teguran:['antrean']})),1),['criteria.etika dan criteria.teguran tidak boleh diisi bersamaan']);
-  assert.match(checkGuideItem(item({uniform:1,idCard:true,etika:6}),1).join(),/-5 sampai 5/);
+  assert.match(checkGuideItem(item({uniform:1,idCard:true,etika:6}),1).join(),/-5 sampai 0/);
   const admitted=admitGuideForm(f.db,'submit',{token:link.token,evaluations:[item(fakta({teguran:['antrean']}),{petugasId:crypto.randomUUID().toUpperCase()}),item(fakta({etika:-7}))]});
   assert.deepEqual(admitted.items[0].criteria,{idCard:true,seragam:'lengkap',teguran:['antrean'],etika:null,berat:null,apresiasi:null});assert(admitted.items[0].petugasId);
   assert.deepEqual(admitted.items[1].criteria,{idCard:true,seragam:'lengkap',teguran:[],etika:-7,berat:null,apresiasi:null});
@@ -551,20 +556,22 @@ test('public form over HTTP: context from Data Guide, receipts, outcome log with
   assert.match(context.penilaian.petunjuk.idCard,/Terpasang/);assert.equal(JSON.stringify(context.penilaian).includes('pot_'),false);
   assert.deepEqual(context.penilaian.etika,{min:-10,max:10},'tanda bahwa server menyimpan Etika formulir 2.3');
   const page=await fetch(`${s.origin}/penilaian-guide/`);assert.equal(page.headers.get('referrer-policy'),'no-referrer');assert.match(page.headers.get('x-robots-tag'),/noindex/);
-  const good=evaluation(1),unknown=evaluation(1,{guideId:'G-999'}),wrong=evaluation(3);
+  const good=kirimNol(1),unknown=kirimNol(1,{guideId:'G-999'}),wrong=kirimNol(3);
   let r=await s.form('submit',{token:link.token,evaluations:[good,unknown,wrong]});assert.equal(r.status,200);let receipt=await r.json();
-  assert.deepEqual(receipt.accepted,[{evaluationId:good.evaluationId,synced:true,duplicate:false}]);assert.equal(receipt.rejected.length,2);assert(!JSON.stringify(receipt).includes('"reason"'));
+  assert.deepEqual(receipt.accepted,[{evaluationId:good.evaluationId,synced:true,duplicate:false,etika:0}]);assert.equal(receipt.rejected.length,2);assert(!JSON.stringify(receipt).includes('"reason"'));
   await Promise.all([...s.app.sheetTasks]);assert.deepEqual(sheetIds(s.google,witaDate(Date.parse(good.timestamp)).slice(0,7)),[good.evaluationId],'tersalin di latar belakang');
   r=await s.form('submit',{token:link.token,evaluations:[good]});receipt=await r.json();assert.equal(receipt.accepted[0].duplicate,true);
   // Formulir cara baru lewat HTTP: diterima bersama kiriman cara lama dari HP lain.
   const fresh=evaluation(1,{guideId:'G-003',criteria:fakta({teguran:['antrean']})});
   receipt=await (await s.form('submit',{token:link.token,evaluations:[fresh]})).json();assert.equal(receipt.accepted[0].evaluationId,fresh.evaluationId);
   assert.equal(one(s.db,'SELECT versi FROM visit_evaluations WHERE id=?',fresh.evaluationId).versi,2);
-  // Formulir 2.3 lewat HTTP: Etika −10..+10 disimpan apa adanya; di luar rentang ditolak.
-  const etika=evaluation(1,{guideId:'G-004',criteria:fakta({etika:9})}),tooHigh=evaluation(1,{guideId:'G-005',criteria:fakta({etika:11})});
-  receipt=await (await s.form('submit',{token:link.token,evaluations:[etika,tooHigh]})).json();
-  assert.deepEqual(receipt.accepted.map(a=>a.evaluationId),[etika.evaluationId]);assert.equal(receipt.rejected[0].evaluationId,tooHigh.evaluationId);
-  assert.deepEqual({...one(s.db,'SELECT versi,etika,teguran FROM visit_evaluations WHERE id=?',etika.evaluationId)},{versi:2,etika:9,teguran:''});
+  // Formulir 2.3 lewat HTTP: Etika 0..−10 disimpan apa adanya; plus dari HP yang belum
+  // diperbarui ditolak (pemilik, 6 Desember 2026) dengan petunjuk untuk petugas pos.
+  const etika=evaluation(1,{guideId:'G-004',criteria:fakta({etika:-9})}),plus=evaluation(1,{guideId:'G-005',criteria:fakta({etika:1})});
+  receipt=await (await s.form('submit',{token:link.token,evaluations:[etika,plus]})).json();
+  assert.deepEqual(receipt.accepted.map(a=>a.evaluationId),[etika.evaluationId]);assert.equal(receipt.rejected[0].evaluationId,plus.evaluationId);
+  assert.match(receipt.rejected[0].errors.join(),/tidak lagi boleh plus/);
+  assert.deepEqual({...one(s.db,'SELECT versi,etika,teguran FROM visit_evaluations WHERE id=?',etika.evaluationId)},{versi:2,etika:-9,teguran:''});
   await Promise.all([...s.app.sheetTasks]);
   const log=all(s.db,'SELECT * FROM guide_form_submissions ORDER BY outcome,reason');
   assert.deepEqual(log.map(l=>[l.outcome,l.reason]),[['ACCEPTED',null],['ACCEPTED',null],['ACCEPTED',null],['DUPLICATE',null],['REJECTED','GUIDE'],['REJECTED','POS'],['REJECTED','VALIDASI']]);
@@ -573,6 +580,28 @@ test('public form over HTTP: context from Data Guide, receipts, outcome log with
   assert.equal((await s.form('submit',{token:link.token,evaluations:[evaluation(1,{catatan:'x'.repeat(30000)})]})).status,413);
   s.route(s.users.manager,'links','POST',{action:'revoke',pos:1,id:link.link.id,row_version:link.link.row_version});
   r=await s.form('submit',{token:link.token,evaluations:[evaluation(1)]});assert.equal(r.status,404);assert.match((await r.json()).error,/Tautan pos tidak aktif/);
+});
+
+test('guide form retries return the stored Etika, including plus from before the change, only for the same guide and pos',async t=>{
+  const s=await server(t),pos1=s.link(1),pos3=s.link(3);
+  const old=evaluation(1,{criteria:fakta({etika:3})});
+  assert.equal(s.ingest(pos1,[old]).accepted.length,1);
+
+  const submit=async (link,item)=>(await s.form('submit',{token:link.token,evaluations:[item]})).json();
+  const alreadyStored={evaluationId:old.evaluationId,synced:true,duplicate:true,etika:3};
+  assert.deepEqual((await submit(pos1,old)).accepted,[alreadyStored]);
+  assert.deepEqual((await submit(pos1,{...old,criteria:fakta({etika:0})})).accepted,[alreadyStored]);
+
+  const fresh={...old,evaluationId:crypto.randomUUID()};
+  const rejected=await submit(pos1,fresh);
+  assert.equal(rejected.accepted.length,0);
+  assert.deepEqual(rejected.rejected,[{evaluationId:fresh.evaluationId,errors:[etikaPlusDitolak]}]);
+  assert.equal(one(s.db,'SELECT etika FROM visit_evaluations WHERE id=?',fresh.evaluationId),undefined);
+  for(const [link,item] of [[pos3,old],[pos3,{...old,pos:3}],[pos1,{...old,guideId:'G-003'}]]){
+    const mismatch=await submit(link,item);
+    assert.equal(mismatch.accepted.length,0);
+    assert.equal(mismatch.rejected[0].evaluationId,old.evaluationId);
+  }
 });
 
 test('workspace API: permissions, import, sheet status and actions; a slow Google never holds a database transaction',async t=>{

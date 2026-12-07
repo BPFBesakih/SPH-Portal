@@ -5,10 +5,12 @@ export const scoringRules = Object.freeze({
   teguranMaks: 2,
   etikaMin: -10,
   etikaMaks: 10,
+  etikaMaksKiriman: 0,
   potonganMaks: 50,
   catatanMin: 3,
   flagLimit: 500
 });
+export const etikaPlusDitolak = 'Etika tidak lagi boleh plus: isi 0 sampai −10. Buka ulang aplikasi saat online agar diperbarui, lalu tekan Coba lagi.';
 export const findingKinds = Object.freeze(['teguran', 'berat', 'apresiasi', 'review', 'komplain']);
 export const guestReportRules = Object.freeze({
   keteranganMin: 3,

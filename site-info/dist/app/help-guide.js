@@ -3,7 +3,7 @@
 // yang relevan. Tidak ada permintaan ke server; semua teks statis di berkas ini.
 import {icon} from './ui.js';
 
-const MODULE_ICONS={hr:'people',security:'shield',purchasing:'cart',merchandise:'briefcase',visits:'map',humas:'archive'};
+const MODULE_ICONS={hr:'people',security:'shield',purchasing:'cart',merchandise:'briefcase',visits:'map',humas:'archive',assets:'warehouse'};
 
 // Satu penjelasan singkat per menu. Kunci = rute menu di sidebar.
 export const ROUTE_HELP={
@@ -12,6 +12,14 @@ export const ROUTE_HELP={
   briefings:'<strong>Briefing Pagi</strong> — lihat rekap sesuai akses Anda. Tombol <strong>Isi briefing pagi</strong> tersedia jika akun terhubung ke pegawai dengan satu penempatan utama aktif. Jika penempatan perlu diperbarui, hubungi SDM. Pada formulir, isi tanggal, pemberi briefing, pegawai yang tidak hadir (isi Nihil bila semua hadir), materi dan kendala, lalu ambil satu foto.',
   leaves:'<strong>Cuti</strong> — kalender mengikuti akses akun Anda, termasuk untuk THL. Tombol <strong>Ajukan cuti</strong> tersedia bagi pegawai aktif yang berhak cuti dan memiliki jalur persetujuan. Pilih jenis cuti dan rentang tanggal. Untuk cuti tahunan dan cuti khusus singkat, pilih <strong>Tampilkan tanggal</strong> lalu centang hari kerja Anda. Untuk cuti melahirkan dan keguguran, formulir menghitung seluruh hari kalender dalam rentang tersebut, termasuk hari libur. Isi alasan, pilih <strong>Periksa pengajuan</strong>, lalu <strong>Kirim ke atasan</strong>. Atasan dapat melihat pengajuan yang menunggu keputusan di lonceng dan menu Cuti.',
   attendance:'<strong>Absensi</strong> — absen harian dilakukan di HP pribadi yang sudah didaftarkan: tekan <strong>MASUK</strong> atau <strong>PULANG</strong>, lalu selfie; lokasi diambil otomatis. MASUK hanya sekali sehari, dan PULANG hanya bisa sesudah MASUK, juga sekali saja, paling lambat 9 jam sejak absen masuk (16 jam bagi pegawai dengan izin absen di luar area kantor dan petugas Keamanan Wilayah yang absen masuk malam untuk Shift 3). Lewat batas itu, atasan langsung yang mencatat jam pulang. Bila pegawai lupa absen masuk, atasan langsungnya mencatat jam masuk di menu ini, lalu pegawai bisa absen pulang. Pegawai lain hanya bisa diabsenkan atasan langsungnya dari HP pribadi atasan itu, jadi pegawai tanpa HP absen di HP atasan langsungnya. Di menu ini Anda dapat melihat catatan absen sesuai akses Anda.',
+  assets:'<strong>Beranda Aset</strong> — pilih Asset untuk barang BP dan Aset Pemda untuk barang milik pemerintah daerah.',
+  'asset-scan':'<strong>Pengecekan Asset</strong> — pindai label dengan scanner dan tekan Enter, atau buka Kamera di HP. Periksa nama dan kode sebelum menambah riwayat.',
+  'pemda-scan':'<strong>Pengecekan Aset Pemda</strong> — pindai label Pemda untuk melihat unit yang sesuai.',
+  'asset-list':'<strong>Daftar Aset</strong> — cari kode atau nama, periksa lokasi dan pemegang, atau pilih unit yang akan dicetak labelnya.',
+  'asset-history':'<strong>History</strong> — catat pengecekan, penyerahan dan pengembalian. Laporan hilang dan penghapusan diteruskan kepada pengelola.',
+  'inventory-movements':'<strong>Mutasi</strong> — pilih barang, arah mutasi dan jumlah, lalu periksa saldo sebelum menyimpan.',
+  'inventory-recap':'<strong>Rekap Mutasi</strong> — pilih periode transaksi untuk memeriksa barang masuk, keluar dan saldo.',
+  'asset-reports':'<strong>Laporan</strong> — pilih bulan untuk memeriksa nilai per kelompok aset. Tutup bulan membekukan angka periode tersebut.',
   // SDM
   dashboard:'<strong>Dashboard</strong> — ringkasan tim, kegiatan, dan pengumuman terbaru.',
   employees:'<strong>Data Pegawai &amp; Organisasi</strong> — cari dan buka profil pegawai; struktur unit dan posisi ada di bagian Organisasi. Nomor pegawai, tanggal mulai kerja, dan status harus mengikuti data resmi kepegawaian.',
@@ -47,7 +55,7 @@ export const ROUTE_HELP={
   'visits-records':'<strong>Penilaian</strong> — penilaian pengantaran yang dikirim petugas pos.',
   'visits-flags':'<strong>Verifikasi</strong> — periksa laporan pelanggaran berat dan apresiasi dari pos. Pelanggaran berat yang disetujui menggugurkan reward guide pada bulan itu.',
   'visits-links':'<strong>Tautan Pos</strong> — satu tautan aktif per pos. Buka tautan itu sekali di HP pos; petugas pos tidak perlu login.',
-  'visits-scoring':'<strong>Aturan Nilai</strong> — nilai pengantaran = 100 − potongan + Etika. Perubahan aturan berlaku mulai bulan berikutnya.',
+  'visits-scoring':'<strong>Aturan Nilai</strong> — nilai pengantaran = 100 − potongan + Etika (0 sampai −10, tanpa plus). Perubahan aturan berlaku mulai bulan berikutnya.',
   'visits-reports':'<strong>Laporan &amp; Ekspor</strong> — pilih laporan <strong>Harian</strong>, <strong>Mingguan</strong>, atau <strong>Bulanan</strong>, lalu tentukan periodenya. Setiap laporan memuat perbandingan dengan periode sebelumnya, grafik tren, dan <strong>Ekspor Excel</strong>. Status reward hanya ada di laporan bulanan.',
   // Humas · E-Arsip
   archives:'<strong>Ringkasan</strong> — arsip terbaru dan hal yang perlu ditindaklanjuti.',
