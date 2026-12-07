@@ -160,3 +160,15 @@ test('tutup bulan berlanjut setelah satu periode tanpa aset',t=>{
   assert.equal(close('2020-03').month,'2020-03');
   assert.equal(one(db,'SELECT asset_id FROM asset_depreciation_snapshots WHERE month=?','2020-03').asset_id,replacement.id);
 });
+
+test('Daftar Inventory dapat diurutkan dari barang yang terakhir diinput',t=>{
+  const {db,call}=fixture(t),item=itemFixture(call);
+  const newer=call('warehouse','inventory/items','POST',{code:'0020',name:'Amplop',category_id:item.category_id,unit_id:item.unit_id,low_stock_threshold:1});
+  db.prepare('UPDATE inventory_items SET created_at=? WHERE id=?').run('2026-11-01T00:00:00.000Z',item.id);
+  db.prepare('UPDATE inventory_items SET created_at=? WHERE id=?').run('2026-12-07T03:00:00.000Z',newer.id);
+  assert.deepEqual(call('clerk','inventory/items').items.map(r=>r.name),['Amplop','Kertas']);
+  call('warehouse','inventory/items/'+newer.id,'PATCH',{name:'Zigzag',row_version:newer.row_version,code:'0020',category_id:item.category_id,unit_id:item.unit_id,low_stock_threshold:1});
+  assert.deepEqual(call('clerk','inventory/items').items.map(r=>r.name),['Kertas','Zigzag']);
+  assert.deepEqual(call('clerk','inventory/items','GET',{},'sort=latest').items.map(r=>r.name),['Zigzag','Kertas']);
+  assert.throws(()=>call('clerk','inventory/items','GET',{},'sort=nama'),/Urutan tidak valid/);
+});

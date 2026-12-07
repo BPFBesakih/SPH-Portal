@@ -111,4 +111,17 @@ try{
   assert.equal(saved.balance,3);
   assert.equal(saved.note,'Metadata tetap bisa disimpan');
   console.log('PASS satuan barang impor dengan mutasi terkunci, metadata dapat diperbarui');
+
+  // Urutan "Terakhir diinput": data impor memakai waktu input platform lama, aset baru memakai waktu simpan Portal.
+  const imported=(await one(db,"SELECT created_at FROM assets WHERE id='asset-1'")).created_at;
+  const fresh=(await route(manager,'assets/register','','POST',{operation_id:randomUUID(),name:'Aset baru Portal',subcategory_id:(await one(db,"SELECT subcategory_id FROM assets WHERE id='asset-1'")).subcategory_id,acquired_on:'2024-03-15',life_months:48,quantity:1})).rows[0];
+  await pg.exec("UPDATE assets SET created_at='2020-01-02T03:04:05.000Z' WHERE id='asset-1'");
+  const byCode=(await route(officer,'assets/register')).rows.map(r=>r.code),latest=(await route(officer,'assets/register','sort=latest')).rows;
+  assert.deepEqual(latest.map(r=>r.id),[fresh.id,'asset-1']);
+  assert.equal(latest[1].created_at,'2020-01-02T03:04:05.000Z');
+  assert.deepEqual(byCode,[...byCode].sort());
+  await pg.exec(`UPDATE assets SET created_at='${imported}' WHERE id='asset-1'`);
+  await assert.rejects(route(officer,'assets/register','sort=harga'),/Urutan tidak valid/);
+  assert.equal((await route(stockManager,'inventory/items','sort=latest')).items[0].id,'item');
+  console.log('PASS urutan terakhir diinput pada Daftar Aset dan Daftar Inventory');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}

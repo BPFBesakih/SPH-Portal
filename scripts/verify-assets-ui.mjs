@@ -70,6 +70,17 @@ try {
   await dialog.getByRole('button',{name:'Tutup'}).click();
   const [download]=await Promise.all([manager.waitForEvent('download'),manager.getByRole('button',{name:'Unduh Cepat'}).click()]);
   assert(download.suggestedFilename().endsWith('.xlsx'));
+  // Urutan "Terakhir diinput" tetap terbawa ke halaman berikutnya dan ekspor.
+  await manager.getByLabel('Urutan').selectOption({label:'Terakhir diinput'});
+  await manager.getByRole('button',{name:'Terapkan'}).click();
+  await manager.locator('[data-asset-page="asset-list"] th',{hasText:'Diinput'}).waitFor();
+  assert.match(await manager.evaluate(()=>location.hash),/sort=latest/);
+  assert.equal(await manager.getByLabel('Urutan').inputValue(),'latest');
+  assert.equal(await manager.locator('td[data-label="Asset Code"]').first().textContent(),one(db,'SELECT code FROM assets ORDER BY created_at DESC,code DESC LIMIT 1').code);
+  assert.match(await manager.locator('td[data-label="Diinput"]').first().textContent(),/\d{4}, \d{2}\.\d{2}$/);
+  const [sorted]=await Promise.all([manager.waitForEvent('download'),manager.getByRole('button',{name:'Unduh Cepat'}).click()]);
+  assert(sorted.suggestedFilename().endsWith('.xlsx'));
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/desktop-aset.png',fullPage:true});
 
   await go(manager,'asset-scan');await manager.getByLabel('Kode / barcode aset').fill(asset.code);
   await manager.getByLabel('Kode / barcode aset').press('Enter');await manager.getByRole('heading',{name:'Aset ditemukan'}).waitFor();
@@ -86,6 +97,9 @@ try {
   assert(await dialog.getByLabel('Satuan').isDisabled());
   await dialog.getByLabel('Catatan').fill('Catatan sesudah mutasi');await submit();
   await manager.getByText('Catatan sesudah mutasi').waitFor();
+  await go(manager,'inventory-list?sort=latest');
+  await manager.locator('[data-asset-page="inventory-list"] th',{hasText:'Diinput'}).waitFor();
+  assert.equal(await manager.locator('td[data-label="Nama Barang"]').first().textContent(),'Pensil uji');
   await go(manager,'inventory-recap');
   await manager.locator('[data-asset-page="inventory-recap"] td[data-label="Nama Barang"]').filter({hasText:'Pensil uji'}).waitFor();
   await go(manager,'asset-reports');await manager.getByRole('button',{name:'Cetak / PDF'}).click();
@@ -96,6 +110,10 @@ try {
   await go(mobile,'asset-list');assert.equal(await mobile.locator('#main').getByText('Harga Perolehan',{exact:true}).count(),0);
   assert.equal(await mobile.getByRole('button',{name:'Tambah Aset',exact:true}).count(),0);
   assert(await mobile.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth),'Lebar tabel melampaui layar HP.');
+  await go(mobile,'asset-list?sort=latest');
+  assert(await mobile.locator('td[data-label="Diinput"]').first().isVisible());
+  assert(await mobile.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth),'Lebar tabel urutan terakhir diinput melampaui layar HP.');
+  if(process.env.ASSET_UI_SHOTS)await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-aset.png',fullPage:true});
   await go(mobile,'asset-scan');
   // Feed an actual QR into a synthetic local camera stream; exercise the same decoder used by phones.
   await mobile.evaluate(async image=>{

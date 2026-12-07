@@ -1,6 +1,6 @@
 import {permitted,post,patch} from './api.js';
 import {esc,formDialog,formatDate,number} from './ui.js';
-import {action,changed,col,downloadExcel,filterForm,heading,href,input,link,opts,pager,pill,read,section,select,table,textarea,today} from './asset-ui.js';
+import {action,changed,col,downloadExcel,filterForm,heading,href,input,inputTime,latestFirst,link,opts,orderSelect,pager,pill,read,section,select,table,textarea,today} from './asset-ui.js';
 
 const itemManage=()=>permitted('inventory.items.manage');
 const stockWrite=()=>permitted('inventory.stock.record')||permitted('inventory.stock.adjust');
@@ -32,10 +32,10 @@ export async function stockPage(ctx) {
       (results[1]?section('Mutasi barang',table([...moveCols,...mutationActions()],results[1].items)+pager(ctx,results[1].total)):'');
   }
   if(route==='inventory-list') {
-    const [masters,result]=await Promise.all([catalog(),read('inventory/items',{q:p.q,category_id:p.category_id,low:p.low,page:p.page,limit:25})]);
+    const [masters,result]=await Promise.all([catalog(),read('inventory/items',{q:p.q,category_id:p.category_id,low:p.low,sort:p.sort,page:p.page,limit:25})]);
     ctx.masters=masters;ctx.items=result.items;
-    const filters=filterForm(input('Cari barang','q',p.q,'search','placeholder="Kode atau nama barang"')+select('Kategori','category_id',masters.categories,p.category_id,'Semua kategori')+select('Stok','low',[{id:'1',name:'Stok menipis'}],p.low,'Semua stok'),route);
-    const cols=[col('Kode Barang','code'),col('Nama Barang','name',itemLink),col('Kategori','category_name'),col('Satuan','unit_name'),col('Saldo','balance',r=>number(r.balance)),col('Ambang Stok Menipis','low_stock_threshold'),col('Status','is_active',r=>pill(!r.is_active?'Nonaktif':Number(r.balance)<=Number(r.low_stock_threshold)?'Menipis':'Aktif'))];
+    const filters=filterForm(input('Cari barang','q',p.q,'search','placeholder="Kode atau nama barang"')+select('Kategori','category_id',masters.categories,p.category_id,'Semua kategori')+select('Stok','low',[{id:'1',name:'Stok menipis'}],p.low,'Semua stok')+orderSelect(p.sort,'Nama barang'),route);
+    const cols=[col('Kode Barang','code'),col('Nama Barang','name',itemLink),...(latestFirst(p)?[col('Diinput','created_at',r=>esc(inputTime(r.created_at)))]:[]),col('Kategori','category_name'),col('Satuan','unit_name'),col('Saldo','balance',r=>number(r.balance)),col('Ambang Stok Menipis','low_stock_threshold'),col('Status','is_active',r=>pill(!r.is_active?'Nonaktif':Number(r.balance)<=Number(r.low_stock_threshold)?'Menipis':'Aktif'))];
     return heading('Daftar Inventory','Buka nama barang untuk melihat kartu stok dan riwayat mutasi.',itemManage()?action('Tambah Barang','item-new','','plus','primary'):'')+section('',filters+table(cols,result.items,'Tidak ada barang yang sesuai.')+pager(ctx,result.total));
   }
   if(route==='inventory-groups'||route==='inventory-categories') {

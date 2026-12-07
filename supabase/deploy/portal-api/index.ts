@@ -13536,7 +13536,7 @@ const assetFrom = ` FROM assets a
 const assetFields = `a.id,a.ownership,a.code,a.barcode,a.name,a.category_id,c.name category_name,a.subcategory_id,s.name subcategory_name,
  a.acquired_on,a.life_months,a.source,a.location_id,coalesce(l.name,a.legacy_location) location_name,
  a.org_unit_id,coalesce(u.name,a.legacy_unit) unit_name,a.employee_id,coalesce(e.full_name,a.legacy_employee) employee_name,
- e.ended_on employee_ended_on,a.status,a.condition,a.last_checked_on,a.retired_on,a.notes,a.row_version,
+ e.ended_on employee_ended_on,a.status,a.condition,a.last_checked_on,a.retired_on,a.notes,a.created_at,a.row_version,
  (SELECT count(*) FROM asset_events h WHERE h.asset_id=a.id) histories_count`;
 const masterTables = Object.freeze({
   categories: 'asset_categories',
@@ -13677,9 +13677,10 @@ async function assetRegister(db, user, q) {
     args.push(term, term);
   }
   const filter = ' WHERE ' + where.join(' AND '), exporting = q.get('export') === '1';
+  const order = q.get('sort') && enumValue(q.get('sort'), ['latest'], 'Urutan') === 'latest' ? 'a.created_at DESC,a.code DESC,a.id DESC' : 'a.code,a.id';
   if (exporting) await requireAsset(db, user, 'assets.reports.export');
   const total = Number((await one(db, 'SELECT count(*) AS n FROM assets a' + filter, ...args)).n);
-  const rows = await all(db, 'SELECT ' + await assetColumns(db, user) + assetFrom + filter + ' ORDER BY a.code,a.id' + (exporting ? '' : ' LIMIT ? OFFSET ?'), ...args, ...exporting ? [] : [page_size, (page - 1) * page_size]);
+  const rows = await all(db, 'SELECT ' + await assetColumns(db, user) + assetFrom + filter + ' ORDER BY ' + order + (exporting ? '' : ' LIMIT ? OFFSET ?'), ...args, ...exporting ? [] : [page_size, (page - 1) * page_size]);
   if (exporting) await audit(db, user, 'EXPORT', 'assets', 'register', {
     row_count: rows.length
   });
@@ -14117,7 +14118,8 @@ async function listItems(db, user, params) {
     args.push(integer(params.get('active'), 'Aktif', 0, 1));
   }
   if (params.get('low') === '1') where.push('i.is_active=1 AND i.balance<=i.low_stock_threshold');
-  return await listPage(db, 'i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name', itemSource, where, args, 'i.name,i.code,i.id', params);
+  const order = params.get('sort') && enumValue(params.get('sort'), ['latest'], 'Urutan') === 'latest' ? 'i.created_at DESC,i.code DESC,i.id DESC' : 'i.name,i.code,i.id';
+  return await listPage(db, 'i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name', itemSource, where, args, order, params);
 }
 async function listMovements(db, user, params, report) {
   await requireAccess(db, user, report ? 'inventory.reports.read' : 'inventory.stock.read');

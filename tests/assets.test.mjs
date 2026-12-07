@@ -107,3 +107,20 @@ test('persetujuan kehilangan atau penghapusan menjaga periode penyusutan tertutu
  }
  assert.equal(one(db,'SELECT count(*) n FROM asset_depreciation_snapshots WHERE month=?','2024-12').n,2);
 });
+
+test('Daftar Aset dapat diurutkan dari yang terakhir diinput, termasuk data impor dengan waktu input platform lama',t=>{
+ const {db,manager,officer,call,body}=fixture(t);
+ const [first,second]=call(manager,'POST','assets/register',body).rows;
+ const late=call(manager,'POST','assets/register',{...body,quantity:1,acquired_on:'2020-01-01',operation_id:randomUUID()}).rows[0];
+ run(db,'UPDATE assets SET created_at=? WHERE id IN (?,?)','2026-12-01T02:00:00.000Z',first.id,second.id);
+ run(db,'UPDATE assets SET created_at=? WHERE id=?','2026-12-07T01:15:00.000Z',late.id);
+ assert.deepEqual(call(officer,'GET','assets/register').rows.map(r=>r.id),[first.id,second.id,late.id].sort((a,b)=>{
+  const code=id=>[first,second,late].find(r=>r.id===id).code;return code(a).localeCompare(code(b));
+ }));
+ const latest=call(officer,'GET','assets/register',{},{sort:'latest'});
+ assert.deepEqual(latest.rows.map(r=>r.id),[late.id,second.id,first.id]);
+ assert.equal(latest.rows[0].created_at,'2026-12-07T01:15:00.000Z');
+ assert.deepEqual(call(officer,'GET','assets/register',{},{sort:'latest',page_size:'1',page:'2'}).rows.map(r=>r.id),[second.id]);
+ assert.deepEqual(call(manager,'GET','assets/register',{},{sort:'latest',export:'1'}).rows.map(r=>r.id),[late.id,second.id,first.id]);
+ assert.throws(()=>call(officer,'GET','assets/register',{},{sort:'harga'}),/Urutan tidak valid/);
+});

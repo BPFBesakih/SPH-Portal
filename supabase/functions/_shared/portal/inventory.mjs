@@ -107,7 +107,8 @@ async function listItems(db, user, params) {
     args.push(integer(params.get('active'), 'Aktif', 0, 1));
   }
   if (params.get('low') === '1') where.push('i.is_active=1 AND i.balance<=i.low_stock_threshold');
-  return await listPage(db, 'i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name', itemSource, where, args, 'i.name,i.code,i.id', params);
+  const order = params.get('sort') && enumValue(params.get('sort'), ['latest'], 'Urutan') === 'latest' ? 'i.created_at DESC,i.code DESC,i.id DESC' : 'i.name,i.code,i.id';
+  return await listPage(db, 'i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name', itemSource, where, args, order, params);
 }
 async function listMovements(db, user, params, report) {
   await requireAccess(db, user, report ? 'inventory.reports.read' : 'inventory.stock.read');
