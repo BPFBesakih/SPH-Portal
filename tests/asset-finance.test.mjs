@@ -171,4 +171,13 @@ test('Daftar Inventory dapat diurutkan dari barang yang terakhir diinput',t=>{
   assert.deepEqual(call('clerk','inventory/items').items.map(r=>r.name),['Kertas','Zigzag']);
   assert.deepEqual(call('clerk','inventory/items','GET',{},'sort=latest').items.map(r=>r.name),['Zigzag','Kertas']);
   assert.throws(()=>call('clerk','inventory/items','GET',{},'sort=nama'),/Urutan tidak valid/);
+  // Barang impor tanpa waktu input dari platform lama mendapat waktu impor (teks PostgreSQL now()::text).
+  // Waktunya tidak tercatat, jadi tidak tampil sebagai barang terbaru; barang impor dengan waktu asli tetap diurutkan.
+  const imported=call('warehouse','inventory/items','POST',{code:'0030',name:'Map',category_id:item.category_id,unit_id:item.unit_id,low_stock_threshold:1});
+  const vendor=call('warehouse','inventory/items','POST',{code:'0040',name:'Lakban',category_id:item.category_id,unit_id:item.unit_id,low_stock_threshold:1});
+  db.prepare('UPDATE inventory_items SET legacy_id=?,created_at=? WHERE id=?').run('77','2026-12-07 02:55:12.123456+00',imported.id);
+  db.prepare('UPDATE inventory_items SET legacy_id=?,created_at=? WHERE id=?').run('78','2026-11-15T01:00:00.000000Z',vendor.id);
+  const latest=call('clerk','inventory/items','GET',{},'sort=latest').items;
+  assert.deepEqual(latest.map(r=>r.name),['Zigzag','Lakban','Kertas','Map']);
+  assert.deepEqual(latest.map(r=>r.input_at),['2026-12-07T03:00:00.000Z','2026-11-15T01:00:00.000000Z','2026-11-01T00:00:00.000Z',null]);
 });

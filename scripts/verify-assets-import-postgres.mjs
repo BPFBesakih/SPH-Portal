@@ -135,4 +135,28 @@ try{
   await route(officer,'assets/events','','POST',{asset_id:fresh.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',row_version:back.row_version});
   assert.deepEqual(Object.values(await one(db,'SELECT legacy_employee,status FROM assets WHERE id=?',fresh.id)),['Tamu Pura','Digunakan']);
   console.log('PASS Nama Pengguna teks bebas lewat Edit Data Aset dan Penyerahan');
+
+  // Waktu impor (now()::text tanpa "T") berarti waktu input asli tidak tercatat: input_at kosong dan data ditaruh paling akhir.
+  assert.match(imported,/^\d{4}-\d{2}-\d{2} /);
+  const freshRow=await one(db,'SELECT created_at FROM assets WHERE id=?',fresh.id);
+  assert.deepEqual((await route(officer,'assets/register','sort=latest')).rows.map(r=>[r.id,r.input_at]),[[fresh.id,freshRow.created_at],['asset-1',null]]);
+  await pg.exec("UPDATE assets SET created_at='2099-01-01 00:00:00+00' WHERE id='asset-1'");
+  assert.deepEqual((await route(officer,'assets/register','sort=latest')).rows.map(r=>r.id),[fresh.id,'asset-1']);
+  assert.equal((await route(officer,'assets/register/asset-1')).asset.input_at,null);
+  await pg.exec(`UPDATE assets SET created_at='${imported}' WHERE id='asset-1'`);
+  const pen=await route(stockManager,'inventory/items','','POST',{code:'389',name:'Pena baru',category_id:'icat',unit_id:'unit',low_stock_threshold:1});
+  await pg.exec("UPDATE inventory_items SET created_at='2099-01-01 00:00:00+00' WHERE id='item'");
+  assert.deepEqual((await route(stockManager,'inventory/items','sort=latest')).items.map(r=>[r.id,r.input_at]),[[pen.id,pen.created_at],['item',null]]);
+  console.log('PASS data impor tanpa waktu input asli tidak dianggap terbaru');
+
+  // Nama pegawai berspasi ganda tetap cocok; data lama bernama pengguna tetapi berstatus Tersedia tetap mencatat Pengembalian.
+  const spaced=await insert(db,'employees',{employee_no:'9001',full_name:' I  Wayan   Sudi ',employment_status:'AKTIF',joined_on:'2024-01-01'});
+  const linked=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'i wayan sudi',row_version:(await one(db,'SELECT row_version FROM assets WHERE id=?',fresh.id)).row_version})).asset;
+  assert.equal(linked.employee_id,spaced.id);
+  await pg.exec(`UPDATE assets SET employee_id=NULL,legacy_employee='Ruang Rapat',status='Tersedia',row_version=row_version+1 WHERE id='${fresh.id}'`);
+  const kept=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'-',row_version:(await one(db,'SELECT row_version FROM assets WHERE id=?',fresh.id)).row_version})).asset;
+  assert.deepEqual([kept.employee_name,kept.status],[null,'Tersedia']);
+  const returned=await one(db,"SELECT kind,notes FROM asset_events WHERE asset_id=? AND notes LIKE '%Status tetap%'",fresh.id);
+  assert.deepEqual([returned.kind,returned.notes],['Pengembalian','Diubah lewat Edit Data Aset · Pengguna: Ruang Rapat → — · Status tetap Tersedia']);
+  console.log('PASS pencocokan nama pegawai berspasi ganda dan Pengembalian data lama tercatat');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}

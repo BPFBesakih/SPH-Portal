@@ -10,6 +10,7 @@ const catalogTables = {
 const itemSource = `FROM inventory_items i JOIN inventory_categories c ON c.id=i.category_id
   JOIN inventory_units u ON u.id=i.unit_id JOIN inventory_groups g ON g.id=c.group_id`;
 const itemUnitLocked = '(i.balance>0 OR EXISTS (SELECT 1 FROM inventory_movements m WHERE m.item_id=i.id))';
+const itemInputAt = `CASE WHEN i.legacy_id IS NOT NULL AND i.created_at NOT LIKE '____-__-__T%' THEN NULL ELSE i.created_at END`;
 const movementSource = `FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id
   LEFT JOIN users u ON u.id=m.created_by`;
 const movementColumns = `m.id,m.item_id,i.name item_name,i.code,m.kind,m.quantity,m.delta,m.balance_before,m.balance_after,
@@ -107,8 +108,8 @@ async function listItems(db, user, params) {
     args.push(integer(params.get('active'), 'Aktif', 0, 1));
   }
   if (params.get('low') === '1') where.push('i.is_active=1 AND i.balance<=i.low_stock_threshold');
-  const order = params.get('sort') && enumValue(params.get('sort'), ['latest'], 'Urutan') === 'latest' ? 'i.created_at DESC,i.code DESC,i.id DESC' : 'i.name,i.code,i.id';
-  return await listPage(db, 'i.*,c.name category_name,g.name group_name,g.id group_id,u.name unit_name', itemSource, where, args, order, params);
+  const order = params.get('sort') && enumValue(params.get('sort'), ['latest'], 'Urutan') === 'latest' ? `(${itemInputAt}) IS NULL,${itemInputAt} DESC,i.code DESC,i.id DESC` : 'i.name,i.code,i.id';
+  return await listPage(db, `i.*,${itemInputAt} input_at,c.name category_name,g.name group_name,g.id group_id,u.name unit_name`, itemSource, where, args, order, params);
 }
 async function listMovements(db, user, params, report) {
   await requireAccess(db, user, report ? 'inventory.reports.read' : 'inventory.stock.read');

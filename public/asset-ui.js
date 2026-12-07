@@ -6,8 +6,12 @@ export const today = localToday;
 export const monthNow = () => today().slice(0,7);
 export const money = value => value == null ? '—' : 'Rp '+number(value);
 export const display = value => esc(value == null || value === '' ? '—' : value);
-// Waktu input dalam WITA. Teks yang tidak terbaca sebagai waktu ditampilkan apa adanya.
-export const inputTime = value => value && Number.isFinite(new Date(value).getTime()) ? formatDate(value)+', '+formatTime(value) : (value || '—');
+// Waktu input dalam WITA. Data impor tanpa waktu input asli dari platform lama tidak punya waktu input.
+export const inputTime = value => !value ? 'Tidak tercatat' : Number.isFinite(new Date(value).getTime()) ? formatDate(value)+', '+formatTime(value) : value;
+// Aturan Nama Pengguna yang sama dengan server: spasi ganda, spasi di tepi, dan huruf besar/kecil diabaikan;
+// isian kosong atau hanya tanda strip ("-", "--") berarti tanpa pengguna.
+export const holderKey = value => String(value ?? '').trim().replace(/\s+/g,' ').toLowerCase();
+export const holderBlank = value => /^-*$/.test(holderKey(value));
 export const latestFirst = params => params.sort === 'latest';
 export const orderSelect = (value,defaultLabel) => select('Urutan','sort',[{id:'latest',name:'Terakhir diinput'}],value,defaultLabel);
 export function query(params) {
