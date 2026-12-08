@@ -68,4 +68,5 @@ export function printPreview(title,body) {
   const modal=dialog(title,`<div class="asset-print-body">${body}</div><div class="form-actions"><button class="button primary" type="button" data-print>${icon('document')} Cetak</button></div>`,{wide:true});
   modal.classList.add('asset-print-dialog');
   modal.querySelector('[data-print]').addEventListener('click',()=>window.print());
+  return modal;
 }

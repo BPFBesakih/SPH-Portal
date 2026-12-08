@@ -64,12 +64,34 @@ try {
   await submit();await manager.getByText('Flashdisk uji',{exact:true}).first().waitFor();
   const asset=one(db,'SELECT * FROM assets ORDER BY code LIMIT 1');
   await manager.locator('[data-all-labels]').check();
-  await manager.getByRole('button',{name:'Cetak label terpilih'}).click();await dialog.locator('.asset-qr-label').first().waitFor();
-  assert.equal(await dialog.locator('.asset-qr-label svg').count(),2);
+  await manager.getByRole('button',{name:'Cetak label terpilih'}).click();await dialog.locator('.asset-label').first().waitFor();
+  assert.equal(await dialog.locator('.asset-label svg').count(),2);
+  // Label printer thermal 50 × 30 mm: kotak label seukuran stiker, kode aset sebaris tanpa terpotong.
+  const labelBox=await dialog.locator('.asset-label').first().boundingBox();
+  assert(Math.abs(labelBox.width-50*96/25.4)<1&&Math.abs(labelBox.height-30*96/25.4)<1,JSON.stringify(labelBox));
+  const codeFit=()=>dialog.locator('.asset-label code').evaluateAll(codes=>codes.map(code=>code.firstElementChild.getBoundingClientRect().width<=code.clientWidth+.5&&code.textContent.length>0));
+  assert.deepEqual(await codeFit(),[true,true]);
+  assert.equal(await dialog.locator('.asset-label strong').first().isVisible(),false);
+  const labelPdf=async()=>[...(await manager.pdf({preferCSSPageSize:true})).toString('latin1').matchAll(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g)].map(m=>[Math.round(+m[1]*25.4/72),Math.round(+m[2]*25.4/72)]);
   await manager.emulateMedia({media:'print'});
-  assert(await dialog.locator('.asset-qr-label').first().isVisible());
+  assert(await dialog.locator('.asset-label').first().isVisible());
   assert.equal(await manager.locator('.sidebar').isVisible(),false);
+  assert.equal(await dialog.getByLabel('Susunan label').isVisible(),false);
+  // Satu halaman 50 × 30 mm per label, tanpa halaman kosong di akhir.
+  assert.deepEqual(await labelPdf(),[[50,30],[50,30]]);
   await manager.emulateMedia({media:'screen'});
+  await dialog.getByLabel('Susunan label').selectOption('nama');
+  assert(await dialog.locator('.asset-label strong').first().isVisible());
+  assert.equal(await dialog.locator('.asset-label strong').first().textContent(),'Flashdisk uji');
+  assert.deepEqual(await codeFit(),[true,true]);
+  await manager.emulateMedia({media:null});assert.deepEqual(await labelPdf(),[[50,30],[50,30]]);
+  // Setelah mencetak, lembar label kembali ke dialog.
+  assert.equal(await dialog.locator('.asset-label').count(),2);
+  await dialog.getByRole('button',{name:'Tutup'}).click();
+  // Pilihan susunan diingat di browser ini.
+  await manager.getByRole('button',{name:'Cetak label terpilih'}).click();
+  assert.equal(await dialog.getByLabel('Susunan label').inputValue(),'nama');
+  await dialog.getByLabel('Susunan label').selectOption('kode');
   await dialog.getByRole('button',{name:'Tutup'}).click();
   const [download]=await Promise.all([manager.waitForEvent('download'),manager.getByRole('button',{name:'Unduh Cepat'}).click()]);
   assert(download.suggestedFilename().endsWith('.xlsx'));
