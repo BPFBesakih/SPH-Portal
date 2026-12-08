@@ -273,11 +273,42 @@ function masterForm(ctx,id) {
     changed('Data tersimpan.');
   });
 }
+// Label untuk printer label thermal (Clabel CT221B, stiker 50 × 30 mm) lewat dialog cetak browser:
+// satu label satu halaman berukuran 50 × 30 mm (lihat @page asset-label di assets.css).
+const labelLayouts=[['kode','QR + kode (seperti label sekarang)'],['nama','QR + nama aset + kode']];
+const labelLayoutKey='sph-portal.asset-label-layout';
+function savedLabelLayout() {
+  try{const value=localStorage.getItem(labelLayoutKey);return labelLayouts.some(([key])=>key===value)?value:'kode';}catch{return 'kode';}
+}
+// Kode aset dibuat sebaris dan selebar label: ukur lebar teks pada 10 pt, lalu skalakan (5–11 pt).
+function fitLabelCodes(sheet) {
+  const codes=[...sheet.querySelectorAll('.asset-label code')];
+  for(const code of codes)code.style.fontSize='10pt';
+  const sizes=codes.map(code=>{const width=code.firstElementChild.getBoundingClientRect().width;return width?Math.min(11,Math.max(5,10*code.clientWidth/width*.97)):10;});
+  codes.forEach((code,i)=>{code.style.fontSize=sizes[i].toFixed(2)+'pt';});
+}
 async function labelPreview(rows) {
   if(!rows.length)throw new Error('Pilih sedikitnya satu aset untuk dicetak.');
   const printed=await post('assets/labels',{asset_ids:rows.map(row=>row.id)});
-  const labelsHtml=printed.rows.map(row=>`<article class="asset-qr-label"><strong>${esc(row.name)}</strong><div>${encodeQR(row.code,'svg',{ecc:'medium'})}</div><code>${esc(row.code)}</code></article>`).join('');
-  printPreview('Cetak Label · '+number(rows.length)+' aset',`<div class="asset-qr-grid">${labelsHtml}</div>`);
+  const layout=savedLabelLayout();
+  const labelsHtml=printed.rows.map(row=>`<article class="asset-label"><div class="asset-label-qr">${encodeQR(row.code,'svg',{ecc:'medium'})}</div><strong>${esc(row.name)}</strong><code><span>${esc(row.code)}</span></code></article>`).join('');
+  const controls=`<div class="asset-label-controls">${select('Susunan label','label_layout',labelLayouts.map(([id,name])=>({id,name})),layout,null,'data-label-layout')}
+    <p class="form-note">Ukuran stiker 50 × 30 mm, satu label per halaman. Di jendela cetak pilih printer label (Clabel), <b>Margin: Default</b>, <b>Skala: Default</b>, dan matikan <b>Header dan footer</b>.</p></div>`;
+  const modal=printPreview('Cetak Label · '+number(rows.length)+' aset',controls+`<div class="asset-label-sheet" data-layout="${esc(layout)}">${labelsHtml}</div>`);
+  modal.classList.add('asset-label-dialog');
+  const sheet=modal.querySelector('.asset-label-sheet'),home=sheet.parentElement,holder=document.createElement('div');
+  fitLabelCodes(sheet);
+  // Isi dialog modal tidak mengalir di halaman cetak, sehingga @page asset-label tidak terpakai. Selama
+  // mencetak (tombol Cetak atau Ctrl+P), lembar label dipindah ke body lalu dikembalikan.
+  holder.className='asset-label-print';
+  const beforePrint=()=>{holder.append(sheet);document.body.append(holder);document.body.classList.add('asset-label-printing');};
+  const afterPrint=()=>{if(holder.isConnected){home.append(sheet);holder.remove();}document.body.classList.remove('asset-label-printing');};
+  addEventListener('beforeprint',beforePrint);addEventListener('afterprint',afterPrint);
+  modal.addEventListener('close',()=>{removeEventListener('beforeprint',beforePrint);removeEventListener('afterprint',afterPrint);afterPrint();},{once:true});
+  modal.querySelector('[data-label-layout]').addEventListener('change',e=>{
+    sheet.dataset.layout=e.target.value;fitLabelCodes(sheet);
+    try{localStorage.setItem(labelLayoutKey,e.target.value);}catch{}
+  });
 }
 function registerExportColumns(ctx) {
   return [['No','no','number'],['Asset Code','code'],...(latestFirst(ctx.filter)?[['Diinput','input_at','datetime']]:[]),['Barcode','barcode'],['Kategori','category_name'],['Sub Kategori','subcategory_name'],['Nama','name'],['Jumlah','qty','number'],['Tgl Perolehan','acquired_on','date'],['Sumber','source'],...(values()?[['Harga Perolehan','acquisition_cost','money']]:[]),['Umur Ekonomis (Tahun)','years','number'],...(values()?[['Penyusutan/Bulan','monthly','money']]:[]),['Lokasi','location_name'],['Bidang','unit_name'],['Pengguna','employee_name'],['Status','status'],['Kondisi Barang','condition'],...(permitted('assets.events.read')?[['Histories','histories_count','number']]:[])];

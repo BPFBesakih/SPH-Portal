@@ -37,11 +37,19 @@
 .asset-scan [name="code"] { font-family: ui-monospace,monospace; }
 .asset-scan .form-note { grid-column: 1/-1; margin: 0; }
 .asset-camera { width: 100%; max-height: 55vh; object-fit: contain; background: #131313; border-radius: 8px; }
-.asset-qr-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 5mm; }
-.asset-qr-label { display: grid; justify-items: center; align-content: start; break-inside: avoid; width: 55mm; max-width: 100%; box-sizing: border-box; padding: 2.5mm; background: white; color: black; border: .5mm solid black; border-radius: 2mm; text-align: center; }
-.asset-qr-label strong { font: bold 9pt/1.25 sans-serif; border-bottom: .25mm solid black; padding-bottom: 1.5mm; width: 100%; overflow-wrap: anywhere; }
-.asset-qr-label svg { display: block; height: 29mm; width: 29mm; max-width: 100%; }
-.asset-qr-label code { border: .3mm solid black; border-radius: 1mm; padding: 1mm; width: 100%; font: bold 9pt/1.2 monospace; color: white; background: black; print-color-adjust: exact; -webkit-print-color-adjust: exact; overflow-wrap: anywhere; }
+/* Label aset 50 × 30 mm untuk printer label thermal (Clabel CT221B): satu label satu halaman. */
+@page asset-label { size: 50mm 30mm; margin: 0; }
+.asset-label-controls { display: grid; max-width: 460px; }
+.asset-label-controls .form-note { margin: 8px 0 18px; }
+.asset-label-sheet { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4mm; }
+.asset-label { page: asset-label; box-sizing: border-box; width: 50mm; height: 30mm; padding: 1.5mm; display: grid; grid-template: "qr" 20.5mm "code" 1fr / minmax(0,1fr); gap: .8mm 1.5mm; overflow: hidden; background: white; color: black; outline: 1px dashed var(--md-sys-color-outline); border-radius: 2mm; break-inside: avoid; }
+.asset-label-qr { grid-area: qr; justify-self: center; width: 20.5mm; height: 20.5mm; }
+.asset-label-qr svg { display: block; width: 100%; height: 100%; shape-rendering: crispEdges; }
+.asset-label strong { grid-area: name; display: none; }
+.asset-label code { grid-area: code; align-self: center; display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-align: center; font: 700 10pt/1 Arial, "Helvetica Neue", Helvetica, sans-serif; letter-spacing: 0; color: black; background: none; border: 0; padding: 0; }
+.asset-label code span { display: inline-block; }
+.asset-label-sheet[data-layout="nama"] .asset-label { grid-template: "qr name" 20.5mm "code code" 1fr / 20.5mm minmax(0,1fr); }
+.asset-label-sheet[data-layout="nama"] .asset-label strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; align-self: center; overflow: hidden; overflow-wrap: anywhere; font: 700 7.5pt/1.2 Arial, "Helvetica Neue", Helvetica, sans-serif; }
 .asset-signatures { display: flex; justify-content: space-between; gap: 12px; text-align: center; margin-top: 2cm; break-inside: avoid; }
 .asset-signatures span { display: block; padding-top: 1.7cm; border-bottom: 1px solid; }
 .asset-print-body h1 { margin-bottom: 6px; }
@@ -73,7 +81,7 @@
 }
 @media print {
   body:has(.asset-print-dialog[open]) { display: block; overflow: visible; height: auto; margin: 0; background: white; }
-  body:has(.asset-print-dialog[open]) > :not(.asset-print-dialog) { display: none !important; }
+  body:has(.asset-print-dialog[open]) > :not(.asset-print-dialog, .asset-label-print) { display: none !important; }
   .asset-print-dialog[open] { display: block; inset: auto; position: static; margin: 0; padding: 0; height: auto; max-height: none; max-width: none; width: 100%; border: 0; border-radius: 0; box-shadow: none; overflow: visible; background: white; color: black; }
   .asset-print-dialog::backdrop, .asset-print-dialog .dialog-header, .asset-print-dialog .form-actions { display: none; }
   .asset-print-dialog .dialog-body, .asset-print-dialog .table-wrap { padding: 0; overflow: visible; }
@@ -81,4 +89,8 @@
   .asset-print-dialog th, .asset-print-dialog td { padding: 5pt; color: black; white-space: normal; }
   .asset-print-dialog thead { display: table-header-group; }
   .asset-print-dialog tr { break-inside: avoid; }
+  body.asset-label-printing > .asset-print-dialog, .asset-label-controls { display: none !important; }
+  .asset-label-print, .asset-label-sheet { display: block; page: asset-label; }
+  .asset-label { outline: none; border-radius: 0; }
+  .asset-label + .asset-label { break-before: page; }
 }
