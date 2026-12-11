@@ -40,6 +40,17 @@ node scripts/import-assets-legacy.mjs data/imports/aset-uji --sql data/imports/a
 
 Perintah pertama memeriksa paket. Perintah kedua juga menghasilkan SQL privat untuk basis data tujuan. Uji SQL di basis data terisolasi lebih dahulu. Impor berjalan dalam satu transaksi, mencatat hash sumber dan baris, serta melanjutkan nomor kode dari angka tertinggi yang pernah dipakai. Pengiriman ulang paket utuh aman. Paket penuh berikutnya dapat menambahkan data. Perubahan pada baris yang sudah diimpor, baris yang hilang dan perbedaan saldo memerlukan rekonsiliasi.
 
+### Hapus impor pratinjau
+
+Selama pratinjau platform lama tetap dipakai, jadi sumbernya pasti berubah dan impor ulang paket baru akan ditolak ("Sumber lama berubah atau hilang"). Sebelum cutover, hapus seluruh impor pratinjau lalu impor paket final dari register kosong:
+
+```sh
+node scripts/purge-assets-preview.mjs --sql data/imports/hapus-pratinjau.sql
+node scripts/purge-assets-preview.mjs --sql data/imports/hapus-pratinjau.sql --termasuk-aktivitas-pratinjau
+```
+
+SQL berjalan dalam satu transaksi dan mengosongkan semua tabel modul Aset/Inventory (tabel ini tidak punya data bawaan migrasi). Transaksi ditolak bila ada batch impor `cutover`, bila sudah ada bulan penyusutan yang ditutup, atau bila ada data yang dibuat di Portal selama pratinjau (aset, riwayat, mutasi, barang, lampiran riwayat). Bentuk kedua ikut menghapus data Portal itu dan mencetak jumlahnya sebagai NOTICE; berkas lampiran tetap ada di Drive, hanya tautannya yang hilang. Tabel modul lain, izin dan peran tidak disentuh. Jangan beri peran Keuangan izin Tutup bulan selama pratinjau.
+
 Saat pembekuan disetujui, pakai `mode: "cutover"` pada manifest. Mode ini memeriksa saldo awal, saldo persediaan dan kecocokan database dengan salinan sumber. Cocokkan angka rekap dengan salinan final dan pindai 30 label fisik BP/Pemda dengan petugas. Bulan cutoff, koreksi, pemetaan pegawai, ukuran stiker dan penugasan akun ditetapkan menggunakan data lapangan.
 
 ## Pengujian dan paket rilis
@@ -47,6 +58,7 @@ Saat pembekuan disetujui, pakai `mode: "cutover"` pada manifest. Mode ini memeri
 ```sh
 node --test tests/assets.test.mjs tests/asset-finance.test.mjs tests/nav-icons.test.mjs tests/role-permissions.test.mjs
 node scripts/verify-assets-import-postgres.mjs
+node scripts/verify-assets-purge-postgres.mjs
 node scripts/verify-assets-ui.mjs <playwright-core/index.mjs> <chromium>
 ```
 
@@ -59,7 +71,7 @@ Untuk rilis yang disetujui, urutannya migrasi aditif register, persediaan/penyus
 3. Pages ikut merge ke `master`. Ruang kerja Aset hanya tampil bagi akun yang memegang izin `assets.*` atau `inventory.*`, jadi merge sebelum migrasi tidak mengubah tampilan akun lain.
 4. Pages menayangkan PWA pos 2.5.1 setelah merge. Simpan salinan Edge `guide-form` yang aktif, lalu deploy `supabase/deploy/guide-form/index.ts` dengan SHA-256 `0a6cf402294d98ced975896b0e651bba890986b4a50f64df65faf45bf112c04c`. Gunakan versi dan checksum di langkah ini untuk rilis PR #56. PWA mengirim Etika dalam rentang 0 … −10. Kiriman ulang penilaian pada guide dan pos yang sama tetap memakai nilai tersimpan, termasuk Etika positif lama. Riwayat HP menampilkan nilai yang dikonfirmasi server.
 
-Rollback: deploy kembali salinan `portal-api` dari langkah 2, lalu revert merge bila ruang kerja perlu disembunyikan dari Super Admin. Revert merge juga mengembalikan HP pos ke PWA 2.4.5 (Etika plus), jadi kembalikan `guide-form` bersamanya. Tabel, izin dan template peran bersifat aditif dan boleh dibiarkan; cabut penugasan peran Aset bila sudah diberikan. Batch impor data vendor belum bisa dihapus dengan skrip, jadi tetapkan alur pratinjau dan cutover sebelum mengimpor ke produksi.
+Rollback: deploy kembali salinan `portal-api` dari langkah 2, lalu revert merge bila ruang kerja perlu disembunyikan dari Super Admin. Revert merge juga mengembalikan HP pos ke PWA 2.4.5 (Etika plus), jadi kembalikan `guide-form` bersamanya. Tabel, izin dan template peran bersifat aditif dan boleh dibiarkan; cabut penugasan peran Aset bila sudah diberikan. Impor pratinjau data vendor dihapus dengan `scripts/purge-assets-preview.mjs` (lihat Hapus impor pratinjau); impor cutover tidak bisa dihapus dengan skrip itu.
 
 ### Rilis urutan "Terakhir diinput" dan Nama Pengguna
 
