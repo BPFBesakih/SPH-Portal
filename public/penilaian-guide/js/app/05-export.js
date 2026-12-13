@@ -124,7 +124,7 @@
 
     judul('REKAP PER POS PEMERIKSAAN');
     out.push(barisCsv(['(Antar = jumlah pengantaran yang dinilai di pos itu)']));
-    out.push(barisCsv(['Pos', 'Antar', 'Tanpa ID', 'Kurang lengkap', 'Tidak berseragam', 'Jumlah Etika']));
+    out.push(barisCsv(['Pos', 'Antar', 'Tanpa ID', 'Kurang lengkap (cara lama)', 'Seragam tidak sesuai', 'Jumlah Etika']));
     perPos.forEach(p => out.push(barisCsv([p.pos, p.antar, p.tanpaId, p.kurang, p.tidak, p.etika])));
 
     judul('REKAP PER TANGGAL');

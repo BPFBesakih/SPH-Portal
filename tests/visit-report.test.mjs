@@ -195,10 +195,12 @@ test('pembanding reward bulanan memakai aturan bulan asal dan batas waktu WITA y
   evaluation('G-004','09',0); // Nilai 80, di bawah ambang.
   evaluation('G-005','09',1);
   const sameDay=visitReport(db,'bulan','2026-10',tenOClock('2026-10-30'));
-  assert.deepEqual([sameDay.sebelumnya.pengantaran,sameDay.sebelumnya.layak],[5,2]);
+  // Ambang ditiadakan (pemilik, 14 Desember 2026): G-004 bernilai 80 ikut terhitung.
+  assert.deepEqual([sameDay.sebelumnya.pengantaran,sameDay.sebelumnya.layak],[5,3]);
   const shorterMonth=visitReport(db,'bulan','2026-10',tenOClock('2026-10-31'));
   assert.deepEqual(shorterMonth.laporan.sebelumnya,{from:'2026-09-01',to:day,utuh:true,sampaiJam:null});
-  assert.deepEqual([shorterMonth.sebelumnya.pengantaran,shorterMonth.sebelumnya.layak],[6,1]);
+  // G-001 ikut gugur di sini karena pelanggaran beratnya pukul 16.00 masuk rentang pembanding.
+  assert.deepEqual([shorterMonth.sebelumnya.pengantaran,shorterMonth.sebelumnya.layak],[6,2]);
   assert.equal(shorterMonth.sebelumnya.layak,visitOverview(db,'2026-09-01',day).ringkasan.layak);
 });
 

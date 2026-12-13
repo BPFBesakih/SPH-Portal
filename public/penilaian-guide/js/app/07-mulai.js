@@ -181,11 +181,19 @@
         berubah();
       }));
     });
-    // Penghitung Etika: −10 … +10 lewat tombol besar, tanpa mengetik.
+    // Penghitung Etika: tombol besar, tanpa mengetik; langkahnya dari portal (5 sejak 2.6.0).
     $$('[data-crit="etika"] .stepbtn').forEach(btn => btn.addEventListener('click', () => {
       App.ubahEtika(Number(btn.dataset.step));
       berubah();
     }));
+    // Pintasan angka Etika (2.6.0): tombolnya dibuat ulang tiap render, jadi wadahnya yang didengarkan.
+    const etikaPintasan = $('#etikaPintasan');
+    if (etikaPintasan) etikaPintasan.addEventListener('click', e => {
+      const btn = e.target.closest('button[data-nilai]');
+      if (!btn) return;
+      App.setEtika(Number(btn.dataset.nilai));
+      berubah();
+    });
     for (const [sel, kunci] of [['#beratSelect', 'berat'], ['#apresiasiSelect', 'apresiasi']]) {
       const el = $(sel);
       if (el) el.addEventListener('change', () => { App.state.form.crit[kunci] = el.value; berubah(); });

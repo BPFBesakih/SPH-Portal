@@ -1,21 +1,24 @@
-// Review negatif dan komplain dari menu HP pos (keputusan pemilik 23 November 2026):
-//   - dicatat petugas pos (nama wajib), baru berdampak setelah disetujui Pengelola Kunjungan;
-//   - review: nilai akhir bulan kejadian dipotong sebesar yang ditetapkan Pengelola, tanpa
-//     batas per bulan, paling rendah 0;
-//   - komplain (dan pelanggaran berat terverifikasi): nilai bulan itu dihapus (0), gugur
-//     reward, keluar dari peringkat.
+// Review wisatawan dan komplain (keputusan pemilik 23 November 2026, diperbarui 14 Desember):
+//   - dicatat petugas pos lewat menu HP (nama wajib) atau diisi manual staff lewat menu Review
+//     di portal; keduanya baru berdampak setelah disetujui Pengelola Kunjungan;
+//   - review positif : nilai akhir bulan kejadian ditambah poin_positif (bawaan 200);
+//   - review negatif : nilai akhir dipotong pot_review (bawaan 50), paling rendah 0;
+//   - komplain       : seluruh PEROLEHAN nilai guide pada minggu Senin–Minggu tanggal kejadian
+//                      dihapus; pengantarannya tetap menjadi pembagi, dan guide tetap diperingkat;
+//   - pelanggaran berat terverifikasi: nilai bulan itu dihapus (0), gugur, keluar dari peringkat.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
-import {openDb,insert,one,all,tx,now} from '../lib/db.mjs';
+import {openDb,insert,one,all,tx,now,audit} from '../lib/db.mjs';
 import {seedPermissions,digest,hashPasswordSync} from '../lib/auth.mjs';
 import {visitRoutes} from '../lib/visits.mjs';
 import {guestRowsForReport} from '../public/visits.js';
 import {ingestGuideEvaluations,visitOverview,visitReport,nilaiAkhirOf} from '../lib/visit-data.mjs';
 import {admitGuideForm,submitGuideForm,guideFormReceipt,guideFormContext,checkGuestReportItem,recordGuideFormResult} from '../lib/guide-form.mjs';
+import {saveGuestReport} from '../lib/visit-scoring.mjs';
 import {handleGuideForm} from '../site-info/lib/guide-form.mjs';
 
 const password=hashPasswordSync('FixtureLaporan2026!');
@@ -39,16 +42,19 @@ function fixture(t){
  // Sama dengan Edge guide-form: terima, catat hasil kiriman (tanpa isi), lalu balasan untuk HP.
  const submit=(body,at=T(10,16))=>tx(db,()=>{const admitted=admitGuideForm(db,'submit',{token,...body}),result=submitGuideForm(db,admitted,at);
   recordGuideFormResult(db,admitted,result,null);return {admitted,receipt:guideFormReceipt(admitted,result)};});
- // 10 pengantaran bersih per guide pada 10 Oktober (nilai 100), berjarak 20 menit.
- const deliveries=(guideId,{berat=null}={})=>{
-  const items=Array.from({length:10},(_,i)=>({evaluationId:crypto.randomUUID(),guideId,guideName:'x',pos:3,timestamp:iso(T(10,8,i*20)),
+ // 10 pengantaran bersih per guide (nilai 100), berjarak 20 menit; bawaan 10 Oktober.
+ const deliveries=(guideId,{berat=null,day=10}={})=>{
+  const items=Array.from({length:10},(_,i)=>({evaluationId:crypto.randomUUID(),guideId,guideName:'x',pos:3,timestamp:iso(T(day,8,i*20)),
    criteria:{idCard:true,seragam:'lengkap',teguran:[],etika:0,berat:i===0?berat:null,apresiasi:null},catatan:i===0&&berat?'Dilihat sendiri oleh petugas.':'',petugasId:petugas.id}));
-  const r=tx(db,()=>ingestGuideEvaluations(db,{id:link.id,pos:3},items,T(10,18)));
+  const r=tx(db,()=>ingestGuideEvaluations(db,{id:link.id,pos:3},items,T(day,18)));
   assert.deepEqual(r.rejected,[]);return items;
  };
  const report=id=>one(db,'SELECT * FROM visit_guest_reports WHERE id=?',id);
  const decide=(id,action,extra={})=>{const r=report(id);return route(pengelola,'guest-reports/decide','POST',{id,row_version:Number(r.row_version),action,...extra});};
- return {db,pengelola,pimpinan,link,petugas,route,laporan,komplain,submit,deliveries,report,decide};
+ // Isian manual staff di portal. Jam dikunci ke Oktober 2026 supaya batas "paling lama 90 hari
+ // ke belakang" tidak membuat tes bergantung pada tanggal saat dijalankan.
+ const catat=(body,at=T(10,16))=>tx(db,()=>saveGuestReport(db,pengelola,body,audit,at));
+ return {db,pengelola,pimpinan,link,petugas,route,laporan,komplain,submit,deliveries,report,decide,catat};
 }
 
 test('ekspor memeriksa seluruh halaman beserta versi keputusan sebelum menghasilkan Excel',async t=>{
@@ -84,7 +90,8 @@ test('konteks formulir pos membawa daftar review negatif & komplain; potongan ba
  assert(k.laporan.review.every(x=>x.perluCatatan===true));
  assert.equal(k.laporan.mundurHari,7);assert.equal(k.laporan.keteranganMin,3);assert.equal(k.laporan.kronologiMaks,1000);
  assert(!JSON.stringify(k).includes('pot_review'),'bobot tidak dikirim ke HP');
- const scoring=f.route(f.pengelola,'scoring');assert.equal(scoring.petunjuk.pot_review,5);
+ const scoring=f.route(f.pengelola,'scoring');
+ assert.equal(scoring.petunjuk.pot_review,50);assert.equal(scoring.petunjuk.poin_positif,200);
  // Jenis baru bisa diatur di Aturan Nilai seperti jenis pelanggaran berat.
  const added=f.route(f.pengelola,'scoring/types','POST',{jenis:'komplain',label:'Membawa tamu ke tempat belanja tertentu',aktif:true});
  assert.equal(added.jenis,'komplain');assert.equal(added.perlu_catatan,true);
@@ -126,84 +133,160 @@ test('catatan dari HP: diterima menunggu, kiriman ulang diakui, bentuk dan atura
  assert(logged.length>0&&!JSON.stringify(logged).includes('ketus'));
 });
 
-test('keputusan Pengelola: potongan review bebas 1–100, komplain wajib klarifikasi, tolak wajib alasan, buka dan pindah diaudit',t=>{
+test('keputusan Pengelola: besar dampak dari Aturan Nilai, komplain wajib klarifikasi, tolak wajib alasan, buka dan pindah diaudit',t=>{
  const f=fixture(t),r=f.laporan(),k=f.komplain();f.submit({laporan:[r,k]});
- for(const potongan of [0,101,2.5,'',null])assert.throws(()=>f.decide(r.evaluationId,'setujui',{potongan}),/Potongan review negatif harus bilangan bulat 1–100/,String(potongan));
+ // Besarnya TIDAK lagi diketik Pengelola (pemilik, 14 Desember 2026): diambil dari Aturan Nilai
+ // saat keputusan diambil, lalu dibekukan di catatan.
  const approved=f.decide(r.evaluationId,'setujui',{potongan:37,catatan:'Dikonfirmasi koordinator lapangan.'});
- assert.equal(approved.status,'disetujui');assert.equal(approved.potongan,37);
- assert.throws(()=>f.decide(r.evaluationId,'setujui',{potongan:5}),e=>e.status===409);
+ assert.equal(approved.status,'disetujui');
+ assert.equal(approved.potongan,50,'angka dari layar diabaikan; dipakai pot_review Aturan Nilai');
+ assert.equal(approved.tambahan,null);
+ assert.throws(()=>f.decide(r.evaluationId,'setujui'),e=>e.status===409);
  f.decide(r.evaluationId,'buka',{catatan:'Salah pilih guide.'});
  assert.equal(f.report(r.evaluationId).potongan,null);assert.equal(f.report(r.evaluationId).status,'menunggu');
  assert.throws(()=>f.decide(k.evaluationId,'setujui'),/klarifikasi guide/);
  assert.throws(()=>f.decide(k.evaluationId,'tolak',{catatan:''}),/alasan penolakan/);
  const sah=f.decide(k.evaluationId,'setujui',{klarifikasi:'Guide tidak menanggapi panggilan 3 hari.'});
- assert.equal(sah.status,'disetujui');assert.equal(sah.potongan,null);
- // Pindah hanya selama menunggu, ke jenis aktif di daftar tujuan.
- assert.throws(()=>f.decide(k.evaluationId,'pindah',{kode:'kurang-ramah'}),e=>e.status===409);
- assert.throws(()=>f.decide(r.evaluationId,'pindah',{kode:'kurang-ramah'}),/Pilih jenis komplain/);
- const moved=f.decide(r.evaluationId,'pindah',{kode:'komplain-kasar',catatan:'Isinya ancaman, bukan soal pelayanan.'});
+ assert.equal(sah.status,'disetujui');assert.equal(sah.potongan,null);assert.equal(sah.tambahan,null);
+ // Review positif memakai poin_positif dan mengisi kolom tambahan, bukan potongan.
+ const pujian=f.catat({jenis:'positif',kode:'positif-ramah',guideId:'G-001',pos:3,tanggal:'2026-10-10',
+  keterangan:'Wisatawan memuji guide lewat kartu QR Pos 3.'});
+ const positif=f.decide(pujian.id,'setujui',{catatan:'Kartu QR diperiksa Pengelola.'});
+ assert.equal(positif.tambahan,200);assert.equal(positif.potongan,null);assert.equal(positif.sumber,'portal');
+ // Pindah hanya selama menunggu, dan jenis tujuan wajib disebut (tiga jenis sejak 14 Des 2026).
+ assert.throws(()=>f.decide(k.evaluationId,'pindah',{jenis:'review',kode:'kurang-ramah'}),e=>e.status===409);
+ assert.throws(()=>f.decide(r.evaluationId,'pindah',{jenis:'review',kode:'kurang-ramah'}),/Pilih jenis tujuan/);
+ assert.throws(()=>f.decide(r.evaluationId,'pindah',{jenis:'komplain',kode:'kurang-ramah'}),/Pilih jenis komplain/);
+ const moved=f.decide(r.evaluationId,'pindah',{jenis:'komplain',kode:'komplain-kasar',catatan:'Isinya ancaman, bukan soal pelayanan.'});
  assert.equal(moved.jenis,'komplain');assert.equal(moved.jenisAwal,'review');assert.equal(moved.kode,'komplain-kasar');assert.equal(moved.status,'menunggu');
- const audit=all(f.db,"SELECT * FROM audit_events WHERE object_type='visit_guest_reports' ORDER BY occurred_at");
- assert.deepEqual(audit.map(a=>JSON.parse(a.change_summary).tindakan),['setujui','buka','setujui','pindah']);
- assert.equal(JSON.parse(audit[0].change_summary).sesudah.potongan,37);
- // Pimpinan melihat tanpa data wisatawan dan tidak bisa memutuskan.
+ const audit=all(f.db,"SELECT * FROM audit_events WHERE object_type='visit_guest_reports' ORDER BY occurred_at,rowid");
+ assert.equal(audit.filter(a=>a.action==='CREATE').length,1,'isian manual staff ikut diaudit');
+ assert.deepEqual(audit.filter(a=>a.action==='DECIDE').map(a=>JSON.parse(a.change_summary).tindakan),['setujui','buka','setujui','setujui','pindah']);
+ assert.equal(JSON.parse(audit[0].change_summary).sesudah.potongan,50);
+ // Pimpinan melihat tanpa data wisatawan, dan tidak bisa mencatat atau memutuskan.
  const forPimpinan=f.route(f.pimpinan,'guest-reports','GET',{},'from=2026-10-01&to=2026-10-31');
  assert.equal(forPimpinan.can_decide,false);assert(forPimpinan.items.every(x=>x.wisatawan===null));
  assert(!JSON.stringify(forPimpinan).includes('Australia'));
  assert.throws(()=>f.route(f.pimpinan,'guest-reports/decide','POST',{id:k.evaluationId,row_version:1,action:'buka'}),e=>e.status===403);
+ assert.throws(()=>f.route(f.pimpinan,'guest-reports','POST',{jenis:'positif',kode:'positif-ramah',guideId:'G-001',pos:3,tanggal:'2026-10-10',keterangan:'Uji izin.'}),e=>e.status===403);
  assert.throws(()=>f.route(f.pimpinan,'scoring/reports','POST',{pot_review:8,row_version:1}),e=>e.status===403);
  const forPengelola=f.route(f.pengelola,'guest-reports','GET',{},'from=2026-10-01&to=2026-10-31&jenis=komplain');
  assert.equal(forPengelola.items.length,2);assert.equal(forPengelola.items.find(x=>x.id===k.evaluationId).wisatawan.asal,'Australia');
- assert.equal(forPengelola.menunggu_semua,1);assert.deepEqual(forPengelola.menunggu_jenis,{review:0,komplain:1});
- // Potongan bawaan bisa diubah Pengelola dan diaudit.
+ assert.equal(forPengelola.menunggu_semua,1);assert.deepEqual(forPengelola.menunggu_jenis,{positif:0,review:0,komplain:1});
+ // Besar dampak bisa diubah Pengelola dan diaudit; keputusan yang sudah diambil tidak berubah.
  const settings=f.route(f.pengelola,'scoring');
- assert.equal(f.route(f.pengelola,'scoring/reports','POST',{pot_review:12,row_version:settings.petunjuk.row_version}).pot_review,12);
+ const saved=f.route(f.pengelola,'scoring/reports','POST',{pot_review:12,poin_positif:300,row_version:settings.petunjuk.row_version});
+ assert.equal(saved.pot_review,12);assert.equal(saved.poin_positif,300);
+ assert.equal(f.report(pujian.id).tambahan,200,'keputusan lama dibekukan');
  assert.throws(()=>f.route(f.pengelola,'scoring/reports','POST',{pot_review:0,row_version:settings.petunjuk.row_version+1}),/1–100/);
+ assert.throws(()=>f.route(f.pengelola,'scoring/reports','POST',{poin_positif:1001,row_version:settings.petunjuk.row_version+1}),/1–1000/);
 });
 
-test('nilai akhir bulanan: review memotong tanpa batas, komplain dan pelanggaran berat menghapus nilai dan keluar dari peringkat',t=>{
+test('isian manual staff di portal: jenis, guide, pos, tanggal, dan rincian diperiksa',t=>{
+ const f=fixture(t);
+ const body=(extra={})=>({jenis:'positif',kode:'positif-ramah',guideId:'G-001',pos:3,tanggal:'2026-10-10',
+  keterangan:'Wisatawan memuji guide lewat kartu QR Pos 3.',...extra});
+ const saved=f.catat(body());
+ assert.equal(saved.jenis,'positif');assert.equal(saved.jenisAwal,'positif');assert.equal(saved.sumber,'portal');
+ assert.equal(saved.status,'menunggu');assert.equal(saved.pos,3);assert.equal(saved.tanggal,'2026-10-10');
+ assert.equal(saved.petugas,'kunjungan.laporan','pencatat portal, bukan petugas pos');
+ assert.throws(()=>f.catat(body({jenis:'pujian'})),/Pilih jenis catatan/);
+ assert.throws(()=>f.catat(body({kode:'kurang-ramah'})),/Pilih jenis review positif/);
+ assert.throws(()=>f.catat(body({guideId:'G-999'})),e=>e.status===404);
+ assert.throws(()=>f.catat(body({pos:2})),/Pos 1 atau Pos 3/);
+ assert.throws(()=>f.catat(body({tanggal:'2026-10-32'})),/tidak valid/);
+ assert.throws(()=>f.catat(body({tanggal:'2026-10-11'})),/masa depan/);
+ assert.throws(()=>f.catat(body({tanggal:'2026-06-01'})),/90 hari ke belakang/);
+ assert.throws(()=>f.catat(body({keterangan:'ok'})),/wajib diisi/);
+ // Komplain yang dicatat di portal tetap wajib kronologi, sama dengan dari HP pos.
+ assert.throws(()=>f.catat(body({jenis:'komplain',kode:'komplain-kasar',kronologi:''})),/Kronologi wajib diisi/);
+ const komplain=f.catat(body({jenis:'komplain',kode:'komplain-kasar',kronologi:'Petugas Pos 1 mencatat ancaman di pelataran.',
+  wisatawan:{nama:'Wisatawan Fiktif',asal:'Jerman',kontak:''}}));
+ assert.equal(komplain.kronologi,'Petugas Pos 1 mencatat ancaman di pelataran.');
+ assert.equal(komplain.wisatawan.asal,'Jerman');
+ // Catatan portal tidak ikut dihitung sebagai catatan petugas pos.
+ const month=visitOverview(f.db,'2026-10-01','2026-10-31');
+ assert.equal(month.perPetugas.length,0);
+ assert.deepEqual(month.ringkasan.laporan.positif,{disetujui:0,menunggu:1,tambahan:0});
+});
+
+test('nilai akhir bulanan: review positif +200, review negatif −50, komplain menghapus perolehan satu minggu',t=>{
  const f=fixture(t);
  f.deliveries('G-001');f.deliveries('G-002');const beratItems=f.deliveries('G-003',{berat:'pungutan'});f.deliveries('G-004');f.deliveries('G-005');
- const r1=f.laporan(),r2=f.laporan({kode:'terlambat'}),k=f.komplain({guideId:'G-002'}),pending=f.laporan({guideId:'G-004'});
- const big=[1,2,3].map(()=>f.laporan({guideId:'G-005'}));
- f.submit({laporan:[r1,r2,k,pending,...big]});
- f.decide(r1.evaluationId,'setujui',{potongan:5});f.decide(r2.evaluationId,'setujui',{potongan:3});
+ const r1=f.laporan(),k=f.komplain({guideId:'G-002'}),pending=f.laporan({guideId:'G-004'});
+ f.submit({laporan:[r1,k,pending]});
+ const pujian=f.catat({jenis:'positif',kode:'positif-ramah',guideId:'G-005',pos:3,tanggal:'2026-10-10',
+  keterangan:'Wisatawan memuji guide lewat kartu QR Pos 3.'});
+ f.decide(r1.evaluationId,'setujui',{catatan:'Dikonfirmasi koordinator lapangan.'});
  f.decide(k.evaluationId,'setujui',{klarifikasi:'Guide mengakui meminta uang tambahan.'});
- for(const b of big)f.decide(b.evaluationId,'setujui',{potongan:40});
+ f.decide(pujian.id,'setujui',{catatan:'Kartu QR diperiksa Pengelola.'});
  const flag=one(f.db,"SELECT * FROM visit_flags WHERE evaluation_id=?",beratItems[0].evaluationId.toLowerCase());
  f.route(f.pengelola,'flags/decide','POST',{id:flag.id,row_version:Number(flag.row_version),action:'setujui'});
 
  const month=visitOverview(f.db,'2026-10-01','2026-10-31'),g=id=>month.perGuide.find(x=>x.guideId===id);
  assert.equal(month.aturan.satu_bulan,true);
- assert.equal(g('G-001').nilai,100);assert.equal(g('G-001').potonganReview,8);assert.equal(g('G-001').nilaiAkhir,92);
- assert.equal(g('G-001').status,'bawah');assert.match(g('G-001').alasan,/review negatif 8/);
- assert.equal(g('G-005').nilaiAkhir,0,'potongan tanpa batas, nilai akhir paling rendah 0');assert.equal(g('G-005').status,'bawah');
- assert.equal(g('G-002').nilaiAkhir,0);assert.equal(g('G-002').status,'gugur');assert.equal(g('G-002').sebab,'komplain');assert.equal(g('G-002').peringkat,null);
+ // Review negatif: −50 dari Aturan Nilai.
+ assert.equal(g('G-001').nilai,100);assert.equal(g('G-001').potonganReview,50);assert.equal(g('G-001').nilaiAkhir,50);
+ assert.equal(g('G-001').status,'layak');
+ // Review positif: +200 di atas rata-rata nilai pengantaran.
+ assert.equal(g('G-005').positif,1);assert.equal(g('G-005').poinPositif,200);
+ assert.equal(g('G-005').nilaiAkhir,300);assert.equal(g('G-005').status,'layak');
+ // Komplain: seluruh perolehan minggu 5–11 Oktober dihapus, pengantarannya tetap pembagi, dan
+ // guide tetap diperingkat (tidak lagi gugur seperti aturan 23 November 2026).
+ assert.equal(g('G-002').antar,10);assert.equal(g('G-002').nilai,100);
+ assert.equal(g('G-002').nilaiDasar,0);assert.equal(g('G-002').nilaiAkhir,0);
+ assert.equal(g('G-002').hariDihapus,1);assert.equal(g('G-002').mingguDihapus,1);
+ assert.equal(g('G-002').status,'layak');assert.match(g('G-002').alasan,/perolehan 1 hari dihapus/);
+ assert.notEqual(g('G-002').peringkat,null);
+ // Pelanggaran berat terverifikasi tetap menghapus nilai bulan itu dan keluar dari peringkat.
  assert.equal(g('G-003').nilaiAkhir,0);assert.equal(g('G-003').status,'gugur');assert.equal(g('G-003').sebab,'berat');assert.equal(g('G-003').peringkat,null);
- assert.equal(g('G-004').status,'layak');assert.match(g('G-004').alasan,/review negatif yang belum diputuskan/);assert.equal(g('G-004').nilaiAkhir,100,'yang menunggu belum memotong');
- assert.deepEqual(month.peringkat.nilaiTertinggi.map(x=>[x.guideId,x.peringkat]),[['G-004',1],['G-001',2],['G-005',3]]);
- assert.deepEqual(month.peringkat.nilaiTerendah.map(x=>x.guideId),['G-005','G-001','G-004']);
+ // Yang masih menunggu belum berdampak, hanya diberi keterangan.
+ assert.equal(g('G-004').status,'layak');assert.match(g('G-004').alasan,/review negatif yang belum diputuskan/);assert.equal(g('G-004').nilaiAkhir,100);
+ assert.deepEqual(month.peringkat.nilaiTertinggi.map(x=>[x.guideId,x.peringkat]),[['G-005',1],['G-004',2],['G-001',3],['G-002',4]]);
+ assert.deepEqual(month.peringkat.nilaiTerendah.map(x=>x.guideId),['G-002','G-001','G-004','G-005']);
+ assert.deepEqual(month.peringkat.reviewPositif.map(x=>[x.guideId,x.poinPositif]),[['G-005',200]]);
+ assert.deepEqual(month.peringkat.reviewNegatif.map(x=>[x.guideId,x.potonganReview]),[['G-001',50]]);
  assert.deepEqual(month.peringkat.komplainDisetujui.map(x=>x.guideId),['G-002']);
  assert.deepEqual(month.peringkat.beratTerverifikasi.map(x=>x.guideId),['G-003']);
- assert.deepEqual(month.peringkat.reviewNegatif.map(x=>[x.guideId,x.potonganReview]),[['G-005',120],['G-001',8]]);
- assert.deepEqual(month.perGuide.slice(-2).map(x=>x.guideId),['G-002','G-003'],'nilai yang dihapus tercantum tanpa peringkat di bawah');
- assert.equal(month.ringkasan.layak,1);assert.equal(month.diperingkat,3);
- assert.deepEqual(month.ringkasan.laporan,{review:{disetujui:5,menunggu:1,potongan:128},komplain:{disetujui:1,menunggu:0}});
+ assert.deepEqual(month.perGuide.slice(-1).map(x=>x.guideId),['G-003'],'nilai yang dihapus tercantum tanpa peringkat di bawah');
+ assert.equal(month.ringkasan.layak,4);assert.equal(month.diperingkat,4);
+ assert.deepEqual(month.ringkasan.laporan,{positif:{disetujui:1,menunggu:0,tambahan:200},
+  review:{disetujui:1,menunggu:1,potongan:50},komplain:{disetujui:1,menunggu:0}});
  // Angka pos tidak berubah oleh review atau komplain.
  assert.equal(month.ringkasan.nilai,100);assert.equal(month.ringkasan.persenId,1);
  const petugas=month.perPetugas.find(p=>p.petugas==='Petugas Fiktif');
- assert.equal(petugas.review,6);assert.equal(petugas.komplain,1);assert.equal(petugas.laporanDitolak,0);assert.equal(petugas.pengantaran,50);
- // Rentang bukan satu bulan: tanpa nilai akhir dan status reward, tetapi nilai yang dihapus tetap tidak diperingkat.
+ assert.equal(petugas.review,2);assert.equal(petugas.komplain,1);assert.equal(petugas.laporanDitolak,0);assert.equal(petugas.pengantaran,50);
+ // Rentang bukan satu bulan: tanpa nilai akhir dan status reward, tetapi perolehan minggu
+ // berkomplain tetap dihapus dan dipakai mengurutkan.
  const range=visitOverview(f.db,'2026-10-05','2026-10-20');
- assert.equal(range.perGuide.find(x=>x.guideId==='G-001').nilaiAkhir,null);assert.equal(range.perGuide.find(x=>x.guideId==='G-001').status,undefined);
- assert(!range.peringkat.nilaiTertinggi.some(x=>['G-002','G-003'].includes(x.guideId)));
+ assert.equal(range.perGuide.find(x=>x.guideId==='G-001').nilaiAkhir,null);
+ assert.equal(range.perGuide.find(x=>x.guideId==='G-001').status,undefined);
+ assert.equal(range.perGuide.find(x=>x.guideId==='G-002').nilaiDasar,0);
+ assert(!range.peringkat.nilaiTertinggi.some(x=>x.guideId==='G-003'));
  // Laporan bulanan berikutnya membandingkan jumlah layak reward Oktober dengan aturan yang sama.
  const november=visitReport(f.db,'bulan','2026-11',Date.UTC(2026,10,15,4));
- assert.equal(november.sebelumnya.layak,1);
- // Rumus bersama: komplain/berat → 0; review → nilai − potongan, paling rendah 0.
- assert.equal(nilaiAkhirOf({nilai:97.5,potonganReview:2,komplain:0,berat:0}),95.5);
- assert.equal(nilaiAkhirOf({nilai:97.5,potonganReview:200,komplain:0,berat:0}),0);
- assert.equal(nilaiAkhirOf({nilai:100,potonganReview:0,komplain:1,berat:0}),0);
+ assert.equal(november.sebelumnya.layak,4);
+ // Rumus bersama: pelanggaran berat → 0; selainnya nilaiDasar + poin positif − potongan, ≥ 0.
+ assert.equal(nilaiAkhirOf({nilai:97.5,potonganReview:2,berat:0}),95.5);
+ assert.equal(nilaiAkhirOf({nilai:97.5,potonganReview:200,berat:0}),0);
+ assert.equal(nilaiAkhirOf({nilai:100,poinPositif:200,potonganReview:50,berat:0}),250);
+ assert.equal(nilaiAkhirOf({nilai:100,nilaiDasar:0,berat:0}),0,'perolehan minggu berkomplain sudah dihapus di nilaiDasar');
+ assert.equal(nilaiAkhirOf({nilai:100,berat:1}),0);
+});
+
+test('komplain hanya menghapus perolehan minggunya sendiri, bukan seluruh bulan',t=>{
+ const f=fixture(t);
+ // 10 pengantaran bersih pada 10 Oktober (minggu 5–11) dan 10 lagi pada 20 Oktober (minggu 19–25).
+ f.deliveries('G-001');f.deliveries('G-001',{day:20});
+ const k=f.komplain({guideId:'G-001',tanggal:'2026-10-10'});
+ f.submit({laporan:[k]});
+ f.decide(k.evaluationId,'setujui',{klarifikasi:'Guide mengakui.'});
+ const g=visitOverview(f.db,'2026-10-01','2026-10-31').perGuide.find(x=>x.guideId==='G-001');
+ assert.equal(g.antar,20);assert.equal(g.nilai,100,'angka pos tetap apa adanya');
+ assert.equal(g.hariDihapus,1);assert.equal(g.mingguDihapus,1);
+ assert.equal(g.nilaiDasar,50,'perolehan 10 Oktober dihapus, 20 Oktober tetap: 1000/20');
+ assert.equal(g.nilaiAkhir,50);
+ assert.equal(g.status,'layak');
 });
 
 test('gateway Pages meneruskan daftar review & komplain tanpa isian internal; konteks rusak tidak diteruskan',async()=>{
@@ -220,15 +303,20 @@ test('gateway Pages meneruskan daftar review & komplain tanpa isian internal; ko
  assert.equal((await call({laporan:{...laporan,mundurHari:'7'}})).status,503);
 });
 
-test('basis data lokal lama: jenis review/komplain dan potongan bawaan ditambahkan tanpa mengubah data',t=>{
+test('basis data lokal lama: jenis review/komplain/positif, besar dampak, dan kolom sumber ditambahkan tanpa mengubah data',t=>{
  const dir=mkdtempSync(resolve(tmpdir(),'sph-laporan-')),path=resolve(dir,'portal.sqlite');
  let db;t.after(()=>{db?.close();rmSync(dir,{recursive:true,force:true});});
  const schema=readFileSync(new URL('../schema.sql',import.meta.url),'utf8');
- const lama=schema.replace("CHECK(jenis IN('teguran','berat','apresiasi','review','komplain'))","CHECK(jenis IN('teguran','berat','apresiasi'))")
+ const lama=schema.replace("CHECK(jenis IN('teguran','berat','apresiasi','positif','review','komplain'))","CHECK(jenis IN('teguran','berat','apresiasi'))")
   .replace(/-- Jenis keluhan wisatawan[\s\S]*?\('komplain-lain'[^\n]*\n/,'')
-  .replace(/,\n -- Potongan bawaan saat Pengelola[^\n]*\n pot_review INTEGER NOT NULL DEFAULT 5 CHECK\(pot_review BETWEEN 1 AND 100\)\);/,');')
-  .replace(/-- Review negatif dan komplain wisatawan yang dicatat[\s\S]*?CREATE INDEX IF NOT EXISTS visit_guest_reports_guide_day[^\n]*\n/,'');
- assert(!lama.includes('visit_guest_reports')&&!lama.includes('pot_review')&&!lama.includes("'komplain'"),'skema lama tersusun');
+  .replace(/-- Jenis review positif untuk menu Review[\s\S]*?\('positif-lain'[^\n]*\n/,'')
+  .replace(/,\n -- Besar dampak review saat Pengelola[\s\S]*?poin_positif INTEGER NOT NULL DEFAULT 200 CHECK\(poin_positif BETWEEN 1 AND 1000\)\);/,');')
+  .replace(/-- Review wisatawan \(positif dan negatif\)[\s\S]*?CREATE INDEX IF NOT EXISTS visit_guest_reports_guide_day[^\n]*\n/,'')
+  .replace(/\n -- etika_min: batas bawah[\s\S]*?etika_min INTEGER NOT NULL DEFAULT -10 CHECK\(etika_min BETWEEN -50 AND 0\),/,'')
+  .replace("CHECK(pot_kurang<=pot_tidak), CHECK(pot_id+pot_tidak+2*pot_teguran-etika_min<=100));","CHECK(pot_kurang<=pot_tidak), CHECK(pot_id+pot_tidak+2*pot_teguran<=100));")
+;
+ assert(!lama.includes('visit_guest_reports')&&!lama.includes('pot_review')&&!lama.includes("'komplain'")
+  &&!lama.includes("'positif'")&&!lama.includes('etika_min INTEGER')&&!lama.includes("'2027-01'"),'skema lama tersusun');
  db=new DatabaseSync(path);db.exec(lama);
  assert.throws(()=>db.prepare("INSERT INTO visit_finding_types(id,jenis,label,urut,perlu_catatan,created_at,updated_at,row_version) VALUES('x','review','X uji',1,1,'t','t',1)").run(),/CHECK constraint failed/);
  const before=db.prepare("SELECT id,jenis,label FROM visit_finding_types ORDER BY id").all();
@@ -237,12 +325,22 @@ test('basis data lokal lama: jenis review/komplain dan potongan bawaan ditambahk
  const after=all(db,"SELECT id,jenis,label FROM visit_finding_types ORDER BY id");
  for(const t of before)assert(after.some(x=>x.id===t.id&&x.jenis===t.jenis&&x.label===t.label),`jenis lama ${t.id} tetap`);
  assert.equal(after.filter(x=>x.jenis==='review').length,5);assert.equal(after.filter(x=>x.jenis==='komplain').length,5);
- assert.equal(one(db,'SELECT pot_review FROM visit_form_settings WHERE id=1').pot_review,5);
+ assert.equal(after.filter(x=>x.jenis==='positif').length,5);
+ const settings=one(db,'SELECT pot_review,poin_positif FROM visit_form_settings WHERE id=1');
+ assert.equal(settings.pot_review,50,'bawaan lama 5 diganti 50 (pemilik, 14 Desember 2026)');
+ assert.equal(settings.poin_positif,200);
+ // Catatan wisatawan dibangun ulang dengan kolom sumber/tambahan, dan aturan Januari 2027 ada.
+ const reports=all(db,'PRAGMA table_info(visit_guest_reports)').map(c=>c.name);
+ assert(reports.includes('sumber')&&reports.includes('tambahan'));
+ const rule=one(db,"SELECT * FROM visit_score_rules WHERE berlaku_mulai='2027-01'");
+ assert.deepEqual([rule.pot_id,rule.pot_kurang,rule.pot_tidak,rule.etika_min],[20,30,30,-50]);
+ assert.equal(one(db,"SELECT etika_min FROM visit_score_rules WHERE berlaku_mulai='2026-01'").etika_min,-10,'aturan lama tetap −10');
  assert.equal(Object.values(db.prepare('PRAGMA integrity_check').get())[0],'ok');
  db.exec('PRAGMA writable_schema=ON');
  assert.throws(()=>db.prepare("UPDATE sqlite_schema SET sql=sql WHERE name='visit_finding_types'").run(),/may not be modified/,'mode defensif kembali aktif');
  db.exec('PRAGMA writable_schema=OFF');
  assert.throws(()=>db.prepare("INSERT INTO visit_finding_types(id,jenis,label,urut,perlu_catatan,created_at,updated_at,row_version) VALUES('y','pujian','Y uji',1,1,'t','t',1)").run(),/CHECK constraint failed/);
  db.close();db=openDb(path);
- assert.equal(all(db,"SELECT id FROM visit_finding_types WHERE jenis IN('review','komplain')").length,10,'membuka ulang tidak menggandakan');
+ assert.equal(all(db,"SELECT id FROM visit_finding_types WHERE jenis IN('positif','review','komplain')").length,15,'membuka ulang tidak menggandakan');
+ assert.equal(all(db,"SELECT berlaku_mulai FROM visit_score_rules").length,2);
 });

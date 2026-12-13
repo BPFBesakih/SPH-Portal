@@ -1,5 +1,6 @@
-// Etika −10..+10 menggantikan teguran perilaku (keputusan pemilik 17 November 2026).
-// Basis data lokal (SQLite) yang dibuat dengan batas lama −5..+5 dilonggarkan saat dibuka.
+// Etika menggantikan teguran perilaku (keputusan pemilik 17 November 2026), batas bawahnya
+// dilonggarkan menjadi −50 pada 14 Desember 2026. Basis data lokal (SQLite) yang dibuat dengan
+// batas lama −5..+5 atau −10..+10 dilonggarkan saat dibuka.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -16,16 +17,16 @@ const row=(id,etika,extra={})=>({id,pos:1,guide_id:'G-001',guide_name:'Guide Fik
 const put=(db,r)=>db.prepare(`INSERT INTO visit_evaluations(${Object.keys(r).join(',')}) VALUES(${Object.keys(r).map(()=>'?').join(',')})`).run(...Object.values(r));
 const evaluationsSql=db=>one(db,"SELECT sql FROM sqlite_schema WHERE type='table' AND name='visit_evaluations'").sql;
 
-test('basis data lokal lama: batas Etika −5..+5 dilonggarkan menjadi −10..+10 tanpa mengubah data',t=>{
+test('basis data lokal lama: batas Etika −5..+5 dilonggarkan menjadi −50..+10 tanpa mengubah data',t=>{
   const dir=mkdtempSync(resolve(tmpdir(),'sph-etika-')),path=resolve(dir,'portal.sqlite');
   let db;
   t.after(()=>{db?.close();rmSync(dir,{recursive:true,force:true});});
   const fresh=openDb(':memory:');
-  assert.match(evaluationsSql(fresh),/etika BETWEEN -10 AND 10/,'instalasi baru langsung memakai batas baru');
+  assert.match(evaluationsSql(fresh),/etika BETWEEN -50 AND 10/,'instalasi baru langsung memakai batas baru');
   fresh.close();
   const schema=readFileSync(new URL('../schema.sql',import.meta.url),'utf8');
   db=new DatabaseSync(path);
-  db.exec(schema.replace('etika BETWEEN -10 AND 10','etika BETWEEN -5 AND 5')
+  db.exec(schema.replace('etika BETWEEN -50 AND 10','etika BETWEEN -5 AND 5')
     .replace(',\n etika_next_row INTEGER NOT NULL DEFAULT 2 CHECK(etika_next_row>=2)',''));
   insert(db,'visit_guides',{id:'G-001',seq:1,name:'Guide Fiktif',kategori:'Asing',regu:'A1',is_active:1});
   const lama=crypto.randomUUID();put(db,row(lama,-5));
@@ -36,9 +37,9 @@ test('basis data lokal lama: batas Etika −5..+5 dilonggarkan menjadi −10..+1
   db.exec('PRAGMA writable_schema=ON');
   assert.throws(()=>db.prepare("UPDATE sqlite_schema SET sql=sql WHERE name='visit_evaluations'").run(),/may not be modified/);
   db.exec('PRAGMA writable_schema=OFF');
-  assert.match(evaluationsSql(db),/etika BETWEEN -10 AND 10/);assert.doesNotMatch(evaluationsSql(db),/etika BETWEEN -5 AND 5/);
-  for(const etika of [-10,10])put(db,row(crypto.randomUUID(),etika));
-  for(const etika of [-11,11])assert.throws(()=>put(db,row(crypto.randomUUID(),etika)),/CHECK constraint failed/,`Etika ${etika}`);
+  assert.match(evaluationsSql(db),/etika BETWEEN -50 AND 10/);assert.doesNotMatch(evaluationsSql(db),/etika BETWEEN -5 AND 5/);
+  for(const etika of [-50,-10,10])put(db,row(crypto.randomUUID(),etika));
+  for(const etika of [-51,11])assert.throws(()=>put(db,row(crypto.randomUUID(),etika)),/CHECK constraint failed/,`Etika ${etika}`);
   assert.equal(one(db,'SELECT etika FROM visit_evaluations WHERE id=?',lama).etika,-5,'baris lama utuh');
   assert.equal(Object.values(one(db,'PRAGMA integrity_check'))[0],'ok');
   // Dibuka sekali lagi: tidak diubah lagi.
@@ -63,17 +64,19 @@ test('nilai pengantaran = 100 − potongan + Etika; Etika plus boleh di atas 100
   assert.equal(oldRule.pot_tidak,50,'aturan yang disimpan tetap utuh');
 });
 
-test('kiriman baru dari HP pos: Etika hanya 0 sampai −10, plus dari HP lama ditolak dengan petunjuk (pemilik, 6 Desember 2026)',()=>{
+test('kiriman baru dari HP pos: Etika hanya 0 sampai −50, plus dari HP lama ditolak dengan petunjuk (pemilik, 6 Desember 2026)',()=>{
   const base={evaluationId:crypto.randomUUID(),guideId:'G-001',guideName:'Guide Fiktif',pos:1,timestamp:new Date().toISOString()};
   const baru=etika=>checkGuideItem({...base,criteria:{idCard:true,seragam:'lengkap',etika,berat:null,apresiasi:null}},1);
   const lama=etika=>checkGuideItem({...base,criteria:{idCard:true,uniform:1,etika}},1);
-  for(const etika of [0,-1,-10])assert.deepEqual(baru(etika),[],`Etika ${etika}`);
+  for(const etika of [0,-1,-10,-50])assert.deepEqual(baru(etika),[],`Etika ${etika}`);
   for(const etika of [1,10])assert.deepEqual(baru(etika),[etikaPlusDitolak],`Etika ${etika}`);
-  for(const etika of [11,-11,1.5,'1'])assert.match(baru(etika).join(),/-10 sampai 0/,`Etika ${etika}`);
+  for(const etika of [11,-51,1.5,'1'])assert.match(baru(etika).join(),/-50 sampai 0/,`Etika ${etika}`);
   // Cara lama (HP sebelum 2.2) mengikuti aturan yang sama.
   assert.deepEqual(lama(-5),[]);assert.deepEqual(lama(3),[etikaPlusDitolak]);assert.match(lama(6).join(),/-5 sampai 0/);
   // Formulir 2.2 (teguran) tidak terdampak.
   assert.deepEqual(checkGuideItem({...base,criteria:{idCard:true,seragam:'kurang',teguran:['antrean'],berat:null,apresiasi:null}},1),[]);
-  // Kolom, riwayat, dan tanda "server menyimpan Etika" untuk HP tetap −10..+10; hanya kiriman baru yang dibatasi.
-  assert.deepEqual([scoringRules.etikaMin,scoringRules.etikaMaks,scoringRules.etikaMaksKiriman],[-10,10,0]);
+  // Batas MUTLAK kolom −50..+10 (plus hanya untuk data sebelum 6 Desember 2026); kiriman baru
+  // dibatasi 0 ke bawah. Rentang yang ditawarkan HP mengikuti etika_min aturan bulan berjalan.
+  assert.deepEqual([scoringRules.etikaMin,scoringRules.etikaMaks,scoringRules.etikaMaksKiriman],[-50,10,0]);
+  assert.equal(scoringRules.etikaLangkah,5,'tombol − / + melangkah 5 supaya −50 tidak perlu 50 ketukan');
 });

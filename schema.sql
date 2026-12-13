@@ -368,13 +368,14 @@ CREATE TABLE IF NOT EXISTS visit_evaluations (
  id TEXT PRIMARY KEY CHECK(length(id)=36), link_id TEXT REFERENCES guide_form_links(id), pos INTEGER NOT NULL CHECK(pos IN(1,3)),
  guide_id TEXT NOT NULL REFERENCES visit_guides(id), guide_name TEXT NOT NULL CHECK(length(guide_name) BETWEEN 1 AND 120),
  uniform INTEGER NOT NULL CHECK(uniform IN(-1,1,2)), id_card INTEGER NOT NULL CHECK(id_card IN(0,1)), review INTEGER NOT NULL DEFAULT 0 CHECK(review BETWEEN 0 AND 20),
- etika INTEGER NOT NULL CHECK(etika BETWEEN -10 AND 10), catatan TEXT NOT NULL DEFAULT '' CHECK(length(catatan)<=500),
+ etika INTEGER NOT NULL CHECK(etika BETWEEN -50 AND 10), catatan TEXT NOT NULL DEFAULT '' CHECK(length(catatan)<=500),
  evaluated_at TEXT NOT NULL CHECK(length(evaluated_at)=24), wita_date TEXT NOT NULL CHECK(length(wita_date)=10), received_at TEXT NOT NULL,
  koreksi_dari TEXT CHECK(koreksi_dari IS NULL OR koreksi_dari<>id), status TEXT NOT NULL DEFAULT 'aktif' CHECK(status IN('aktif','diganti')), replaced_by TEXT,
  sheet_tab TEXT, sheet_row INTEGER CHECK(sheet_row IS NULL OR sheet_row>=2), sheet_dirty INTEGER NOT NULL DEFAULT 0 CHECK(sheet_dirty IN(0,1)),
  sheet_synced_at TEXT, sheet_verified_at TEXT,
  -- Cara penilaian "100 − potongan + Etika" (versi 2). Kolom uniform/id_card tetap diisi padanannya;
- -- etika berisi Etika formulir 2.3 (−10..+10), atau −jumlah teguran untuk formulir 2.2.
+ -- etika berisi Etika formulir 2.3 (sampai −50 sejak 14 Desember 2026; plus hanya untuk data
+ -- sebelum 6 Desember 2026), atau −jumlah teguran untuk formulir 2.2.
  versi INTEGER NOT NULL DEFAULT 1 CHECK(versi IN(1,2)), seragam TEXT CHECK(seragam IS NULL OR seragam IN('lengkap','kurang','tidak')),
  teguran TEXT NOT NULL DEFAULT '' CHECK(length(teguran)<=81), teguran_n INTEGER NOT NULL DEFAULT 0 CHECK(teguran_n BETWEEN 0 AND 2),
  berat TEXT CHECK(berat IS NULL OR length(berat) BETWEEN 2 AND 40), apresiasi TEXT CHECK(apresiasi IS NULL OR length(apresiasi) BETWEEN 2 AND 40),
@@ -431,12 +432,22 @@ CREATE TABLE IF NOT EXISTS visit_score_rules (
  berlaku_mulai TEXT PRIMARY KEY CHECK(length(berlaku_mulai)=7),
  pot_id INTEGER NOT NULL CHECK(pot_id BETWEEN 0 AND 50), pot_kurang INTEGER NOT NULL CHECK(pot_kurang BETWEEN 0 AND 50),
  pot_tidak INTEGER NOT NULL CHECK(pot_tidak BETWEEN 0 AND 50), pot_teguran INTEGER NOT NULL CHECK(pot_teguran BETWEEN 0 AND 50),
+ -- etika_min: batas bawah Etika bulan itu (−10 sejak 17 November 2026, −50 sejak aturan
+ -- 14 Desember 2026). Disimpan per bulan supaya nilai bulan lama tidak ikut bergeser.
+ etika_min INTEGER NOT NULL DEFAULT -10 CHECK(etika_min BETWEEN -50 AND 0),
+ -- ambang: TIDAK dipakai lagi sejak 14 Desember 2026 (ambang layak reward ditiadakan);
+ -- angkanya dipertahankan untuk riwayat dan rollback.
  ambang INTEGER NOT NULL CHECK(ambang BETWEEN 50 AND 100), minimal INTEGER NOT NULL CHECK(minimal BETWEEN 1 AND 60),
  created_by TEXT REFERENCES users(id), created_at TEXT NOT NULL,
- CHECK(pot_kurang<=pot_tidak), CHECK(pot_id+pot_tidak+2*pot_teguran<=100));
+ CHECK(pot_kurang<=pot_tidak), CHECK(pot_id+pot_tidak+2*pot_teguran-etika_min<=100));
 INSERT OR IGNORE INTO visit_score_rules(berlaku_mulai,pot_id,pot_kurang,pot_tidak,pot_teguran,ambang,minimal,created_at) VALUES('2026-01',20,10,20,20,95,10,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+-- Potongan baru (keputusan pemilik 14 Desember 2026) berlaku mulai Januari 2027, karena aturan
+-- bulan berjalan tidak boleh bergeser di tengah jalan: ID-Card −20, seragam tidak sesuai −30
+-- (dua pilihan saja, "kurang lengkap" disamakan dengan "tidak sesuai"), Etika sampai −50.
+-- Barisnya dipasang upgradeGuestReviews di lib/db.mjs, bukan di sini: basis data lama belum
+-- tentu punya kolom etika_min saat berkas ini dijalankan.
 CREATE TABLE IF NOT EXISTS visit_finding_types (
- id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 2 AND 40), jenis TEXT NOT NULL CHECK(jenis IN('teguran','berat','apresiasi','review','komplain')),
+ id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 2 AND 40), jenis TEXT NOT NULL CHECK(jenis IN('teguran','berat','apresiasi','positif','review','komplain')),
  label TEXT NOT NULL CHECK(length(label) BETWEEN 2 AND 80 AND label=trim(label)), urut INTEGER NOT NULL CHECK(urut BETWEEN 0 AND 999),
  perlu_catatan INTEGER NOT NULL DEFAULT 0 CHECK(perlu_catatan IN(0,1)), is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN(0,1)),
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT REFERENCES users(id), updated_by TEXT REFERENCES users(id));
@@ -467,6 +478,14 @@ INSERT OR IGNORE INTO visit_finding_types(id,jenis,label,urut,perlu_catatan,crea
  ('komplain-kasar','komplain','Berkata kasar atau mengancam',30,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1),
  ('komplain-menelantarkan','komplain','Menelantarkan tamu',40,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1),
  ('komplain-lain','komplain','Komplain lain (tulis di keterangan)',90,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1);
+-- Jenis review positif untuk menu Review di portal (sama dengan migrasi 20261214100000 di
+-- Supabase). Contoh sampai daftar resmi dikirim pemilik.
+INSERT OR IGNORE INTO visit_finding_types(id,jenis,label,urut,perlu_catatan,created_at,updated_at,row_version) VALUES
+ ('positif-ramah','positif','Ramah dan sopan',10,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1),
+ ('positif-penjelasan','positif','Penjelasan jelas dan menarik',20,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1),
+ ('positif-membantu','positif','Sangat membantu wisatawan',30,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1),
+ ('positif-tepat-waktu','positif','Tepat waktu dan tertib',40,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1),
+ ('positif-lain','positif','Pujian lain (tulis di keterangan)',90,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),1);
 CREATE TABLE IF NOT EXISTS visit_assessors (
  id TEXT PRIMARY KEY CHECK(length(id)=36), nama TEXT NOT NULL CHECK(length(nama) BETWEEN 2 AND 120 AND nama=trim(nama)),
  keterangan TEXT NOT NULL DEFAULT '' CHECK(length(keterangan)<=80), is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN(0,1)),
@@ -486,20 +505,26 @@ CREATE INDEX IF NOT EXISTS visit_flags_guide_day ON visit_flags(guide_id,wita_da
 CREATE TABLE IF NOT EXISTS visit_form_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), petunjuk_id TEXT NOT NULL CHECK(length(petunjuk_id) BETWEEN 1 AND 300),
  petunjuk_seragam TEXT NOT NULL CHECK(length(petunjuk_seragam) BETWEEN 1 AND 500), updated_at TEXT NOT NULL, updated_by TEXT REFERENCES users(id), row_version INTEGER NOT NULL,
- -- Potongan bawaan saat Pengelola menyetujui review negatif; besarnya tetap boleh diubah per review.
- pot_review INTEGER NOT NULL DEFAULT 5 CHECK(pot_review BETWEEN 1 AND 100));
+ -- Besar dampak review saat Pengelola menyetujui (pemilik, 14 Desember 2026): potongan review
+ -- negatif 50 dan poin review positif 200. Angkanya dibekukan di catatan masing-masing saat
+ -- disetujui, jadi keputusan lama tidak ikut berubah bila angka ini diubah kemudian.
+ pot_review INTEGER NOT NULL DEFAULT 50 CHECK(pot_review BETWEEN 1 AND 100),
+ poin_positif INTEGER NOT NULL DEFAULT 200 CHECK(poin_positif BETWEEN 1 AND 1000));
 INSERT OR IGNORE INTO visit_form_settings(id,petunjuk_id,petunjuk_seragam,updated_at,row_version) VALUES(1,
  'Terpasang = kartu ID resmi dikalungkan dan terlihat. Dicek dengan cara yang sama di Pos 1 dan Pos 3.',
- 'Lengkap = semua atribut seragam guide sesuai aturan. Kurang lengkap = berseragam tetapi ada atribut yang kurang. Tidak berseragam = tidak memakai seragam guide (mis. baju kaos).',
+ 'Seragam Sesuai = semua atribut seragam guide sesuai aturan. Seragam Tidak Sesuai = ada atribut yang kurang atau tidak memakai seragam guide (mis. baju kaos). Dicek dengan cara yang sama di Pos 1 dan Pos 3.',
  strftime('%Y-%m-%dT%H:%M:%fZ','now'),1);
--- Review negatif dan komplain wisatawan yang dicatat petugas pos lewat menu HP (keputusan
--- pemilik 23 November 2026; sama dengan migrasi 20261123100000 di Supabase). id = ID antrean HP.
--- Baru berdampak setelah disetujui Pengelola Kunjungan: review memotong nilai akhir bulan
--- kejadian sebesar `potongan`, komplain menghapus nilai bulan itu. Tidak ikut retensi 6 minggu
--- dan tidak disalin ke spreadsheet (data wisatawan hanya untuk Pengelola).
+-- Review wisatawan (positif dan negatif) serta komplain. Dicatat petugas pos lewat menu HP
+-- (keputusan pemilik 23 November 2026) atau diisi manual staff lewat menu Review di portal
+-- (keputusan pemilik 14 Desember 2026; sumber 'portal'). id = ID antrean HP atau UUID baru.
+-- Baru berdampak setelah disetujui Pengelola Kunjungan: review positif menambah `tambahan` poin,
+-- review negatif memotong `potongan`, komplain menghapus perolehan nilai guide pada minggu
+-- Senin–Minggu tanggal kejadian. Tidak ikut retensi 6 minggu dan tidak disalin ke spreadsheet
+-- (data wisatawan hanya untuk Pengelola).
 CREATE TABLE IF NOT EXISTS visit_guest_reports (
  id TEXT PRIMARY KEY CHECK(length(id)=36), link_id TEXT REFERENCES guide_form_links(id), pos INTEGER NOT NULL CHECK(pos IN(1,3)),
- jenis TEXT NOT NULL CHECK(jenis IN('review','komplain')), jenis_awal TEXT NOT NULL CHECK(jenis_awal IN('review','komplain')),
+ sumber TEXT NOT NULL DEFAULT 'pos' CHECK(sumber IN('pos','portal')),
+ jenis TEXT NOT NULL CHECK(jenis IN('positif','review','komplain')), jenis_awal TEXT NOT NULL CHECK(jenis_awal IN('positif','review','komplain')),
  kode TEXT NOT NULL REFERENCES visit_finding_types(id), guide_id TEXT NOT NULL REFERENCES visit_guides(id), guide_name TEXT NOT NULL CHECK(length(guide_name) BETWEEN 1 AND 120),
  wita_date TEXT NOT NULL CHECK(length(wita_date)=10), recorded_at TEXT NOT NULL CHECK(length(recorded_at)=24), received_at TEXT NOT NULL,
  keterangan TEXT NOT NULL CHECK(length(keterangan) BETWEEN 3 AND 500), kronologi TEXT NOT NULL DEFAULT '' CHECK(length(kronologi)<=1000),
@@ -507,11 +532,13 @@ CREATE TABLE IF NOT EXISTS visit_guest_reports (
  wisatawan_kontak TEXT NOT NULL DEFAULT '' CHECK(length(wisatawan_kontak)<=120),
  petugas_id TEXT NOT NULL CHECK(length(petugas_id)=36), petugas_nama TEXT NOT NULL CHECK(length(petugas_nama) BETWEEN 1 AND 120),
  status TEXT NOT NULL DEFAULT 'menunggu' CHECK(status IN('menunggu','disetujui','ditolak')),
- potongan INTEGER CHECK(potongan IS NULL OR potongan BETWEEN 1 AND 100), klarifikasi TEXT NOT NULL DEFAULT '' CHECK(length(klarifikasi)<=1000),
+ potongan INTEGER CHECK(potongan IS NULL OR potongan BETWEEN 1 AND 100),
+ tambahan INTEGER CHECK(tambahan IS NULL OR tambahan BETWEEN 1 AND 1000), klarifikasi TEXT NOT NULL DEFAULT '' CHECK(length(klarifikasi)<=1000),
  keputusan_catatan TEXT NOT NULL DEFAULT '' CHECK(length(keputusan_catatan)<=500), decided_by TEXT REFERENCES users(id), decided_at TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL,
  CHECK((status IN('disetujui','ditolak'))=(decided_at IS NOT NULL)),
  CHECK((status='disetujui' AND jenis='review')=(potongan IS NOT NULL)),
+ CHECK((status='disetujui' AND jenis='positif')=(tambahan IS NOT NULL)),
  CHECK(status<>'disetujui' OR jenis<>'komplain' OR length(klarifikasi)>=3));
 CREATE INDEX IF NOT EXISTS visit_guest_reports_status_day ON visit_guest_reports(status,wita_date);
 CREATE INDEX IF NOT EXISTS visit_guest_reports_guide_day ON visit_guest_reports(guide_id,wita_date);
