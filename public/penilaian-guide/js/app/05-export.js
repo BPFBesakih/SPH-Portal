@@ -114,8 +114,8 @@
     out.push(barisCsv(['(Nilai pengantaran = 100 − potongan + Etika dihitung di portal; bobot potongan tidak ada di HP)']));
     out.push(barisCsv(['(Penilaian cara lama: ID 0 = tanpa ID, Uniform −1 = tidak berseragam, Etika apa adanya. Formulir 2.2: tiap teguran = Etika −1)']));
     out.push(barisCsv(['(Pelanggaran berat dan apresiasi baru berlaku setelah diverifikasi Pengelola Kunjungan)']));
-    out.push(barisCsv(['Tanggal', 'Nama Guide', 'guideId', 'Regu', 'ANTAR', 'TANPA ID', 'KURANG LENGKAP',
-                       'TIDAK BERSERAGAM', 'JUMLAH ETIKA', 'LAPORAN BERAT', 'APRESIASI', 'Dinilai di Pos']));
+    out.push(barisCsv(['Tanggal', 'Nama Guide', 'guideId', 'Regu', 'ANTAR', 'TANPA ID', 'KURANG LENGKAP (CARA LAMA)',
+                       'SERAGAM TIDAK SESUAI', 'JUMLAH ETIKA', 'LAPORAN BERAT', 'APRESIASI', 'Dinilai di Pos']));
     harian.forEach(h => out.push(barisCsv([
       h.tgl, h.guideName, h.guideId, reguGuide(h.guideId),
       h.antar, h.tanpaId, h.kurang, h.tidak, h.etika, h.berat, h.apresiasi,

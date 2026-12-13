@@ -6,7 +6,7 @@ import {digest, has as localHas} from './auth.mjs';
 import {guidePosts} from './guide-form.mjs';
 import {reguCodes, parseGuideId, visitGuideList, saveVisitGuide, importVisitGuides, visitRecordPage, visitOverview, visitReport, visitHistoryStatus, importVisitHistory, finishVisitHistory, cancelVisitHistory} from './visit-data.mjs';
 import {visitSheetStatus} from './visit-sheets.mjs';
-import {scoreRuleState, saveScoreRule, deleteScoreRule, findingTypeList, saveFindingType, assessorList, saveAssessor, formSettings, saveFormSettings, flagList, decideFlag, flagStatuses, guestReportList, decideGuestReport, guestReportStatuses, guestReportKinds, guestReportRules, saveGuestReportSettings} from './visit-scoring.mjs';
+import {scoreRuleState, saveScoreRule, deleteScoreRule, findingTypeList, saveFindingType, assessorList, saveAssessor, formSettings, saveFormSettings, flagList, decideFlag, flagStatuses, guestReportList, decideGuestReport, saveGuestReport, guestReportStatuses, guestReportKinds, guestReportRules, saveGuestReportSettings} from './visit-scoring.mjs';
 const localDeps = {
   has: localHas,
   audit: localAudit
@@ -297,6 +297,10 @@ export async function visitRoutes({db, user, p, method, body: b = {}, url}, deps
       }),
       can_decide: manage
     };
+  }
+  if (p[1] === 'guest-reports' && p.length === 2 && method === 'POST') {
+    assert(await has(db, user, 'visits.settings.manage'), 'Hanya pengelola kunjungan yang dapat mencatat review dan komplain di portal.', 403);
+    return await tx(db, async () => await saveGuestReport(db, user, b, audit));
   }
   if (p[1] === 'guest-reports' && p.length === 3 && p[2] === 'decide' && method === 'POST') {
     assert(await has(db, user, 'visits.settings.manage'), 'Hanya pengelola kunjungan yang dapat memutuskan review negatif dan komplain.', 403);

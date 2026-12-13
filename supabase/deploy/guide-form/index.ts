@@ -81,15 +81,16 @@ var visitRoles = Object.entries(visitRoleCodes).map(([code, [name, codes]]) => [
 // supabase/functions/_shared/portal/visit-scoring.mjs
 var scoringRules = Object.freeze({
   teguranMaks: 2,
-  etikaMin: -10,
+  etikaMin: -50,
   etikaMaks: 10,
   etikaMaksKiriman: 0,
+  etikaLangkah: 5,
   potonganMaks: 50,
   catatanMin: 3,
   flagLimit: 500
 });
 var etikaPlusDitolak = "Etika tidak lagi boleh plus: isi 0 sampai \u221210. Buka ulang aplikasi saat online agar diperbarui, lalu tekan Coba lagi.";
-var findingKinds = Object.freeze(["teguran", "berat", "apresiasi", "review", "komplain"]);
+var findingKinds = Object.freeze(["teguran", "berat", "apresiasi", "positif", "review", "komplain"]);
 var guestReportRules = Object.freeze({
   keteranganMin: 3,
   keteranganMaks: 500,
@@ -97,27 +98,44 @@ var guestReportRules = Object.freeze({
   kronologiMaks: 1e3,
   wisatawanMaks: 120,
   mundurHari: 7,
-  potonganBawaan: 5,
+  mundurHariPortal: 90,
+  potonganBawaan: 50,
   potonganMaks: 100,
+  poinBawaan: 200,
+  poinMaks: 1e3,
   klarifikasiMin: 3,
   klarifikasiMaks: 1e3,
   listLimit: 500
 });
-var guestReportKinds = Object.freeze(["review", "komplain"]);
+var guestReportKinds = Object.freeze(["positif", "review", "komplain"]);
+var guestReportPosKinds = Object.freeze(["review", "komplain"]);
 var guestReportStatuses = Object.freeze(["menunggu", "disetujui", "ditolak"]);
+var guestReportSources = Object.freeze(["pos", "portal"]);
+var guestReportKindLabels = Object.freeze({
+  positif: "Review positif",
+  review: "Review negatif",
+  komplain: "Komplain"
+});
 var seragamValues = Object.freeze(["lengkap", "kurang", "tidak"]);
 var seragamLabels = Object.freeze({
   lengkap: "Lengkap",
   kurang: "Kurang lengkap",
   tidak: "Tidak berseragam"
 });
+var seragamTampilan = Object.freeze({
+  lengkap: "Seragam Sesuai",
+  kurang: "Kurang lengkap (cara lama)",
+  tidak: "Seragam Tidak Sesuai"
+});
 var findingCode = /^[a-z0-9-]{2,40}$/;
+var witaMonth = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 7);
 var defaultScoreRule = Object.freeze({
   berlaku_mulai: "2026-01",
   pot_id: 20,
   pot_kurang: 10,
   pot_tidak: 20,
   pot_teguran: 20,
+  etika_min: -10,
   ambang: 95,
   minimal: 10
 });
@@ -127,13 +145,14 @@ var ruleView = (r) => ({
   pot_kurang: Number(r.pot_kurang),
   pot_tidak: Number(r.pot_tidak),
   pot_teguran: Number(r.pot_teguran),
+  etika_min: Number(r.etika_min ?? -10),
   ambang: Number(r.ambang),
   minimal: Number(r.minimal),
   created_at: r.created_at || null
 });
 var scoreRuleRows = async (db) => (await all(db, "SELECT * FROM visit_score_rules ORDER BY berlaku_mulai")).map(ruleView);
 function effectiveScoreRule(rule) {
-  const maxUniform = 100 + scoringRules.etikaMin - rule.pot_id;
+  const maxUniform = 100 + Number(rule.etika_min ?? scoringRules.etikaMin) - rule.pot_id;
   if (rule.pot_tidak <= maxUniform) return rule;
   return {
     ...rule,
@@ -160,12 +179,14 @@ async function formSettings(db) {
     petunjuk_id: s?.petunjuk_id || "",
     petunjuk_seragam: s?.petunjuk_seragam || "",
     pot_review: Number(s?.pot_review || guestReportRules.potonganBawaan),
+    poin_positif: Number(s?.poin_positif || guestReportRules.poinBawaan),
     row_version: Number(s?.row_version || 1),
     updated_at: s?.updated_at || null
   };
 }
-async function formScoringContext(db) {
+async function formScoringContext(db, nowMs = Date.now()) {
   const types = await all(db, "SELECT id,jenis,label,perlu_catatan FROM visit_finding_types WHERE is_active=1 ORDER BY jenis,urut,label");
+  const aturan = ruleFinder(await scoreRuleRows(db))(witaMonth(nowMs));
   const byKind = (jenis) => types.filter((t) => t.jenis === jenis).map((t) => ({
     kode: t.id,
     label: t.label,
@@ -177,8 +198,9 @@ async function formScoringContext(db) {
     teguranMaks: scoringRules.teguranMaks,
     catatanMin: scoringRules.catatanMin,
     etika: {
-      min: scoringRules.etikaMin,
-      max: scoringRules.etikaMaks
+      min: Number(aturan.etika_min),
+      max: scoringRules.etikaMaks,
+      langkah: scoringRules.etikaLangkah
     },
     teguran: byKind("teguran"),
     berat: byKind("berat"),
@@ -651,7 +673,7 @@ function checkGuestReportItem(item, pos) {
   const errors = [], R = guestReportRules;
   if (!item || typeof item !== "object" || Array.isArray(item)) return ["catatan tidak valid"];
   if (typeof item.evaluationId !== "string" || !uuid.test(item.evaluationId)) errors.push("evaluationId harus UUID");
-  if (!guestReportKinds.includes(item.jenis)) errors.push("jenis harus review atau komplain");
+  if (!guestReportPosKinds.includes(item.jenis)) errors.push("jenis harus review atau komplain");
   if (typeof item.guideId !== "string" || !guideId.test(item.guideId.trim())) errors.push("guideId tidak valid");
   if (typeof item.guideName !== "string" || !item.guideName.trim() || item.guideName.length > 200) errors.push("guideName wajib");
   if (Number(item.pos) !== pos) errors.push(`pos catatan harus sama dengan pos tautan (Pos ${pos})`);

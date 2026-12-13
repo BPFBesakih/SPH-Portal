@@ -13,14 +13,18 @@ import {mountTrend,rangeLabel} from './visit-trend.js';
 // Nilai pengantaran = 100 − potongan (keputusan pemilik 11 November 2026): petugas pos
 // mencatat fakta, bobot potongan diatur per bulan di Aturan Nilai, dan laporan
 // pelanggaran berat/apresiasi diputuskan Pengelola di Verifikasi.
-// Review negatif & komplain (23 November 2026): dicatat petugas lewat menu HP pos dan diputuskan
-// di Verifikasi. Review memotong nilai akhir bulan itu; komplain (dan pelanggaran berat)
-// menghapus nilai bulan itu, gugur reward, dan tidak diperingkat.
+// Review wisatawan & komplain (23 November 2026, diperbarui 14 Desember 2026): dicatat petugas
+// lewat menu HP pos atau diisi staff di menu Review, lalu diputuskan Pengelola di sana. Review
+// positif menambah nilai akhir bulan itu, review negatif memotongnya, dan komplain menghapus
+// perolehan nilai pada minggu tanggal kejadian. Pelanggaran berat terverifikasi tetap menghapus
+// nilai satu bulan penuh dan mengeluarkan guide dari peringkat. Ambang layak reward ditiadakan:
+// peringkat memakai nilai akhir, syarat yang tersisa hanya minimal pengantaran.
 export const visitTitles={
  visits:'Dashboard Kunjungan',
  'visits-guides':'Data Guide',
  'visits-records':'Penilaian Guide',
  'visits-flags':'Verifikasi Laporan',
+ 'visits-reviews':'Review Guide & Komplain',
  'visits-links':'Tautan Pos',
  'visits-scoring':'Aturan Nilai',
  'visits-reports':'Laporan & Ekspor Kunjungan'
@@ -31,6 +35,7 @@ export const visitNav=[
  ['visits-guides','Data Guide','idcard','visits.guides.read'],
  ['visits-records','Penilaian','star','visits.records.read'],
  ['visits-flags','Verifikasi','flag','visits.dashboard.read'],
+ ['visits-reviews','Review','spark','visits.dashboard.read'],
  ['visits-links','Tautan Pos','link','visits.forms.read'],
  ['visits-scoring','Aturan Nilai','sliders','visits.dashboard.read'],
  ['visits-reports','Laporan & Ekspor','chart','visits.reports.read']
@@ -39,7 +44,8 @@ const firstOfMonth=()=>localToday().slice(0,8)+'01';
 const shiftDay=(day,days)=>new Date(Date.parse(day+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
 const M={from:firstOfMonth(),to:localToday(),month:localToday().slice(0,7),overview:null,activity:null,sheet:null,guides:[],guideQuery:'',guideKategori:'',guideRegu:'',guideAktif:'1',
  records:[],recordsMore:false,recordsTotal:0,recordsFolded:null,recordFilter:{pos:'',regu:'',status:''},links:null,report:null,reportMode:null,reportDay:null,reportWeek:null,trendScope:'hari',
- flags:null,guestReports:null,flagFrom:shiftDay(localToday(),-90),flagTo:localToday(),flagStatus:'menunggu',flagJenis:'',scoring:null};
+ flags:null,guestReports:null,flagFrom:shiftDay(localToday(),-90),flagTo:localToday(),flagStatus:'menunggu',flagJenis:'',scoring:null,
+ reviewFrom:shiftDay(localToday(),-90),reviewTo:localToday(),reviewStatus:'',reviewJenis:''};
 const regu=['A1','A2','D1','D2'];
 const head=(title,note,actions='')=>`<div class="page-heading"><div><h1>${esc(title)}</h1><p>${esc(note)}</p></div><div class="actions">${actions}</div></div>`;
 const btn=(label,visit,ico='plus',kind='primary',extra='')=>`<button type="button" class="button ${kind}" data-visit="${visit}" ${extra}>${icon(ico)}<span>${esc(label)}</span></button>`;
@@ -53,20 +59,22 @@ const signed=v=>v>0?`+${v}`:String(v);
 const etikaSum=v=>v==null?'—':v>0?`+${number(v)}`:v<0?`−${number(-v)}`:'0';
 const etikaAvg=v=>v==null?'—':`${v>0?'+':v<0?'−':''}${Math.abs(v).toLocaleString('id-ID',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
 const uniformLabel={'-1':'Tidak sesuai','1':'Sesuai','2':'Bagus'};
-const seragamLabel={lengkap:'Lengkap',kurang:'Kurang lengkap',tidak:'Tidak berseragam'};
+// Dua pilihan sejak 14 Desember 2026; 'kurang' hanya muncul pada penilaian sebelum itu.
+const seragamLabel={lengkap:'Sesuai',kurang:'Kurang lengkap',tidak:'Tidak sesuai'};
 const score=v=>v==null?'—':Number(v).toLocaleString('id-ID',{maximumFractionDigits:1});
-const rewardBadge={layak:['positive','Layak'],gugur:['negative','Gugur'],bawah:['warm','Di bawah ambang'],kurang:['neutral','Belum cukup data']};
+const rewardBadge={layak:['positive','Masuk peringkat'],gugur:['negative','Gugur'],bawah:['warm','Di bawah ambang'],kurang:['neutral','Belum cukup data']};
 // Gugur karena komplain atau pelanggaran berat (keduanya menghapus nilai bulan itu). portal-api
 // sebelum 23 November tidak mengirim `sebab`; saat itu gugur hanya karena pelanggaran berat.
 const gugurLabel={komplain:'Gugur — komplain',berat:'Gugur — pelanggaran berat'};
 const rewardLabel=g=>g.status==='gugur'?gugurLabel[g.sebab]||gugurLabel.berat:(rewardBadge[g.status]||[null,g.status])[1];
-const pendingNote=g=>[g.beratMenunggu?`${number(g.beratMenunggu)} laporan berat`:'',g.komplainMenunggu?`${number(g.komplainMenunggu)} komplain`:'',g.reviewMenunggu?`${number(g.reviewMenunggu)} review negatif`:''].filter(Boolean).join(', ');
+const pendingNote=g=>[g.beratMenunggu?`${number(g.beratMenunggu)} laporan berat`:'',g.komplainMenunggu?`${number(g.komplainMenunggu)} komplain`:'',g.reviewMenunggu?`${number(g.reviewMenunggu)} review negatif`:'',g.positifMenunggu?`${number(g.positifMenunggu)} review positif`:''].filter(Boolean).join(', ');
 const rewardCell=g=>{if(!g.status)return '—';const [kind]=rewardBadge[g.status]||['neutral'];const wait=pendingNote(g);return `<span class="badge ${kind}" title="${esc(g.alasan||'')}">${esc(rewardLabel(g))}</span>${wait?`<br><span class="muted text-small">${esc(wait)} menunggu</span>`:''}`;};
 // Jumlah yang mungkin belum dikirim portal-api versi sebelumnya: tampil "—", bukan NaN.
 const count=v=>v==null?'—':number(v);
+const positifCell=g=>g.positif==null?'—':`${number(g.positif)}${g.poinPositif?` <span class="muted text-small">(+${number(g.poinPositif)})</span>`:''}${g.positifMenunggu?`<br><span class="muted text-small">${number(g.positifMenunggu)} menunggu</span>`:''}`;
 const reviewCell=g=>g.review==null?'—':`${number(g.review)}${g.potonganReview?` <span class="muted text-small">(−${number(g.potonganReview)})</span>`:''}${g.reviewMenunggu?`<br><span class="muted text-small">${number(g.reviewMenunggu)} menunggu</span>`:''}`;
-const komplainCell=g=>g.komplain==null?'—':`${number(g.komplain)}${g.komplainMenunggu?`<br><span class="muted text-small">${number(g.komplainMenunggu)} menunggu</span>`:''}`;
-const rankCell=r=>r.peringkat==null?'<span class="muted" title="Nilai bulan ini dihapus (komplain atau pelanggaran berat)">—</span>':number(r.peringkat);
+const komplainCell=g=>g.komplain==null?'—':`${number(g.komplain)}${g.hariDihapus?`<br><span class="muted text-small">perolehan ${number(g.hariDihapus)} hari dihapus</span>`:''}${g.komplainMenunggu?`<br><span class="muted text-small">${number(g.komplainMenunggu)} menunggu</span>`:''}`;
+const rankCell=r=>r.peringkat==null?'<span class="muted" title="Nilai bulan ini dihapus karena pelanggaran berat terverifikasi">—</span>':number(r.peringkat);
 // Ringkasan potongan yang dipakai, mis. "tanpa ID −20 · kurang lengkap −10 · …". Etika
 // ditambahkan langsung ke nilai (Etika menggantikan teguran sejak 17 November 2026). Rentang
 // Etika tidak ditulis per bulan: sejak 6 Desember 2026 hanya 0…−10, tetapi plus yang
@@ -74,7 +82,7 @@ const rankCell=r=>r.peringkat==null?'<span class="muted" title="Nilai bulan ini 
 // Patokan Etika (pemilik, 18 November 2026, tanpa plus sejak 6 Desember 2026); teks yang
 // sama tampil di formulir HP pos.
 const etikaPatokan='0 = standar (tertib, tidak ada catatan khusus). Minus hanya untuk perilaku yang perlu ditegur, bukan untuk seragam atau ID-Card yang sudah dinilai sendiri. Tidak ada plus: perilaku yang benar-benar menonjol, mis. menolong wisatawan, dicatat lewat Apresiasi.';
-const ruleLine=r=>r?`tanpa ID −${r.pot_id} · kurang lengkap −${r.pot_kurang} · tidak berseragam −${r.pot_tidak}`:'';
+const ruleLine=r=>r?`tanpa ID −${r.pot_id} · seragam tidak sesuai −${r.pot_tidak}`:'';
 const monthLabel=m=>formatDate(m+'-01',{month:'long',year:'numeric'});
 const when=t=>t?`${formatDate(t)} ${formatTime(t)}`:'—';
 const range=()=>`from=${M.from}&to=${M.to}`;
@@ -95,8 +103,9 @@ function sheetLine(s){
 const rankMetric={
  // Satu bulan: nilai akhir (sesudah potongan review negatif); rentang lain: nilai pengantaran.
  nilai:['Nilai',r=>score(r.nilaiAkhir??r.nilai)],
- komplain:['Komplain',r=>number(r.komplain)],
+ komplain:['Komplain',r=>`${number(r.komplain)}${r.hariDihapus?` (perolehan ${number(r.hariDihapus)} hari dihapus)`:''}`],
  review:['Potongan review',r=>`−${number(r.potonganReview)} (${number(r.review)} review)`],
+ positif:['Poin review positif',r=>`+${number(r.poinPositif)} (${number(r.positif)} review)`],
  tanpaId:['Tanpa ID',r=>`${number(r.tanpaId)} (${pct(r.porsiTanpaId)})`],
  seragam:['Seragam bermasalah',r=>`${number(r.kurangLengkap+r.tidakBerseragam)} (${pct(r.porsiSeragam)})`],
  etika:['Etika rata-rata',r=>`${etikaAvg(r.etikaRata)} (jumlah ${etikaSum(r.etika)})`],
@@ -117,17 +126,19 @@ function ruleNote(d){
  const months=a.per_bulan||[],same=months.every(m=>ruleLine(m)===ruleLine(a));
  return same?`Nilai pengantaran = 100 − potongan + Etika (${ruleLine(a)}).`:`Nilai pengantaran = 100 − potongan + Etika, dengan aturan bulan masing-masing: ${months.map(m=>`${monthLabel(m.bulan)}: ${ruleLine(m)}`).join('; ')}.`;
 }
-// Catatan review negatif/komplain yang menunggu, untuk pemberitahuan di Dashboard dan Laporan.
-const reportWaiting=s=>({review:s.laporan?.review.menunggu||0,komplain:s.laporan?.komplain.menunggu||0});
+// Catatan review/komplain yang menunggu, untuk pemberitahuan di Dashboard dan Laporan.
+const reportWaiting=s=>({positif:s.laporan?.positif?.menunggu||0,review:s.laporan?.review.menunggu||0,komplain:s.laporan?.komplain.menunggu||0});
 function waitingText(s){
  const w=reportWaiting(s);
- return [s.berat.menunggu?`${number(s.berat.menunggu)} pelanggaran berat`:'',s.apresiasi?.menunggu?`${number(s.apresiasi.menunggu)} apresiasi`:'',w.komplain?`${number(w.komplain)} komplain`:'',w.review?`${number(w.review)} review negatif`:''].filter(Boolean).join(', ');
+ return [s.berat.menunggu?`${number(s.berat.menunggu)} pelanggaran berat`:'',s.apresiasi?.menunggu?`${number(s.apresiasi.menunggu)} apresiasi`:'',
+  w.komplain?`${number(w.komplain)} komplain`:'',w.review?`${number(w.review)} review negatif`:'',w.positif?`${number(w.positif)} review positif`:''].filter(Boolean).join(', ');
 }
 function reportStatsCards(s,statCard){
  if(!s.laporan)return '';
- const r=s.laporan.review,k=s.laporan.komplain;
- return statCard('Review negatif disetujui',number(r.disetujui),`potongan nilai akhir ${number(r.potongan)} poin${r.menunggu?` · ${number(r.menunggu)} menunggu`:''}`)+
-  statCard('Komplain disetujui',number(k.disetujui),`nilai bulan itu dihapus${k.menunggu?` · ${number(k.menunggu)} menunggu`:''}`);
+ const p=s.laporan.positif,r=s.laporan.review,k=s.laporan.komplain;
+ return (p?statCard('Review positif disetujui',number(p.disetujui),`tambahan nilai akhir ${number(p.tambahan)} poin${p.menunggu?` · ${number(p.menunggu)} menunggu`:''}`):'')+
+  statCard('Review negatif disetujui',number(r.disetujui),`potongan nilai akhir ${number(r.potongan)} poin${r.menunggu?` · ${number(r.menunggu)} menunggu`:''}`)+
+  statCard('Komplain disetujui',number(k.disetujui),`perolehan satu minggu dihapus${k.menunggu?` · ${number(k.menunggu)} menunggu`:''}`);
 }
 function dashboard(){
  const d=M.overview,s=d.ringkasan,p=d.peringkat,a=d.aturan;
@@ -135,15 +146,15 @@ function dashboard(){
  const w=reportWaiting(s),waiting=s.berat.menunggu+s.apresiasi.menunggu+w.review+w.komplain,withReports=assessorHasReports(d.perPetugas||[]);
  const petugas=(d.perPetugas||[]).map(r=>`<tr><td>${r.petugas?esc(r.petugas):'<span class="muted">Tanpa nama petugas</span>'}</td><td>${esc(r.pos.map(x=>'Pos '+x).join(', '))}</td>${figureCells(r)}${withReports?assessorReportCells(r):''}</tr>`);
  return `${head('Dashboard Kunjungan',`Penilaian guide ${formatDate(d.from)} – ${formatDate(d.to)}. ${ruleNote(d)}`)}${filters()}
- ${waiting?`<div class="notice warning">${icon('incident')}<div><strong>${number(waiting)} laporan menunggu verifikasi</strong><p>${esc(waitingText(s))} dari HP pos belum diputuskan Pengelola Kunjungan. Semuanya baru berdampak setelah disetujui: komplain dan pelanggaran berat menghapus nilai bulan itu, review negatif memotong nilai akhir.</p><p><a href="#visits-flags">Buka Verifikasi</a></p></div></div>`:''}
- <div class="stats-grid balance-last">${stat('Pengantaran',number(s.pengantaran),`${number(s.hariDinilai)} hari berpenilaian`)}${stat('Guide dinilai',number(s.guideDinilai),`dari ${number(s.guideAktif)} guide aktif`)}${stat('Nilai rata-rata',score(s.nilai),'100 − potongan + Etika per pengantaran')}${stat('ID terpasang',pct(s.persenId),`${number(s.tanpaId)} kali tanpa ID`)}${stat('Seragam lengkap',pct(s.persenSeragam),`${number(s.kurangLengkap)} kurang · ${number(s.tidakBerseragam)} tidak`)}${stat('Etika rata-rata',etikaAvg(s.etikaRata),`jumlah ${etikaSum(s.etika)} · ${number(s.berat.disetujui)} pelanggaran berat terverifikasi`)}${reportStatsCards(s,stat)}${a?.satu_bulan?stat('Layak reward',number(s.layak),`nilai akhir ≥ ${a.ambang}, ≥ ${a.minimal} antar, tanpa komplain atau pelanggaran berat`):''}</div>
+ ${waiting?`<div class="notice warning">${icon('incident')}<div><strong>${number(waiting)} laporan menunggu keputusan</strong><p>${esc(waitingText(s))} belum diputuskan Pengelola Kunjungan. Semuanya baru berdampak setelah disetujui: pelanggaran berat menghapus nilai bulan itu, komplain menghapus perolehan satu minggu, review positif menambah dan review negatif memotong nilai akhir.</p><p><a href="#visits-flags">Buka Verifikasi</a> · <a href="#visits-reviews">Buka Review</a></p></div></div>`:''}
+ <div class="stats-grid balance-last">${stat('Pengantaran',number(s.pengantaran),`${number(s.hariDinilai)} hari berpenilaian`)}${stat('Guide dinilai',number(s.guideDinilai),`dari ${number(s.guideAktif)} guide aktif`)}${stat('Nilai rata-rata',score(s.nilai),'100 − potongan + Etika per pengantaran')}${stat('ID terpasang',pct(s.persenId),`${number(s.tanpaId)} kali tanpa ID`)}${stat('Seragam lengkap',pct(s.persenSeragam),`${number(s.kurangLengkap)} kurang · ${number(s.tidakBerseragam)} tidak`)}${stat('Etika rata-rata',etikaAvg(s.etikaRata),`jumlah ${etikaSum(s.etika)} · ${number(s.berat.disetujui)} pelanggaran berat terverifikasi`)}${reportStatsCards(s,stat)}${a?.satu_bulan?stat('Masuk peringkat',number(s.layak),`≥ ${a.minimal} pengantaran dan tanpa pelanggaran berat terverifikasi`):''}</div>
  <div class="visit-grid visit-grid-wide">${card('Per pos','Pos 1 dan Pos 3 dihitung masing-masing. Selisih besar biasanya tanda patokan antarpos belum sama.',table(['Pos','Guide',...figureHeads],d.perPos.map(r=>`<tr><td>Pos ${esc(r.pos)}</td><td>${number(r.guideDinilai)}</td>${figureCells(r)}</tr>`)))}
  ${card('Per regu','',table(['Regu','Kategori',...figureHeads],d.perRegu.map(r=>`<tr><td>${esc(r.regu)}</td><td>${esc(r.kategori)}</td>${figureCells(r)}</tr>`)))}</div>
  ${petugas.length?card('Per petugas penilai',`Penilaian dari rincian 6 minggu terakhir. Petugas yang jauh lebih longgar atau ketat dari yang lain perlu dikalibrasi, termasuk patokan Etika (rata-rata jauh dari 0)${withReports?'; begitu juga yang jauh lebih sering mencatat review negatif atau komplain, atau sering ditolak':''}.`,`<div class="visit-wrap-heads">${table(['Petugas','Pos',...figureHeads,...(withReports?assessorReportHeads:[])],petugas)}</div>`):''}
  ${M.activity?card('Kiriman dari HP pos','Kiriman terakhir yang diterima tiap pos dan jumlahnya dalam 24 jam terakhir.',table(['Pos','Kiriman terakhir','Diterima 24 jam','Ditolak 24 jam'],activity)):''}
  <p class="muted visit-note">Peringkat memakai rata-rata nilai per pengantaran${a?.satu_bulan&&s.laporan?' dikurangi potongan review negatif (nilai akhir)':''}, minimal ${number(d.minimalPengantaran)} pengantaran (${number(d.diperingkat)} guide diperingkat, ${number(d.belumCukup)} belum cukup).${s.laporan?' Guide dengan komplain atau pelanggaran berat yang disetujui nilainya dihapus dan tidak diperingkat.':''} Nilai sama mendapat peringkat sama; apresiasi terverifikasi menjadi penentu, bukan jumlah pengantaran. Guide nonaktif ikut di total, tidak di peringkat.${esc(periodNote(d))} Diperbarui ${when(d.diperbarui)}.</p>
  ${sheetLine(M.sheet)}
- <div class="visit-grid">${rankTable('Nilai tertinggi',p.nilaiTertinggi,'nilai')}${rankTable('Nilai terendah',p.nilaiTerendah,'nilai')}${rankTable('Paling sering tanpa ID',p.tanpaIdTerbanyak,'tanpaId')}${rankTable('Paling sering seragam bermasalah',p.seragamTerbanyak,'seragam')}${rankTable('Etika rata-rata terendah',p.etikaTerendah||[],'etika','Hanya guide dengan Etika rata-rata di bawah 0.')}${rankTable('Pelanggaran berat terverifikasi',p.beratTerverifikasi,'berat',s.laporan?'Nilai bulan itu dihapus dan gugur reward.':'Menggugurkan reward bulan itu.')}${p.komplainDisetujui?rankTable('Komplain disetujui',p.komplainDisetujui,'komplain','Nilai bulan itu dihapus dan gugur reward.'):''}${p.reviewNegatif?rankTable('Review negatif disetujui',p.reviewNegatif,'review','Jumlah potongan nilai akhir; tanpa batas per bulan.'):''}${rankTable(`Belum cukup pengantaran (< ${d.minimalPengantaran})`,p.belumCukup,'nilai')}</div>`;
+ <div class="visit-grid">${rankTable('Nilai tertinggi',p.nilaiTertinggi,'nilai')}${rankTable('Nilai terendah',p.nilaiTerendah,'nilai')}${rankTable('Paling sering tanpa ID',p.tanpaIdTerbanyak,'tanpaId')}${rankTable('Paling sering seragam bermasalah',p.seragamTerbanyak,'seragam')}${rankTable('Etika rata-rata terendah',p.etikaTerendah||[],'etika','Hanya guide dengan Etika rata-rata di bawah 0.')}${rankTable('Pelanggaran berat terverifikasi',p.beratTerverifikasi,'berat','Nilai bulan itu dihapus dan keluar dari peringkat.')}${p.reviewPositif?rankTable('Review positif disetujui',p.reviewPositif,'positif','Jumlah poin yang ditambahkan ke nilai akhir.'):''}${p.komplainDisetujui?rankTable('Komplain disetujui',p.komplainDisetujui,'komplain','Perolehan nilai pada minggu tanggal kejadian dihapus.'):''}${p.reviewNegatif?rankTable('Review negatif disetujui',p.reviewNegatif,'review','Jumlah potongan nilai akhir.'):''}${rankTable(`Belum cukup pengantaran (< ${d.minimalPengantaran})`,p.belumCukup,'nilai')}</div>`;
 }
 
 /* ---------- Data Guide ---------- */
@@ -490,7 +501,7 @@ function reportStats(d,mode){
   reportStat('Seragam lengkap',pct(s.persenSeragam),delta('persenSeragam','pct'),`${number(s.kurangLengkap)} kurang · ${number(s.tidakBerseragam)} tidak`),
   reportStat('Etika rata-rata',etikaAvg(s.etikaRata),delta('etikaRata','etika'),`jumlah ${etikaSum(s.etika)}`),
   reportStatsCards(s,(label,value,detail)=>reportStat(label,value,'',detail)),
-  ...(mode==='bulan'?[reportStat('Layak reward',s.layak==null?'-':number(s.layak),delta('layak','count'),a?`nilai akhir ≥ ${a.ambang}, minimal ${a.minimal} pengantaran, tanpa komplain atau pelanggaran berat`:'')]:[])].join('');
+  ...(mode==='bulan'?[reportStat('Masuk peringkat',s.layak==null?'-':number(s.layak),delta('layak','count'),a?`minimal ${a.minimal} pengantaran dan tanpa pelanggaran berat terverifikasi`:'')]:[])].join('');
 }
 // Rentang grafik per jenis laporan. Laporan harian: per jam (dari rincian ±6 minggu terakhir) dan 30 hari.
 function trendScopes(mode,d){
@@ -548,9 +559,9 @@ function reportsPage(){
   :mode==='minggu'?`Laporan mingguan ${rangeLabel(from,to)} (Senin–Minggu WITA) untuk memantau; reward memakai laporan bulanan.`:'Laporan bulanan per guide untuk penetapan reward dan arsip.';
  // Kolom review negatif & komplain hanya bila portal-api sudah mengirimnya (23 November 2026).
  const reports=Boolean(s.laporan),finalScore=monthly&&reports;
- const perGuide=d.perGuide.map(g=>`<tr class="${g.peringkat==null?'visit-dim':''}"><td>${rankCell(g)}</td><td><strong>${esc(g.nama)}</strong><br><span class="muted text-small">${esc(g.guideId)}</span></td><td>${esc(g.regu)}</td><td>${number(g.antar)}</td><td>${finalScore?score(g.nilai):`<strong>${score(g.nilai)}</strong>`}</td>${reports?`<td>${reviewCell(g)}</td><td>${komplainCell(g)}</td>`:''}${finalScore?`<td><strong>${score(g.nilaiAkhir)}</strong></td>`:''}${monthly?`<td>${rewardCell(g)}</td>`:''}<td>${pct(g.persenId)}</td><td>${pct(g.persenSeragam)}</td><td>${etikaAvg(g.etikaRata)}</td><td>${number(g.berat)}</td><td>${number(g.apresiasi)}</td></tr>`);
- const guideHeads=['#','Guide','Regu','Antar',finalScore?'Nilai pengantaran':'Nilai',...(reports?['Review negatif','Komplain']:[]),...(finalScore?['Nilai akhir']:[]),...(monthly?['Status reward']:[]),'% ID','% seragam','Etika rata-rata','Berat','Apresiasi'];
- const guideNote=monthly?`Diurut menurut ${finalScore?'nilai akhir (nilai pengantaran − potongan review negatif yang disetujui, paling rendah 0). Guide dengan komplain atau pelanggaran berat yang disetujui nilainya dihapus (0) dan tidak diperingkat. ':'nilai. '}Bila reward terbatas: nilai lebih tinggi didahulukan, lalu apresiasi terverifikasi; selebihnya setara. Jumlah hari dan rincian temuan ada di Ekspor Excel.`
+ const perGuide=d.perGuide.map(g=>`<tr class="${g.peringkat==null?'visit-dim':''}"><td>${rankCell(g)}</td><td><strong>${esc(g.nama)}</strong><br><span class="muted text-small">${esc(g.guideId)}</span></td><td>${esc(g.regu)}</td><td>${number(g.antar)}</td><td>${finalScore?score(g.nilai):`<strong>${score(g.nilai)}</strong>`}</td>${reports?`<td>${positifCell(g)}</td><td>${reviewCell(g)}</td><td>${komplainCell(g)}</td>`:''}${finalScore?`<td><strong>${score(g.nilaiAkhir)}</strong></td>`:''}${monthly?`<td>${rewardCell(g)}</td>`:''}<td>${pct(g.persenId)}</td><td>${pct(g.persenSeragam)}</td><td>${etikaAvg(g.etikaRata)}</td><td>${number(g.berat)}</td><td>${number(g.apresiasi)}</td></tr>`);
+ const guideHeads=['#','Guide','Regu','Antar',finalScore?'Nilai pengantaran':'Nilai',...(reports?['Review positif','Review negatif','Komplain']:[]),...(finalScore?['Nilai akhir']:[]),...(monthly?['Status reward']:[]),'% ID','% seragam','Etika rata-rata','Berat','Apresiasi'];
+ const guideNote=monthly?`Diurut menurut ${finalScore?'nilai akhir (nilai pengantaran + poin review positif − potongan review negatif, paling rendah 0; perolehan pada minggu berkomplain sudah dihapus). Guide dengan pelanggaran berat terverifikasi nilainya dihapus (0) dan tidak diperingkat. ':'nilai. '}Tidak ada ambang nilai: bila reward terbatas, nilai lebih tinggi didahulukan, lalu apresiasi terverifikasi; selebihnya setara. Jumlah hari dan rincian temuan ada di Ekspor Excel.`
   :`Diurut menurut nilai ${daily?'hari':'minggu'} ini. Status reward dan nilai akhir hanya di laporan bulanan. ${daily?'Rincian tiap penilaian ada di halaman Penilaian dan di Ekspor Excel.':'Jumlah hari dan rincian temuan ada di Ekspor Excel.'}`;
  const records=daily&&permitted('visits.records.read')?btn('Rincian penilaian','report-records','log','outlined'):'';
  return `${head('Laporan & Ekspor',`${intro} ${ruleNote(d)}`,canExport?btn('Ekspor Excel','export-report','download','primary'):'')}
@@ -558,7 +569,7 @@ function reportsPage(){
  ${L?.berjalan?`<p class="muted visit-note">${icon('clock')} ${esc(runningNote(L))}</p>`:''}
  ${L?'':`<div class="notice">${icon('incident')}<div><strong>Grafik tren dan pembanding belum tersedia</strong><p>Server portal belum diperbarui untuk laporan harian, mingguan, dan bulanan. Angka di bawah tetap benar.</p></div></div>`}
  <div class="stats-grid">${reportStats(d,mode)}</div>
- ${s.berat.menunggu+reportWaiting(s).review+reportWaiting(s).komplain?`<div class="notice warning">${icon('incident')}<div><strong>${esc([s.berat.menunggu?`${number(s.berat.menunggu)} pelanggaran berat`:'',reportWaiting(s).komplain?`${number(reportWaiting(s).komplain)} komplain`:'',reportWaiting(s).review?`${number(reportWaiting(s).review)} review negatif`:''].filter(Boolean).join(', '))} belum diputuskan</strong><p>${monthly?'Putuskan di Verifikasi sebelum reward bulan ini dibagikan.':'Putuskan di Verifikasi; yang disetujui berdampak pada nilai bulan kejadiannya.'}</p><p><a href="#visits-flags">Buka Verifikasi</a></p></div></div>`:''}
+ ${s.berat.menunggu+reportWaiting(s).review+reportWaiting(s).komplain+reportWaiting(s).positif?`<div class="notice warning">${icon('incident')}<div><strong>${esc(waitingText(s))} belum diputuskan</strong><p>${monthly?'Putuskan di Verifikasi dan Review sebelum reward bulan ini dibagikan.':'Putuskan di Verifikasi dan Review; yang disetujui berdampak pada nilai bulan kejadiannya.'}</p><p><a href="#visits-flags">Buka Verifikasi</a> · <a href="#visits-reviews">Buka Review</a></p></div></div>`:''}
  ${L?trendCard(d,mode):''}
  <div class="visit-stack">${card('Per pos','Pos 1 dan Pos 3 dihitung masing-masing. Selisih besar biasanya tanda patokan antarpos belum sama.',table(['Pos','Guide',...figureHeads],d.perPos.map(r=>`<tr><td>Pos ${esc(r.pos)}</td><td>${number(r.guideDinilai)}</td>${figureCells(r)}</tr>`)))}
  ${card('Per regu','',table(['Regu','Kategori','Guide',...figureHeads],d.perRegu.map(r=>`<tr><td>${esc(r.regu)}</td><td>${esc(r.kategori)}</td><td>${number(r.guideDinilai)}</td>${figureCells(r)}</tr>`)))}
@@ -570,31 +581,33 @@ function reportsPage(){
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 const guideColumns=[{header:'Peringkat',key:'peringkat',kind:'number'},{header:'guideId',key:'guideId'},{header:'Nama',key:'nama',width:30},{header:'Regu',key:'regu'},{header:'Kategori',key:'kategori'},{header:'Pengantaran',key:'antar',kind:'number'},{header:'Hari',key:'hari',kind:'number'},
  {header:'Nilai (100 − potongan + Etika)',key:'nilai',kind:'number'},
+ {header:'Review positif disetujui',key:'positif',kind:'number'},{header:'Poin review positif',key:'poinPositif',kind:'number'},{header:'Review positif menunggu',key:'positifMenunggu',kind:'number'},
  {header:'Review negatif disetujui',key:'review',kind:'number'},{header:'Potongan review negatif',key:'potonganReview',kind:'number'},{header:'Review negatif menunggu',key:'reviewMenunggu',kind:'number'},
- {header:'Komplain disetujui',key:'komplain',kind:'number'},{header:'Komplain menunggu',key:'komplainMenunggu',kind:'number'},{header:'Nilai akhir',key:'nilaiAkhir',kind:'number'},
- {header:'Tanpa ID',key:'tanpaId',kind:'number'},{header:'Kurang lengkap',key:'kurangLengkap',kind:'number'},{header:'Tidak berseragam',key:'tidakBerseragam',kind:'number'},
+ {header:'Komplain disetujui',key:'komplain',kind:'number'},{header:'Komplain menunggu',key:'komplainMenunggu',kind:'number'},{header:'Hari perolehan dihapus',key:'hariDihapus',kind:'number'},{header:'Nilai akhir',key:'nilaiAkhir',kind:'number'},
+ {header:'Tanpa ID',key:'tanpaId',kind:'number'},{header:'Kurang lengkap (cara lama)',key:'kurangLengkap',kind:'number'},{header:'Seragam tidak sesuai',key:'tidakBerseragam',kind:'number'},
  {header:'Jumlah Etika',key:'etika',kind:'number'},{header:'Etika rata-rata',key:'etikaRata',kind:'number'},
  {header:'% ID terpasang',key:'persenId',kind:'percent'},{header:'% seragam lengkap',key:'persenSeragam',kind:'percent'},{header:'Pelanggaran berat terverifikasi',key:'berat',kind:'number'},{header:'Laporan berat menunggu',key:'beratMenunggu',kind:'number'},{header:'Apresiasi terverifikasi',key:'apresiasi',kind:'number'},{header:'Status reward',key:'statusReward',width:28}];
 const rewardText=g=>{if(!g.status)return '';const wait=pendingNote(g);return `${rewardLabel(g)}${wait?` (${wait} menunggu)`:''}`;};
 const round2=v=>v==null?null:Math.round(v*100)/100;
 const guideRows=list=>list.map(g=>({...g,nilai:round2(g.nilai),nilaiAkhir:round2(g.nilaiAkhir),etikaRata:round2(g.etikaRata),statusReward:rewardText(g)}));
 // Kolom per guide sesuai jenis laporan dan versi portal-api: nilai akhir dan status reward hanya bulanan.
-const guideColumnsFor=(monthly,reports)=>guideColumns.filter(c=>(monthly||!['statusReward','nilaiAkhir'].includes(c.key))&&(reports||!['review','potonganReview','reviewMenunggu','komplain','komplainMenunggu','nilaiAkhir'].includes(c.key)));
-// Lembar review negatif & komplain di Ekspor Excel, tanpa data wisatawan (nama/asal/kontak).
-const guestReportLabel={review:'Review negatif',komplain:'Komplain'};
+const guideColumnsFor=(monthly,reports)=>guideColumns.filter(c=>(monthly||!['statusReward','nilaiAkhir'].includes(c.key))&&(reports||!['positif','poinPositif','positifMenunggu','review','potonganReview','reviewMenunggu','komplain','komplainMenunggu','hariDihapus','nilaiAkhir'].includes(c.key)));
+// Lembar review & komplain di Ekspor Excel, tanpa data wisatawan (nama/asal/kontak).
+const guestReportLabel={positif:'Review positif',review:'Review negatif',komplain:'Komplain'};
 const guestStatusText={menunggu:'Menunggu',disetujui:'Disetujui',ditolak:'Ditolak'};
 const guestColumns=[{header:'Tanggal kejadian',key:'tanggal',kind:'date'},{header:'Dicatat',key:'waktu'},{header:'Pos',key:'pos',kind:'number'},{header:'guideId',key:'guideId'},{header:'Guide',key:'guideName',width:28},
  {header:'Jenis',key:'jenisLabel'},{header:'Jenis keluhan',key:'label',width:30},{header:'Apa kata wisatawan',key:'keterangan',kind:'notes',width:40},{header:'Kronologi',key:'kronologi',kind:'notes',width:40},
- {header:'Petugas pos',key:'petugas',width:24},{header:'Status',key:'statusLabel'},{header:'Potongan',key:'potongan',kind:'number'},{header:'Klarifikasi guide',key:'klarifikasi',kind:'notes',width:40},
+ {header:'Dicatat oleh',key:'petugas',width:24},{header:'Sumber',key:'sumberLabel'},{header:'Status',key:'statusLabel'},{header:'Poin ditambahkan',key:'tambahan',kind:'number'},{header:'Potongan',key:'potongan',kind:'number'},{header:'Klarifikasi guide',key:'klarifikasi',kind:'notes',width:40},
  {header:'Catatan keputusan',key:'keputusanCatatan',kind:'notes',width:36},{header:'Diputuskan oleh',key:'diputuskanOleh'},{header:'Diputuskan pada',key:'diputuskanPada'}];
-const guestExportRow=r=>({...r,jenisLabel:`${guestReportLabel[r.jenis]}${r.jenisAwal!==r.jenis?` (dipindah dari ${guestReportLabel[r.jenisAwal].toLowerCase()})`:''}`,statusLabel:guestStatusText[r.status]||r.status});
+const guestExportRow=r=>({...r,jenisLabel:`${guestReportLabel[r.jenis]}${r.jenisAwal!==r.jenis?` (dipindah dari ${guestReportLabel[r.jenisAwal].toLowerCase()})`:''}`,
+ sumberLabel:r.sumber==='portal'?'Portal':'HP pos',statusLabel:guestStatusText[r.status]||r.status});
 // Kolom tren dan ringkasan periode di Ekspor Excel; persen disimpan sebagai pecahan berformat %.
 const trendColumns=[{header:'Periode',key:'periode',width:30},{header:'Dari',key:'mulai',kind:'date'},{header:'Sampai',key:'sampai',kind:'date'},{header:'Pengantaran',key:'pengantaran',kind:'number'},{header:'Guide dinilai',key:'guideDinilai',kind:'number'},{header:'Hari berpenilaian',key:'hariDinilai',kind:'number'},
  {header:'Nilai rata-rata (100 − potongan + Etika)',key:'nilai',kind:'number'},{header:'% ID terpasang',key:'persenId',kind:'percent'},{header:'% seragam lengkap',key:'persenSeragam',kind:'percent'},{header:'Etika rata-rata',key:'etikaRata',kind:'number'},
- {header:'Tanpa ID',key:'tanpaId',kind:'number'},{header:'Kurang lengkap',key:'kurangLengkap',kind:'number'},{header:'Tidak berseragam',key:'tidakBerseragam',kind:'number'},{header:'Jumlah Etika',key:'etika',kind:'number'},{header:'Jumlah potongan',key:'potongan',kind:'number'}];
+ {header:'Tanpa ID',key:'tanpaId',kind:'number'},{header:'Kurang lengkap (cara lama)',key:'kurangLengkap',kind:'number'},{header:'Seragam tidak sesuai',key:'tidakBerseragam',kind:'number'},{header:'Jumlah Etika',key:'etika',kind:'number'},{header:'Jumlah potongan',key:'potongan',kind:'number'}];
 const trendRow=(b,label)=>({...b,periode:label,nilai:round2(b.nilai),etikaRata:round2(b.etikaRata)});
 const figureColumns=first=>[...first,{header:'Guide dinilai',key:'guideDinilai',kind:'number'},{header:'Pengantaran',key:'pengantaran',kind:'number'},{header:'Nilai rata-rata',key:'nilai',kind:'number'},{header:'% ID terpasang',key:'persenId',kind:'percent'},{header:'% seragam lengkap',key:'persenSeragam',kind:'percent'},
- {header:'Etika rata-rata',key:'etikaRata',kind:'number'},{header:'Tanpa ID',key:'tanpaId',kind:'number'},{header:'Kurang lengkap',key:'kurangLengkap',kind:'number'},{header:'Tidak berseragam',key:'tidakBerseragam',kind:'number'}];
+ {header:'Etika rata-rata',key:'etikaRata',kind:'number'},{header:'Tanpa ID',key:'tanpaId',kind:'number'},{header:'Kurang lengkap (cara lama)',key:'kurangLengkap',kind:'number'},{header:'Seragam tidak sesuai',key:'tidakBerseragam',kind:'number'}];
 function summaryRows(d,mode){
  const L=d.laporan,s=d.ringkasan,label=mode==='hari'?`Hari ${dayTitle(L.from)}`:mode==='minggu'?`Minggu ${rangeLabel(L.from,L.to)}`:monthLabel(L.from.slice(0,7));
  const rows=[trendRow({...s,mulai:L.from,sampai:L.sampai,layak:mode==='bulan'?s.layak:null},`${label}${L.berjalan?' (berjalan)':''}`)];
@@ -647,7 +660,7 @@ export async function guestRowsForReport(report,read=api){
 async function exportReport(){
  const d=M.report,L=d.laporan,mode=L?.jenis||d.jenis,daily=mode==='hari',monthly=mode==='bulan',sheets=[];
  if(L){
-  sheets.push({name:'Ringkasan',columns:monthly?[...trendColumns,{header:'Layak reward',key:'layak',kind:'number'}]:trendColumns,rows:summaryRows(d,mode)});
+  sheets.push({name:'Ringkasan',columns:monthly?[...trendColumns,{header:'Masuk peringkat',key:'layak',kind:'number'}]:trendColumns,rows:summaryRows(d,mode)});
   if(daily){
    if(d.perJam)sheets.push({name:'Per jam',columns:trendColumns,rows:d.perJam.filter(h=>h.pengantaran).map(h=>trendRow(h,hourLabel(h)))});
    sheets.push({name:'Tren 30 hari',columns:trendColumns,rows:d.tren.map(b=>trendRow(b,slotRowLabel(b,'hari')))});
@@ -689,51 +702,125 @@ function flagRow(f,manage){
   <td><span class="badge ${kind}">${esc(label)}</span>${f.diputuskanPada?`<br><span class="muted text-small">${esc(f.diputuskanOleh)} · ${esc(when(f.diputuskanPada))}</span>`:''}${f.keputusanCatatan?`<br><span class="muted text-small">${esc(f.keputusanCatatan)}</span>`:''}</td>${manage?`<td><div class="actions">${actions}</div></td>`:''}</tr>`;
 }
 function flagsPage(){
- const d=M.flags,g=M.guestReports,manage=d?.can_decide||g?.can_decide;
+ const d=M.flags,g=M.guestReports,manage=d?.can_decide;
  const sel=(key,label,opts)=>`<label class="field"><span>${label}</span><select data-visit-field="${key}"><option value="">Semua</option>${opts.map(([v,t])=>`<option value="${v}" ${M[key]===v?'selected':''}>${t}</option>`).join('')}</select></label>`;
- // Laporan pos (pelanggaran berat, apresiasi) dan catatan wisatawan (review negatif, komplain)
- // digabung dalam satu daftar: yang menunggu dulu, lalu tanggal kejadian terbaru.
- const rows=[...(d?.items||[]).map(f=>({sort:[f.status==='menunggu'?0:1,f.tanggal,f.waktu],html:flagRow(f,d.can_decide)})),
-  ...(g?.items||[]).map(r=>({sort:[r.status==='menunggu'?0:1,r.tanggal,r.waktu],html:guestRow(r,g.can_decide)}))]
-  .sort((a,b)=>a.sort[0]-b.sort[0]||(a.sort[1]<b.sort[1]?1:a.sort[1]>b.sort[1]?-1:0)||(a.sort[2]<b.sort[2]?1:a.sort[2]>b.sort[2]?-1:0)).map(x=>x.html);
- const waiting=(d?.menunggu_semua||0)+(g?.menunggu_semua||0);
- const waitingParts=[d?.menunggu_semua?`${number(d.menunggu_semua)} laporan pos`:'',g?.menunggu_jenis?.komplain?`${number(g.menunggu_jenis.komplain)} komplain`:'',g?.menunggu_jenis?.review?`${number(g.menunggu_jenis.review)} review negatif`:''].filter(Boolean).join(', ');
- const kinds=[['berat','Pelanggaran berat'],['apresiasi','Apresiasi'],...(g?[['komplain','Komplain'],['review','Review negatif']]:[])];
- const limited=(d&&d.items.length>=d.batas)||(g&&g.items.length>=g.batas);
- return `${head('Verifikasi Laporan',`Pelanggaran berat dan apresiasi dari penilaian pos${g?', serta komplain dan review negatif wisatawan yang dicatat petugas pos':''}. Pelanggaran berat${g?' dan komplain':''} yang disetujui ${g?'menghapus nilai guide bulan itu (gugur reward); review negatif yang disetujui memotong nilai akhir bulan itu':'menggugurkan reward guide bulan itu'}; apresiasi yang disetujui menjadi penentu bila nilai sama.`)}
- ${waiting?`<div class="notice warning">${icon('incident')}<div><strong>${number(waiting)} menunggu keputusan</strong><p>${esc(waitingParts)}. ${manage?'Periksa catatannya, lalu setujui atau tolak. Setiap keputusan diaudit dan bisa dibuka kembali bila salah pilih.':'Keputusan diambil Pengelola Kunjungan.'}</p></div></div>`:`<p class="muted visit-note">Tidak ada yang menunggu keputusan.</p>`}
+ // Review wisatawan dan komplain punya halamannya sendiri (menu Review) sejak 14 Desember 2026.
+ const rows=(d?.items||[]).map(f=>flagRow(f,manage));
+ const waiting=d?.menunggu_semua||0,waitingGuest=g?.menunggu_semua||0;
+ const limited=d&&d.items.length>=d.batas;
+ return `${head('Verifikasi Laporan','Pelanggaran berat dan apresiasi dari penilaian pos. Pelanggaran berat yang disetujui menghapus nilai guide bulan itu (gugur reward dan keluar dari peringkat); apresiasi yang disetujui menjadi penentu bila nilai sama.')}
+ ${waiting?`<div class="notice warning">${icon('incident')}<div><strong>${number(waiting)} laporan menunggu keputusan</strong><p>${manage?'Periksa catatannya, lalu setujui atau tolak. Setiap keputusan diaudit dan bisa dibuka kembali bila salah pilih.':'Keputusan diambil Pengelola Kunjungan.'}</p></div></div>`:`<p class="muted visit-note">Tidak ada laporan yang menunggu keputusan.</p>`}
+ ${waitingGuest?`<div class="notice">${icon('spark')}<div><strong>${number(waitingGuest)} review atau komplain wisatawan menunggu</strong><p>Keduanya diputuskan di menu Review.</p><p><a href="#visits-reviews">Buka Review</a></p></div></div>`:''}
  <div class="toolbar"><label class="field"><span>Dari tanggal</span><input type="date" data-visit-field="flagFrom" value="${esc(M.flagFrom)}" max="${localToday()}"></label><label class="field"><span>Sampai tanggal</span><input type="date" data-visit-field="flagTo" value="${esc(M.flagTo)}" max="${localToday()}"></label>
- ${sel('flagStatus','Status',[['menunggu','Menunggu'],['disetujui','Disetujui'],['ditolak','Ditolak'],['dibatalkan','Dibatalkan']])}${sel('flagJenis','Jenis',kinds)}${btn('Terapkan','apply','filter','outlined')}</div>
+ ${sel('flagStatus','Status',[['menunggu','Menunggu'],['disetujui','Disetujui'],['ditolak','Ditolak'],['dibatalkan','Dibatalkan']])}${sel('flagJenis','Jenis',[['berat','Pelanggaran berat'],['apresiasi','Apresiasi']])}${btn('Terapkan','apply','filter','outlined')}</div>
  ${table(['Tanggal','Guide','Laporan','Catatan','Petugas','Status',...(manage?['']:[])],rows,'Tidak ada laporan pada saringan ini.')}
- ${limited?`<p class="muted visit-note">Sebagian laporan tidak ditampilkan karena terlalu banyak. Persempit rentang tanggal.</p>`:''}
- ${g?`<p class="muted visit-note">Tanggal = tanggal kejadian. Komplain baru bisa disetujui setelah klarifikasi guide dicatat. Review negatif dan komplain yang tertukar bisa dipindah selama masih menunggu.${g.can_decide?' Nama dan kontak wisatawan hanya terlihat oleh Pengelola Kunjungan.':''}</p>`:''}`;
+ ${limited?`<p class="muted visit-note">Sebagian laporan tidak ditampilkan karena terlalu banyak. Persempit rentang tanggal.</p>`:''}`;
 }
-const flagKinds=['berat','apresiasi'],guestKinds=['review','komplain'];
+const flagKinds=['berat','apresiasi'];
 const flagQuery=()=>{const q=new URLSearchParams({from:M.flagFrom,to:M.flagTo});if(M.flagStatus)q.set('status',M.flagStatus);if(flagKinds.includes(M.flagJenis))q.set('jenis',M.flagJenis);return q.toString();};
-const guestQuery=()=>{const q=new URLSearchParams({from:M.flagFrom,to:M.flagTo});if(M.flagStatus)q.set('status',M.flagStatus);if(guestKinds.includes(M.flagJenis))q.set('jenis',M.flagJenis);return q.toString();};
-// Muat laporan pos dan catatan wisatawan sesuai saringan. portal-api sebelum 23 November tidak
-// punya rute guest-reports: daftar itu dilewati (null), laporan pos tetap tampil.
+// Laporan pos sesuai saringan, ditambah cacah review/komplain yang menunggu untuk penunjuk arah.
+// portal-api sebelum 23 November tidak punya rute guest-reports: penunjuk itu dilewati (null).
 async function loadVerification(){
- const empty=list=>({items:[],counts:{},menunggu_semua:list?.menunggu_semua||0,batas:500,can_decide:list?.can_decide});
- const wantFlags=!guestKinds.includes(M.flagJenis),wantGuest=!flagKinds.includes(M.flagJenis)&&M.flagStatus!=='dibatalkan';
- const [flags,guest]=await Promise.all([api(`visits/flags?${wantFlags?flagQuery():new URLSearchParams({from:M.flagFrom,to:M.flagTo,status:'menunggu'})}`),
-  api(`visits/guest-reports?${wantGuest?guestQuery():new URLSearchParams({from:M.flagFrom,to:M.flagTo,status:'menunggu'})}`).catch(error=>{if(error.status===404)return null;throw error;})]);
- M.flags=wantFlags?flags:{...empty(flags),menunggu_semua:flags.menunggu_semua,can_decide:flags.can_decide};
- M.guestReports=guest&&!wantGuest?{...guest,items:[],menunggu_semua:guest.menunggu_semua}:guest;
+ const [flags,guest]=await Promise.all([api(`visits/flags?${flagQuery()}`),
+  api(`visits/guest-reports?${new URLSearchParams({from:M.flagFrom,to:M.flagTo,status:'menunggu',limit:'1'})}`).catch(error=>{if(error.status===404)return null;throw error;})]);
+ M.flags=flags;M.guestReports=guest;
 }
-/* ---------- Review negatif & komplain (menu HP pos, 23 November 2026) ---------- */
+/* ---------- Review wisatawan (positif & negatif) dan komplain ---------- */
+// Dicatat petugas pos lewat menu HP (23 November 2026) atau diisi manual staff Pengelolaan
+// Kunjungan di halaman ini (14 Desember 2026): review dari kartu QR di tiap pos, pengaduan
+// langsung wisatawan kepada petugas, dan komplain yang tercatat petugas. Keduanya satu daftar
+// dan sama-sama baru berdampak setelah disetujui Pengelola.
 const guestStatusLabel={menunggu:['warm','Menunggu'],disetujui:['positive','Disetujui'],ditolak:['neutral','Ditolak']};
+const guestKindBadge={positif:['positive','Review positif'],review:['warm','Review negatif'],komplain:['negative','Komplain']};
+const guestKindName=k=>guestKindBadge[k]?.[1]||k;
+// Dampak setelah disetujui, memakai angka yang dibekukan di catatan masing-masing.
+function guestEffect(r){
+ if(r.status!=='disetujui')return '';
+ if(r.jenis==='positif')return `<br><span class="muted text-small">Nilai akhir +${number(r.tambahan)}</span>`;
+ if(r.jenis==='review')return `<br><span class="muted text-small">Nilai akhir −${number(r.potongan)}</span>`;
+ return '<br><span class="muted text-small">Perolehan nilai satu minggu dihapus</span>';
+}
 function guestRow(r,manage){
  const [kind,label]=guestStatusLabel[r.status]||['neutral',r.status];
- const actions=!manage?'':r.status==='menunggu'?`${btn('Setujui','guest-approve','check','primary',`data-id="${esc(r.id)}"`)}${btn('Tolak','guest-reject','close','outlined',`data-id="${esc(r.id)}"`)}${btn(r.jenis==='review'?'Pindah ke komplain':'Pindah ke review','guest-move','refresh','text',`data-id="${esc(r.id)}"`)}`:btn('Buka kembali','guest-reopen','refresh','text',`data-id="${esc(r.id)}"`);
+ const [badge,jenisLabel]=guestKindBadge[r.jenis]||['neutral',r.jenis];
+ const actions=!manage?'':r.status==='menunggu'?`${btn('Setujui','guest-approve','check','primary',`data-id="${esc(r.id)}"`)}${btn('Tolak','guest-reject','close','outlined',`data-id="${esc(r.id)}"`)}${btn('Pindah jenis','guest-move','refresh','text',`data-id="${esc(r.id)}"`)}`:btn('Buka kembali','guest-reopen','refresh','text',`data-id="${esc(r.id)}"`);
  const w=r.wisatawan,tourist=w&&(w.nama||w.asal||w.kontak)?`<br><span class="muted text-small">Wisatawan: ${esc([w.nama,w.asal,w.kontak].filter(Boolean).join(' · '))}</span>`:'';
- const effect=r.status!=='disetujui'?'':r.jenis==='review'?`<br><span class="muted text-small">Nilai akhir −${number(r.potongan)}</span>`:'<br><span class="muted text-small">Nilai bulan itu dihapus</span>';
- return `<tr><td>${esc(formatDate(r.tanggal))}<br><span class="muted text-small">dicatat ${esc(when(r.waktu))} · Pos ${esc(r.pos)}</span></td><td><strong>${esc(r.guideName)}</strong><br><span class="muted text-small">${esc(r.guideId)} · ${esc(r.regu||'—')}</span></td>
-  <td><span class="badge ${r.jenis==='komplain'?'negative':'warm'}">${r.jenis==='komplain'?'Komplain':'Review negatif'}</span><br>${esc(r.label)}${r.jenisAwal!==r.jenis?`<br><span class="muted text-small">dipindah dari ${r.jenisAwal==='komplain'?'komplain':'review negatif'}</span>`:''}</td>
+ const sumber=r.sumber==='portal'?'portal':'HP pos';
+ return `<tr><td>${esc(formatDate(r.tanggal))}<br><span class="muted text-small">dicatat ${esc(when(r.waktu))} · Pos ${esc(r.pos)} · ${esc(sumber)}</span></td><td><strong>${esc(r.guideName)}</strong><br><span class="muted text-small">${esc(r.guideId)} · ${esc(r.regu||'—')}</span></td>
+  <td><span class="badge ${badge}">${esc(jenisLabel)}</span><br>${esc(r.label)}${r.jenisAwal!==r.jenis?`<br><span class="muted text-small">dipindah dari ${esc(guestKindName(r.jenisAwal).toLowerCase())}</span>`:''}</td>
   <td>${esc(r.keterangan)}${r.kronologi?`<br><span class="muted text-small">Kronologi: ${esc(r.kronologi)}</span>`:''}${tourist}${r.klarifikasi?`<br><span class="muted text-small">Klarifikasi guide: ${esc(r.klarifikasi)}</span>`:''}</td><td>${esc(r.petugas||'—')}</td>
-  <td><span class="badge ${kind}">${esc(label)}</span>${effect}${r.diputuskanPada?`<br><span class="muted text-small">${esc(r.diputuskanOleh)} · ${esc(when(r.diputuskanPada))}</span>`:''}${r.keputusanCatatan?`<br><span class="muted text-small">${esc(r.keputusanCatatan)}</span>`:''}</td>${manage?`<td><div class="actions">${actions}</div></td>`:''}</tr>`;
+  <td><span class="badge ${kind}">${esc(label)}</span>${guestEffect(r)}${r.diputuskanPada?`<br><span class="muted text-small">${esc(r.diputuskanOleh)} · ${esc(when(r.diputuskanPada))}</span>`:''}${r.keputusanCatatan?`<br><span class="muted text-small">${esc(r.keputusanCatatan)}</span>`:''}</td>${manage?`<td><div class="actions">${actions}</div></td>`:''}</tr>`;
 }
-async function guestAction(action,id){
+const guestKinds=['positif','review','komplain'];
+const guestQuery=()=>{const q=new URLSearchParams({from:M.reviewFrom,to:M.reviewTo});if(M.reviewStatus)q.set('status',M.reviewStatus);if(guestKinds.includes(M.reviewJenis))q.set('jenis',M.reviewJenis);return q.toString();};
+// Catatan wisatawan sesuai saringan, ditambah Data Guide untuk isian manual staff.
+async function loadReviews(){
+ const [list,guides]=await Promise.all([api(`visits/guest-reports?${guestQuery()}`),
+  permitted('visits.guides.read')?api('visits/guides').catch(()=>null):null]);
+ M.guestReports=list;
+ if(guides)M.guides=guides.items;
+}
+function reviewsPage(){
+ const g=M.guestReports;
+ if(!g)return unavailable(visitTitles['visits-reviews']);
+ const manage=g.can_decide,menunggu=g.menunggu_jenis||{};
+ const sel=(key,label,opts)=>`<label class="field"><span>${label}</span><select data-visit-field="${key}"><option value="">Semua</option>${opts.map(([v,t])=>`<option value="${v}" ${M[key]===v?'selected':''}>${t}</option>`).join('')}</select></label>`;
+ const rows=jenis=>g.items.filter(r=>jenis.includes(r.jenis)).map(r=>guestRow(r,manage));
+ const heads=['Tanggal pengantaran','Guide','Jenis','Isi','Dicatat oleh','Status',...(manage?['']:[])];
+ const waiting=(menunggu.positif||0)+(menunggu.review||0)+(menunggu.komplain||0);
+ const waitingParts=[menunggu.positif?`${number(menunggu.positif)} review positif`:'',menunggu.review?`${number(menunggu.review)} review negatif`:'',menunggu.komplain?`${number(menunggu.komplain)} komplain`:''].filter(Boolean).join(', ');
+ const limited=g.items.length>=g.batas;
+ return `${head('Review Guide & Komplain','Review wisatawan dari kartu QR di pos atau pengaduan langsung kepada petugas, dan komplain yang tercatat petugas. Semuanya baru berdampak pada nilai guide setelah disetujui Pengelola Kunjungan.',
+  manage?`${btn('Catat review','guest-new','plus','primary','data-jenis="positif"')}${btn('Catat komplain','guest-new','incident','outlined','data-jenis="komplain"')}`:'')}
+ ${waiting?`<div class="notice warning">${icon('incident')}<div><strong>${number(waiting)} menunggu keputusan</strong><p>${esc(waitingParts)}. ${manage?'Periksa isinya, lalu setujui atau tolak. Setiap keputusan diaudit dan bisa dibuka kembali bila salah pilih.':'Keputusan diambil Pengelola Kunjungan.'}</p></div></div>`:'<p class="muted visit-note">Tidak ada review atau komplain yang menunggu keputusan.</p>'}
+ <div class="stats-grid">${stat('Review positif',`+${number(g.poin_positif)}`,'poin pada nilai akhir bulan kejadian, bila disetujui')}${stat('Review negatif',`−${number(g.pot_review)}`,'poin dari nilai akhir bulan kejadian, bila disetujui')}${stat('Komplain','perolehan 1 minggu',"nilai yang diperoleh guide pada minggu Senin–Minggu tanggal kejadian dihapus")}</div>
+ <div class="toolbar"><label class="field"><span>Dari tanggal</span><input type="date" data-visit-field="reviewFrom" value="${esc(M.reviewFrom)}" max="${localToday()}"></label><label class="field"><span>Sampai tanggal</span><input type="date" data-visit-field="reviewTo" value="${esc(M.reviewTo)}" max="${localToday()}"></label>
+ ${sel('reviewStatus','Status',[['menunggu','Menunggu'],['disetujui','Disetujui'],['ditolak','Ditolak']])}${sel('reviewJenis','Jenis',guestKinds.map(k=>[k,guestKindName(k)]))}${btn('Terapkan','apply','filter','outlined')}</div>
+ ${card('Review Guide','Pujian dan keluhan pelayanan dari wisatawan. Review positif menambah nilai akhir, review negatif memotongnya.',table(heads,rows(['positif','review']),'Tidak ada review pada saringan ini.'))}
+ ${card('Komplain','Dugaan pelanggaran serius yang tercatat petugas, baik di Pos 1/3 maupun lewat portal. Baru bisa disetujui setelah klarifikasi guide dicatat.',table(heads,rows(['komplain']),'Tidak ada komplain pada saringan ini.'))}
+ ${limited?'<p class="muted visit-note">Sebagian catatan tidak ditampilkan karena terlalu banyak. Persempit rentang tanggal.</p>':''}
+ <p class="muted visit-note">Tanggal = tanggal pengantaran yang direview, paling lama ${number(g.mundur_hari||90)} hari ke belakang untuk isian manual. Catatan yang keliru jenisnya bisa dipindah selama masih menunggu.${manage?' Nama dan kontak wisatawan hanya terlihat oleh Pengelola Kunjungan.':''}</p>`;
+}
+// Isian manual staff: guide, tanggal pengantaran, pos, jenis, dan isinya.
+function guestNewDialog(jenisAwal){
+ const g=M.guestReports,pilihan=g?.jenis||{};
+ const guides=(M.guides||[]).filter(x=>x.aktif!==false);
+ if(!guides.length){toast('Data Guide belum dimuat. Muat ulang halaman.',true);return;}
+ const kindOptions=guestKinds.filter(k=>(pilihan[k]||[]).length);
+ if(!kindOptions.length){toast('Belum ada jenis review atau komplain yang aktif di Aturan Nilai.',true);return;}
+ const jenis=kindOptions.includes(jenisAwal)?jenisAwal:kindOptions[0];
+ const kodeOptions=k=>(pilihan[k]||[]).map(t=>`<option value="${esc(t.kode)}" data-jenis="${esc(k)}">${esc(t.label)}</option>`).join('');
+ const dialogEl=formDialog('Catat review atau komplain',
+  `<label class="field"><span>Jenis</span><select name="jenis" data-guest-kind required>${kindOptions.map(k=>`<option value="${esc(k)}" ${k===jenis?'selected':''}>${esc(guestKindName(k))}</option>`).join('')}</select></label>
+   <label class="field"><span>Jenis keluhan atau pujian</span><select name="kode" data-guest-code required>${guestKinds.map(kodeOptions).join('')}</select></label>
+   <label class="field"><span>Guide</span><select name="guideId" required>${guides.map(x=>`<option value="${esc(x.guideId)}">${esc(x.guideName)} — ${esc(x.guideId)}</option>`).join('')}</select></label>
+   <label class="field"><span>Tanggal pengantaran</span><input type="date" name="tanggal" required value="${localToday()}" max="${localToday()}"></label>
+   <label class="field"><span>Pos</span><select name="pos" required><option value="1">Pos 1</option><option value="3" selected>Pos 3</option></select></label>
+   <label class="field full"><span>Isi review atau keluhan</span><textarea name="keterangan" rows="3" maxlength="500" required placeholder="Tulis apa kata wisatawan."></textarea></label>
+   <label class="field full" data-guest-kronologi><span>Kronologi (wajib untuk komplain)</span><textarea name="kronologi" rows="3" maxlength="1000" placeholder="Urutan kejadian menurut petugas."></textarea></label>
+   <label class="field"><span>Nama wisatawan (boleh kosong)</span><input name="wisatawanNama" maxlength="120"></label>
+   <label class="field"><span>Asal (boleh kosong)</span><input name="wisatawanAsal" maxlength="120"></label>
+   <label class="field"><span>Kontak (boleh kosong)</span><input name="wisatawanKontak" maxlength="120"></label>`,
+  async data=>{
+   await post('visits/guest-reports',{jenis:data.jenis,kode:data.kode,guideId:data.guideId,pos:Number(data.pos),tanggal:data.tanggal,
+    keterangan:data.keterangan,kronologi:data.kronologi,
+    wisatawan:{nama:data.wisatawanNama,asal:data.wisatawanAsal,kontak:data.wisatawanKontak}});
+   toast('Catatan tersimpan dan menunggu keputusan.');refresh();
+  },
+  {submit:'Simpan catatan',note:'Catatan masuk sebagai menunggu, sama seperti dari HP pos, dan baru berdampak setelah disetujui.'});
+ // Daftar jenis keluhan mengikuti jenis yang dipilih, dan kronologi hanya wajib untuk komplain.
+ const kind=dialogEl.querySelector('[data-guest-kind]'),code=dialogEl.querySelector('[data-guest-code]'),kronologi=dialogEl.querySelector('[data-guest-kronologi]');
+ const sync=()=>{
+  const pilih=kind.value;
+  let pertama=null;
+  for(const opt of code.options){const cocok=opt.dataset.jenis===pilih;opt.hidden=!cocok;opt.disabled=!cocok;if(cocok&&!pertama)pertama=opt;}
+  if(code.selectedOptions[0]?.dataset.jenis!==pilih&&pertama)code.value=pertama.value;
+  if(kronologi){kronologi.hidden=pilih!=='komplain';kronologi.querySelector('textarea').required=pilih==='komplain';}
+ };
+ kind.addEventListener('change',sync);sync();
+}
+async function guestAction(action,id,el){
+ if(action==='guest-new'){guestNewDialog(el?.dataset.jenis);return;}
  const r=M.guestReports?.items.find(x=>x.id===id);if(!r)return;
  const send=async body=>{await post('visits/guest-reports/decide',{id:r.id,row_version:r.row_version,...body});};
  const who=`<p class="full">${esc(r.label)} — <strong>${esc(r.guideName)}</strong>, ${esc(formatDate(r.tanggal))}. ${esc(r.keterangan)}</p>`;
@@ -741,29 +828,37 @@ async function guestAction(action,id){
  const clarify=(required,hint)=>`<label class="field full"><span>Klarifikasi guide${required?'':' (boleh kosong)'}</span><textarea name="klarifikasi" rows="3" maxlength="1000"${required?' required':''} placeholder="${esc(hint)}">${esc(r.klarifikasi||'')}</textarea></label>`;
  const decisionNote=label=>`<label class="field full"><span>${label}</span><textarea name="catatan" rows="2" maxlength="500"></textarea></label>`;
  if(action==='guest-reopen'){await send({action:'buka'});toast('Catatan dibuka kembali.');refresh();return;}
- if(action==='guest-approve'&&r.jenis==='review'){
-  formDialog('Setujui review negatif',`${who}<label class="field"><span>Potongan nilai akhir (poin)</span><input type="number" name="potongan" min="1" max="100" step="1" required value="${esc(M.guestReports.pot_review||5)}"></label>${clarify(false,'Tanggapan guide, bila ada.')}${decisionNote('Catatan keputusan (boleh kosong)')}`,
-   async data=>{await send({action:'setujui',potongan:Number(data.potongan),klarifikasi:data.klarifikasi,catatan:data.catatan});toast('Review negatif disetujui.');refresh();},
-   {submit:'Setujui',note:`Nilai akhir ${r.guideName} bulan ${monthLabel(r.tanggal.slice(0,7))} dipotong sebesar ini. Tanpa batas per bulan; nilai akhir paling rendah 0. Keputusan diaudit dan bisa dibuka kembali.`});
+ if(action==='guest-approve'&&r.jenis!=='komplain'){
+  const positif=r.jenis==='positif',poin=positif?M.guestReports.poin_positif:M.guestReports.pot_review;
+  formDialog(positif?'Setujui review positif':'Setujui review negatif',`${who}${clarify(false,'Tanggapan guide, bila ada.')}${decisionNote('Catatan keputusan (boleh kosong)')}`,
+   async data=>{await send({action:'setujui',klarifikasi:data.klarifikasi,catatan:data.catatan});toast(positif?'Review positif disetujui.':'Review negatif disetujui.');refresh();},
+   {submit:'Setujui',note:`Nilai akhir ${r.guideName} bulan ${monthLabel(r.tanggal.slice(0,7))} ${positif?'ditambah':'dipotong'} ${poin} poin, sesuai Aturan Nilai saat ini. Keputusan diaudit dan bisa dibuka kembali.`});
   return;
  }
  if(action==='guest-approve'){
   formDialog('Setujui komplain',`${who}${r.kronologi?`<p class="full muted text-small">Kronologi: ${esc(r.kronologi)}</p>`:''}${clarify(true,'Tanggapan guide setelah dihubungi, atau tulis bahwa guide tidak menanggapi.')}${decisionNote('Catatan keputusan (boleh kosong)')}`,
    async data=>{await send({action:'setujui',klarifikasi:data.klarifikasi,catatan:data.catatan});toast('Komplain disetujui.');refresh();},
-   {submit:'Setujui komplain',note:`Nilai ${r.guideName} bulan ${monthLabel(r.tanggal.slice(0,7))} dihapus (menjadi 0): gugur reward dan tidak diperingkat. Keputusan diaudit dan bisa dibuka kembali.`});
+   {submit:'Setujui komplain',note:`Seluruh nilai yang diperoleh ${r.guideName} pada minggu Senin–Minggu tanggal ${formatDate(r.tanggal)} dihapus, termasuk review positif bertanggal minggu itu. Pengantarannya tetap dihitung sebagai pembagi. Keputusan diaudit dan bisa dibuka kembali.`});
   return;
  }
  if(action==='guest-reject'){
-  formDialog(r.jenis==='review'?'Tolak review negatif':'Tolak komplain',`${who}<label class="field full"><span>Alasan penolakan</span><textarea name="catatan" rows="3" maxlength="500" required></textarea></label>${r.jenis==='komplain'?clarify(false,'Tanggapan guide, bila ada.'):''}`,
+  formDialog(`Tolak ${guestKindName(r.jenis).toLowerCase()}`,`${who}<label class="field full"><span>Alasan penolakan</span><textarea name="catatan" rows="3" maxlength="500" required></textarea></label>${r.jenis==='komplain'?clarify(false,'Tanggapan guide, bila ada.'):''}`,
    async data=>{await send({action:'tolak',catatan:data.catatan,...(r.jenis==='komplain'?{klarifikasi:data.klarifikasi}:{})});toast('Catatan ditolak.');refresh();},{submit:'Tolak'});
   return;
  }
  if(action==='guest-move'){
-  const target=r.jenis==='review'?'komplain':'review',choices=M.guestReports.jenis?.[target]||[];
-  if(!choices.length){toast(`Belum ada jenis ${target==='review'?'review negatif':'komplain'} yang aktif di Aturan Nilai.`,true);return;}
-  formDialog(target==='komplain'?'Pindahkan ke komplain':'Pindahkan ke review negatif',`${who}<label class="field full"><span>Jenis ${target==='review'?'review negatif':'komplain'}</span><select name="kode" required>${choices.map(t=>`<option value="${esc(t.kode)}">${esc(t.label)}</option>`).join('')}</select></label>${decisionNote('Alasan dipindah (boleh kosong)')}`,
-   async data=>{await send({action:'pindah',jenis:target,kode:data.kode,catatan:data.catatan});toast(`Catatan dipindah ke ${target==='review'?'review negatif':'komplain'}.`);refresh();},
-   {submit:'Pindahkan',note:target==='komplain'?`Bila nanti disetujui sebagai komplain, nilai ${r.guideName} bulan ${monthLabel(r.tanggal.slice(0,7))} dihapus.`:'Bila nanti disetujui sebagai review negatif, nilai akhir bulan itu dipotong sebesar yang ditetapkan.'});
+  const targets=guestKinds.filter(k=>k!==r.jenis&&(M.guestReports.jenis?.[k]||[]).length);
+  if(!targets.length){toast('Belum ada jenis tujuan yang aktif di Aturan Nilai.',true);return;}
+  const kodeOptions=k=>(M.guestReports.jenis?.[k]||[]).map(t=>`<option value="${esc(t.kode)}" data-jenis="${esc(k)}">${esc(t.label)}</option>`).join('');
+  const dialogEl=formDialog('Pindahkan ke jenis lain',
+   `${who}<label class="field"><span>Jenis tujuan</span><select name="jenis" data-guest-kind required>${targets.map(k=>`<option value="${esc(k)}">${esc(guestKindName(k))}</option>`).join('')}</select></label>
+    <label class="field"><span>Jenis keluhan atau pujian</span><select name="kode" data-guest-code required>${targets.map(kodeOptions).join('')}</select></label>${decisionNote('Alasan dipindah (boleh kosong)')}`,
+   async data=>{await send({action:'pindah',jenis:data.jenis,kode:data.kode,catatan:data.catatan});toast(`Catatan dipindah ke ${guestKindName(data.jenis).toLowerCase()}.`);refresh();},
+   {submit:'Pindahkan',note:'Dampaknya mengikuti jenis barunya saat nanti disetujui.'});
+  const kind=dialogEl.querySelector('[data-guest-kind]'),code=dialogEl.querySelector('[data-guest-code]');
+  const sync=()=>{let pertama=null;for(const opt of code.options){const cocok=opt.dataset.jenis===kind.value;opt.hidden=!cocok;opt.disabled=!cocok;if(cocok&&!pertama)pertama=opt;}
+   if(code.selectedOptions[0]?.dataset.jenis!==kind.value&&pertama)code.value=pertama.value;};
+  kind.addEventListener('change',sync);sync();
  }
 }
 async function flagAction(action,id){
@@ -779,38 +874,40 @@ async function flagAction(action,id){
 }
 
 /* ---------- Aturan nilai, jenis temuan, petugas, petunjuk ---------- */
-const kindLabel={teguran:'Teguran',berat:'Pelanggaran berat',apresiasi:'Apresiasi',review:'Review negatif',komplain:'Komplain'};
-// Keterangan tiap daftar jenis. Sejak 23 November 2026 pelanggaran berat dan komplain yang disetujui
-// menghapus nilai bulan itu; review negatif memotong nilai akhir sebesar yang ditetapkan Pengelola.
-const kindNote=(k,reports)=>({berat:reports?'Dilihat sendiri oleh petugas pos. Bila disetujui Pengelola, nilai guide bulan itu dihapus (0) dan gugur reward.':'Tidak dirata-rata. Bila disetujui Pengelola, guide gugur reward bulan itu.',
+const kindLabel={teguran:'Teguran',berat:'Pelanggaran berat',apresiasi:'Apresiasi',positif:'Review positif',review:'Review negatif',komplain:'Komplain'};
+// Keterangan tiap daftar jenis (diperbarui 14 Desember 2026: review positif menambah nilai
+// akhir, review negatif memotongnya, dan komplain menghapus perolehan satu minggu).
+const kindNote=(k,reports)=>({berat:reports?'Dilihat sendiri oleh petugas pos. Bila disetujui Pengelola, nilai guide bulan itu dihapus (0) dan keluar dari peringkat.':'Tidak dirata-rata. Bila disetujui Pengelola, guide gugur reward bulan itu.',
  apresiasi:'Tidak masuk nilai. Bila disetujui, menjadi penentu saat nilai sama.',
- komplain:'Disampaikan wisatawan, dugaan pelanggaran; dicatat di menu Komplain HP pos. Bila disetujui, nilai guide bulan itu dihapus (0) dan gugur reward.',
- review:'Disampaikan wisatawan, soal pelayanan; dicatat di menu Review Negatif HP pos. Bila disetujui, nilai akhir bulan itu dipotong sebesar yang ditetapkan Pengelola.'})[k];
+ komplain:'Dugaan pelanggaran serius yang tercatat petugas, di Pos 1/3 maupun lewat portal. Bila disetujui, seluruh perolehan nilai guide pada minggu tanggal kejadian dihapus.',
+ review:'Keluhan pelayanan dari wisatawan, lewat kartu QR di pos atau pengaduan langsung. Bila disetujui, nilai akhir bulan itu dipotong.',
+ positif:'Pujian wisatawan, lewat kartu QR di pos atau disampaikan langsung kepada petugas. Bila disetujui, nilai akhir bulan itu ditambah.'})[k];
 function scoringPage(){
  const d=M.scoring,manage=d.can_manage,a=d.aturan,now=a.berlaku,next=a.bulan_depan_aturan,reports=d.petunjuk.pot_review!==undefined;
- const ruleRow=r=>`<tr><td>${esc(monthLabel(r.berlaku_mulai))}</td><td>−${number(r.pot_id)}</td><td>−${number(r.pot_kurang)}</td><td>−${number(r.pot_tidak)}</td><td>${number(r.ambang)}</td><td>${number(r.minimal)}</td><td>${r.berlaku_mulai>a.bulan_ini?`<span class="badge warm">Rencana</span>${manage?` ${btn('Batalkan','rule-delete','close','text',`data-month="${esc(r.berlaku_mulai)}"`)}`:''}`:r.berlaku_mulai===now.berlaku_mulai?'<span class="badge positive">Berlaku</span>':'<span class="muted">Riwayat</span>'}</td></tr>`;
+ const ruleRow=r=>`<tr><td>${esc(monthLabel(r.berlaku_mulai))}</td><td>−${number(r.pot_id)}</td><td>−${number(r.pot_tidak)}</td><td>0 … ${etikaSum(r.etika_min)}</td><td>${number(r.minimal)}</td><td>${r.berlaku_mulai>a.bulan_ini?`<span class="badge warm">Rencana</span>${manage?` ${btn('Batalkan','rule-delete','close','text',`data-month="${esc(r.berlaku_mulai)}"`)}`:''}`:r.berlaku_mulai===now.berlaku_mulai?'<span class="badge positive">Berlaku</span>':'<span class="muted">Riwayat</span>'}</td></tr>`;
  const types=k=>d.jenis.filter(t=>t.jenis===k).map(t=>`<tr class="${t.aktif?'':'visit-dim'}"><td>${esc(t.label)}<br><span class="muted text-small">${esc(t.kode)}</span></td><td>${t.perlu_catatan?'Wajib':'Tidak'}</td><td>${t.aktif?'Aktif':'Nonaktif'}</td>${manage?`<td>${btn('Ubah','type-edit','settings','text',`data-kode="${esc(t.kode)}"`)}</td>`:''}</tr>`);
  const typeCard=k=>card(kindLabel[k],kindNote(k,reports),
   table(['Jenis','Catatan','Status',...(manage?['']:[])],types(k)),manage?btn('Tambah','type-new','plus','outlined',`data-jenis="${k}"`):'');
  // Teguran perilaku diganti Etika sejak 17 November 2026 (hanya 0…−10 sejak 6 Desember); jenis teguran lama
  // tetap tersimpan untuk label penilaian formulir 2.2, tetapi tidak lagi diatur di sini.
- return `${head('Aturan Nilai',`Nilai pengantaran = 100 − potongan + Etika. Petugas pos mencatat ID-Card, seragam, dan Etika; besar potongan ditetapkan di sini. Perubahan berlaku mulai bulan depan dan diaudit.${reports?' Review negatif dan komplain yang disetujui menentukan nilai akhir bulanan.':''}`)}
- <div class="stats-grid">${stat('Tanpa ID-Card',`−${now.pot_id}`)}${stat('Seragam kurang lengkap',`−${now.pot_kurang}`)}${stat('Tidak berseragam',`−${now.pot_tidak}`)}${stat('Etika','0 … −10','hanya pengurangan; 0 = standar')}${stat('Ambang layak reward',number(now.ambang))}${stat('Minimal pengantaran',number(now.minimal),'di bawahnya: belum cukup data')}${reports?`${stat('Review negatif',`−${d.petunjuk.pot_review}`,'bawaan per review; bisa diubah saat menyetujui')}${stat('Komplain','nilai dihapus','begitu juga pelanggaran berat yang disetujui')}`:''}</div>
- <div class="visit-stack">${card(`Aturan bulan ${monthLabel(a.bulan_ini)} dan sesudahnya`,`${monthLabel(a.bulan_depan)}: ${ruleLine(next)}, ambang ${next.ambang}, minimal ${next.minimal} pengantaran. Aturan bulan berjalan tidak bisa diubah.`,
-  table(['Berlaku mulai','Tanpa ID','Kurang lengkap','Tidak berseragam','Ambang','Minimal','Status'],a.riwayat.slice().reverse().map(ruleRow)),manage?btn(`Atur ${monthLabel(a.bulan_depan)}`,'rule-edit','settings','primary'):'')}
+ return `${head('Aturan Nilai',`Nilai pengantaran = 100 − potongan + Etika. Petugas pos mencatat ID-Card, seragam, dan Etika; besar potongan ditetapkan di sini. Perubahan berlaku mulai bulan depan dan diaudit. Tidak ada ambang nilai: peringkat memakai nilai akhir.${reports?' Review dan komplain yang disetujui ikut menentukan nilai akhir bulanan.':''}`)}
+ <div class="stats-grid">${stat('Tanpa ID-Card',`−${now.pot_id}`)}${stat('Seragam Tidak Sesuai',`−${now.pot_tidak}`,'dua pilihan: Sesuai atau Tidak Sesuai')}${stat('Etika',`0 … ${etikaSum(now.etika_min)}`,'hanya pengurangan; 0 = standar')}${stat('Minimal pengantaran',number(now.minimal),'di bawahnya: belum cukup data')}${reports?`${stat('Review positif',`+${d.petunjuk.poin_positif??200}`,'poin pada nilai akhir bulan kejadian')}${stat('Review negatif',`−${d.petunjuk.pot_review}`,'poin dari nilai akhir bulan kejadian')}${stat('Komplain','perolehan 1 minggu','nilai minggu tanggal kejadian dihapus')}`:''}</div>
+ <div class="visit-stack">${card(`Aturan bulan ${monthLabel(a.bulan_ini)} dan sesudahnya`,`${monthLabel(a.bulan_depan)}: ${ruleLine(next)}, Etika 0 … ${etikaSum(next.etika_min)}, minimal ${next.minimal} pengantaran. Aturan bulan berjalan tidak bisa diubah.`,
+  table(['Berlaku mulai','Tanpa ID','Seragam tidak sesuai','Etika','Minimal','Status'],a.riwayat.slice().reverse().map(ruleRow)),manage?btn(`Atur ${monthLabel(a.bulan_depan)}`,'rule-edit','settings','primary'):'')}
  <div class="visit-grid">${typeCard('berat')}${typeCard('apresiasi')}</div>
- ${reports?card('Review negatif & komplain dari HP pos','Dicatat petugas pos lewat menu Review Negatif dan Komplain, lalu diputuskan Pengelola di Verifikasi. Yang menunggu belum berdampak. Nilai akhir bulanan = nilai pengantaran − jumlah potongan review negatif yang disetujui (tanpa batas per bulan, paling rendah 0); komplain yang disetujui menghapus nilai bulan itu.',
-  `<div class="card-body"><p><strong>Potongan bawaan review negatif:</strong> −${esc(String(d.petunjuk.pot_review))} poin per review. Pengelola bisa memakai angka lain (1–100) saat menyetujui.</p><p><strong>Komplain:</strong> baru bisa disetujui setelah klarifikasi guide dicatat.</p></div>`,manage?btn('Ubah potongan bawaan','report-settings','settings','outlined'):''):''}
- ${reports?`<div class="visit-grid">${typeCard('komplain')}${typeCard('review')}</div>`:''}
+ ${reports?card('Review wisatawan dan komplain','Dicatat petugas pos lewat menu HP, atau diisi staff di menu Review. Keduanya diputuskan Pengelola; yang menunggu belum berdampak. Nilai akhir bulanan = nilai pengantaran (sesudah perolehan minggu berkomplain dihapus) + poin review positif − potongan review negatif, paling rendah 0.',
+  `<div class="card-body"><p><strong>Review positif:</strong> +${esc(String(d.petunjuk.poin_positif??200))} poin per review yang disetujui.</p><p><strong>Review negatif:</strong> −${esc(String(d.petunjuk.pot_review))} poin per review yang disetujui.</p><p><strong>Komplain:</strong> menghapus seluruh perolehan nilai guide pada minggu Senin–Minggu tanggal kejadian, dan baru bisa disetujui setelah klarifikasi guide dicatat.</p><p class="muted text-small">Angkanya dibekukan di tiap catatan saat disetujui, jadi keputusan lama tidak ikut berubah.</p></div>`,manage?btn('Ubah besar dampak','report-settings','settings','outlined'):''):''}
+ ${reports?`<div class="visit-grid">${typeCard('positif')}${typeCard('review')}${typeCard('komplain')}</div>`:''}
  ${manage?card('Petugas penilai','Dipilih petugas sekali per shift di HP pos (berlaku 8 jam). Nama yang dinonaktifkan tidak muncul lagi di HP.',table(['Nama','Keterangan','Status',''],d.petugas.map(p=>`<tr class="${p.aktif?'':'visit-dim'}"><td><strong>${esc(p.nama)}</strong></td><td>${esc(p.keterangan||'—')}</td><td>${p.aktif?'Aktif':'Nonaktif'}</td><td>${btn('Ubah','assessor-edit','settings','text',`data-id="${esc(p.id)}"`)}</td></tr>`),'Belum ada petugas. Tanpa daftar ini, HP pos menyimpan penilaian tanpa nama petugas.'),btn('Tambah petugas','assessor-new','plus','outlined')):''}
  ${card('Petunjuk di formulir pos','Tampil di bawah tombol masing-masing, supaya Pos 1 dan Pos 3 memakai patokan yang sama. Patokan Etika berlaku untuk semua pos dan tidak diubah di sini.',`<div class="card-body"><p><strong>ID-Card:</strong> ${esc(d.petunjuk.petunjuk_id)}</p><p><strong>Seragam:</strong> ${esc(d.petunjuk.petunjuk_seragam)}</p><p><strong>Etika:</strong> ${esc(etikaPatokan)}</p></div>`,manage?btn('Ubah petunjuk','form-edit','settings','outlined'):'')}</div>
  <p class="muted visit-note">HP pos memperbarui daftar jenis, petugas, dan petunjuk bersama daftar guide (paling lama 10 menit, atau lewat Pengaturan → Tes Koneksi).</p>`;
 }
 function ruleDialog(){
  const a=M.scoring.aturan,r=a.bulan_depan_aturan,num=(name,label,min,max)=>`<label class="field"><span>${label}</span><input type="number" name="${name}" min="${min}" max="${max}" step="1" required value="${esc(r[name])}"></label>`;
- formDialog(`Aturan mulai ${monthLabel(a.bulan_depan)}`,`${num('pot_id','Potongan tanpa ID-Card',0,50)}${num('pot_kurang','Potongan seragam kurang lengkap',0,50)}${num('pot_tidak','Potongan tidak berseragam',0,50)}${num('ambang','Ambang layak reward',50,100)}${num('minimal','Minimal pengantaran sebulan',1,60)}`,
+ const batas=M.scoring.aturan.batas||{};
+ formDialog(`Aturan mulai ${monthLabel(a.bulan_depan)}`,`${num('pot_id','Potongan tanpa ID-Card',0,50)}${num('pot_tidak','Potongan seragam tidak sesuai',0,50)}${num('etika_min','Potongan Etika paling banyak (angka minus)',batas.etika_min??-50,0)}${num('minimal','Minimal pengantaran sebulan',1,60)}`,
   async data=>{await post('visits/scoring/rule',{...data,berlaku_mulai:a.bulan_depan});toast(`Aturan ${monthLabel(a.bulan_depan)} disimpan.`);refresh();},
-  {note:'Tanpa ID + tidak berseragam paling banyak 90 (supaya Etika −10 tidak membawa nilai di bawah 0), dan "kurang lengkap" tidak boleh lebih besar dari "tidak berseragam". Etika 0…−10 ditambahkan langsung ke nilai (tidak ada plus). Bulan berjalan tetap memakai aturannya.'});
+  {note:'Tanpa ID + seragam tidak sesuai + potongan Etika terbesar paling banyak 100, supaya nilai pengantaran tidak pernah di bawah 0. Etika ditambahkan langsung ke nilai (tidak ada plus). Bulan berjalan tetap memakai aturannya.'});
 }
 function typeDialog(t,jenis){
  const k=t?t.jenis:jenis;
@@ -827,9 +924,10 @@ function assessorDialog(p){
 }
 function reportSettingsDialog(){
  const f=M.scoring.petunjuk;
- formDialog('Potongan bawaan review negatif',`<label class="field"><span>Potongan per review (poin)</span><input type="number" name="pot_review" min="1" max="100" step="1" required value="${esc(f.pot_review)}"></label>`,
-  async data=>{await post('visits/scoring/reports',{pot_review:Number(data.pot_review),row_version:f.row_version});toast('Potongan bawaan disimpan.');refresh();},
-  {note:'Dipakai sebagai isian awal saat menyetujui review negatif; Pengelola tetap bisa memakai angka lain. Keputusan yang sudah diambil tidak berubah.'});
+ formDialog('Besar dampak review',`<label class="field"><span>Poin review positif</span><input type="number" name="poin_positif" min="1" max="1000" step="1" required value="${esc(f.poin_positif??200)}"></label>
+  <label class="field"><span>Potongan review negatif</span><input type="number" name="pot_review" min="1" max="100" step="1" required value="${esc(f.pot_review)}"></label>`,
+  async data=>{await post('visits/scoring/reports',{poin_positif:Number(data.poin_positif),pot_review:Number(data.pot_review),row_version:f.row_version});toast('Besar dampak review disimpan.');refresh();},
+  {note:'Dipakai saat Pengelola menyetujui review. Angkanya dibekukan di tiap catatan, jadi keputusan yang sudah diambil tidak ikut berubah.'});
 }
 function formSettingsDialog(){
  const f=M.scoring.petunjuk;
@@ -846,6 +944,7 @@ export async function loadVisitsPage(route){
   if(route==='visits-guides'){M.guides=(await api('visits/guides')).items;return guidesPage();}
   if(route==='visits-records'){const [,scoring]=await Promise.all([loadRecords(),api('visits/scoring').catch(()=>null)]);M.scoring=scoring;return recordsPage();}
   if(route==='visits-flags'){await loadVerification();return flagsPage();}
+  if(route==='visits-reviews'){await loadReviews();return reviewsPage();}
   if(route==='visits-scoring'){M.scoring=await api('visits/scoring');return scoringPage();}
   if(route==='visits-links'){const [links,sheet]=await Promise.all([api('visits/links'),api('visits/sheet').catch(()=>null)]);M.links=links;M.sheet=sheet;return linksPage();}
   if(route==='visits-reports'){
@@ -872,7 +971,7 @@ export function bindVisitsPage(route){
   const el=e.target.closest('[data-visit]');if(!el||!visitRoutes.includes(state.route))return;
   const action=el.dataset.visit;el.disabled=true;
   try{
-   if(action==='apply'||action==='retry'){if(M.from>M.to||M.flagFrom>M.flagTo)throw new Error('Tanggal mulai harus sebelum tanggal akhir.');refresh();return;}
+   if(action==='apply'||action==='retry'){if(M.from>M.to||M.flagFrom>M.flagTo||M.reviewFrom>M.reviewTo)throw new Error('Tanggal mulai harus sebelum tanggal akhir.');refresh();return;}
    // Ganti jenis laporan: grafik kembali ke rentang bawaannya (per jam untuk harian, per hari lainnya).
    if(action==='report-mode'){M.reportMode=['hari','minggu'].includes(el.dataset.mode)?el.dataset.mode:'bulan';M.trendScope='';rememberMode(M.reportMode);refresh();return;}
    if(action==='report-prev'||action==='report-next'){const step=action==='report-prev'?-1:1;
@@ -891,7 +990,7 @@ export function bindVisitsPage(route){
    if(action.startsWith('sheet-')){await sheetAction(action);return;}
    if(action.startsWith('link-')){await linkAction(action,Number(el.dataset.pos));return;}
    if(action.startsWith('flag-')){await flagAction(action,el.dataset.id);return;}
-   if(action.startsWith('guest-')){await guestAction(action,el.dataset.id);return;}
+   if(action.startsWith('guest-')){await guestAction(action,el.dataset.id,el);return;}
    if(action==='report-settings'){reportSettingsDialog();return;}
    if(action==='rule-edit'){ruleDialog();return;}
    if(action==='rule-delete'){if(!await confirmDialog('Batalkan rencana aturan?',`Aturan ${esc(monthLabel(el.dataset.month))} kembali memakai aturan sebelumnya.`,'Batalkan rencana','danger'))return;await post('visits/scoring/rule-delete',{berlaku_mulai:el.dataset.month});toast('Rencana aturan dibatalkan.');refresh();return;}

@@ -195,10 +195,11 @@
 
         <div class="criterion" data-crit="seragam">
           <div class="crit-head"><span class="crit-icon">👔</span><span class="crit-name">Seragam</span></div>
-          <div class="segmented tiga" role="group" aria-label="Seragam">
-            <button type="button" class="seg yes" data-val="lengkap">Lengkap</button>
-            <button type="button" class="seg plus" data-val="kurang">Kurang lengkap</button>
-            <button type="button" class="seg no"  data-val="tidak">Tidak berseragam</button>
+          <!-- Dua pilihan saja sejak 2.6.0 (pemilik, 14 Desember 2026). "Kurang lengkap" tidak
+               ditawarkan lagi; draf dan koreksi lama yang memuatnya dibuka sebagai Tidak Sesuai. -->
+          <div class="segmented" role="group" aria-label="Seragam">
+            <button type="button" class="seg yes" data-val="lengkap">Sesuai</button>
+            <button type="button" class="seg no"  data-val="tidak">Tidak Sesuai</button>
           </div>
           <div id="petunjukSeragam" class="help crit-help"></div>
         </div>
@@ -210,10 +211,13 @@
             <span id="etikaNilai" class="stepnilai" aria-live="polite">0</span>
             <button type="button" class="stepbtn" data-step="1" aria-label="Naikkan Etika ke arah 0">+</button>
           </div>
+          <!-- Pintasan angka (2.6.0): dengan batas sampai −50, tombol − / + saja terlalu banyak
+               ketukan. Isinya dibuat renderPenilaianForm dari batas aturan bulan berjalan. -->
+          <div id="etikaPintasan" class="pintasan" role="group" aria-label="Pintasan nilai Etika"></div>
           <!-- Patokan Etika (pemilik, 18 November 2026; tanpa plus sejak 6 Desember 2026). Baris yang sesuai angka sekarang disorot. -->
           <ul id="etikaPatokan" class="patokan crit-help" aria-label="Patokan Etika">
             <li data-patokan="nol"><strong>0 = standar.</strong> Tertib dan tidak ada catatan khusus: biarkan 0.</li>
-            <li data-patokan="minus"><strong>Minus (sampai −10)</strong> hanya untuk perilaku yang perlu ditegur, mis. meninggalkan tamu atau main HP saat memandu. Seragam dan ID-Card sudah dinilai di atas, jangan dikurangi lagi di sini.</li>
+            <li data-patokan="minus"><strong>Minus (sampai <span id="etikaBatasTeks">−10</span>)</strong> hanya untuk perilaku yang perlu ditegur, mis. meninggalkan tamu atau main HP saat memandu. Seragam dan ID-Card sudah dinilai di atas, jangan dikurangi lagi di sini.</li>
             <li data-patokan="plus"><strong>Tidak ada plus.</strong> Etika hanya mengurangi nilai. Perilaku yang benar-benar menonjol, mis. menolong wisatawan, catat lewat ⭐ Apresiasi di bawah.</li>
           </ul>
           <p id="etikaGanda" class="patokan-peringatan crit-help" role="status" hidden>Seragam atau ID-Card pengantaran ini sudah dipotong. Kurangi Etika hanya bila ada perilaku lain yang perlu ditegur.</p>
