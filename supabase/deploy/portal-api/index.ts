@@ -6675,14 +6675,15 @@ async function has(db, user, permission) {
 // supabase/functions/_shared/portal/visit-scoring.mjs
 var scoringRules = Object.freeze({
   teguranMaks: 2,
-  etikaMin: -10,
+  etikaMin: -50,
   etikaMaks: 10,
   etikaMaksKiriman: 0,
+  etikaLangkah: 5,
   potonganMaks: 50,
   catatanMin: 3,
   flagLimit: 500
 });
-var findingKinds = Object.freeze(["teguran", "berat", "apresiasi", "review", "komplain"]);
+var findingKinds = Object.freeze(["teguran", "berat", "apresiasi", "positif", "review", "komplain"]);
 var guestReportRules = Object.freeze({
   keteranganMin: 3,
   keteranganMaks: 500,
@@ -6690,23 +6691,40 @@ var guestReportRules = Object.freeze({
   kronologiMaks: 1e3,
   wisatawanMaks: 120,
   mundurHari: 7,
-  potonganBawaan: 5,
+  mundurHariPortal: 90,
+  potonganBawaan: 50,
   potonganMaks: 100,
+  poinBawaan: 200,
+  poinMaks: 1e3,
   klarifikasiMin: 3,
   klarifikasiMaks: 1e3,
   listLimit: 500
 });
-var guestReportKinds = Object.freeze(["review", "komplain"]);
+var guestReportKinds = Object.freeze(["positif", "review", "komplain"]);
+var guestReportPosKinds = Object.freeze(["review", "komplain"]);
 var guestReportStatuses = Object.freeze(["menunggu", "disetujui", "ditolak"]);
+var guestReportSources = Object.freeze(["pos", "portal"]);
+var guestReportKindLabels = Object.freeze({
+  positif: "Review positif",
+  review: "Review negatif",
+  komplain: "Komplain"
+});
 var seragamValues = Object.freeze(["lengkap", "kurang", "tidak"]);
 var seragamLabels = Object.freeze({
   lengkap: "Lengkap",
   kurang: "Kurang lengkap",
   tidak: "Tidak berseragam"
 });
+var seragamTampilan = Object.freeze({
+  lengkap: "Seragam Sesuai",
+  kurang: "Kurang lengkap (cara lama)",
+  tidak: "Seragam Tidak Sesuai"
+});
 var findingCode = /^[a-z0-9-]{2,40}$/;
 var monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 var witaMonth = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 7);
+var witaDay = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 10);
+var shiftDay = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 var nextMonthOf = (month) => {
   const [y, m] = month.split("-").map(Number);
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
@@ -6718,6 +6736,7 @@ var defaultScoreRule = Object.freeze({
   pot_kurang: 10,
   pot_tidak: 20,
   pot_teguran: 20,
+  etika_min: -10,
   ambang: 95,
   minimal: 10
 });
@@ -6727,13 +6746,14 @@ var ruleView = (r) => ({
   pot_kurang: Number(r.pot_kurang),
   pot_tidak: Number(r.pot_tidak),
   pot_teguran: Number(r.pot_teguran),
+  etika_min: Number(r.etika_min ?? -10),
   ambang: Number(r.ambang),
   minimal: Number(r.minimal),
   created_at: r.created_at || null
 });
 var scoreRuleRows = async (db) => (await all(db, "SELECT * FROM visit_score_rules ORDER BY berlaku_mulai")).map(ruleView);
 function effectiveScoreRule(rule) {
-  const maxUniform = 100 + scoringRules.etikaMin - rule.pot_id;
+  const maxUniform = 100 + Number(rule.etika_min ?? scoringRules.etikaMin) - rule.pot_id;
   if (rule.pot_tidak <= maxUniform) return rule;
   return {
     ...rule,
@@ -6767,7 +6787,9 @@ async function scoreRuleState(db, nowMs = Date.now()) {
       potongan_maks: scoringRules.potonganMaks,
       teguran_maks: scoringRules.teguranMaks,
       etika_min: scoringRules.etikaMin,
-      etika_maks: scoringRules.etikaMaks
+      etika_maks: scoringRules.etikaMaks,
+      etika_langkah: scoringRules.etikaLangkah,
+      potongan_gabungan_maks: 100 + scoringRules.etikaMin
     }
   };
 }
@@ -6783,18 +6805,20 @@ async function saveScoreRule(db, user, b, audit2, nowMs = Date.now()) {
   const max = scoringRules.potonganMaks;
   const row = {
     pot_id: value("pot_id", "Potongan tanpa ID-Card", 0, max),
-    pot_kurang: value("pot_kurang", "Potongan seragam kurang lengkap", 0, max),
-    pot_tidak: value("pot_tidak", "Potongan tidak berseragam", 0, max),
+    pot_tidak: value("pot_tidak", "Potongan seragam tidak sesuai", 0, max),
     pot_teguran: 0,
-    ambang: value("ambang", "Ambang layak reward", 50, 100),
     minimal: value("minimal", "Minimal pengantaran", 1, 60)
   };
-  assert(row.pot_kurang <= row.pot_tidak, 'Potongan "kurang lengkap" tidak boleh lebih besar dari "tidak berseragam".');
-  const etikaTerendah = -scoringRules.etikaMin;
-  assert(row.pot_id + row.pot_tidak + etikaTerendah <= 100, `Potongan tanpa ID + tidak berseragam paling banyak ${100 - etikaTerendah}, supaya nilai pengantaran dengan Etika ${scoringRules.etikaMin} tidak di bawah 0.`);
+  const sebelumnya = ruleFinder(await scoreRuleRows(db))(month);
+  row.etika_min = b.etika_min === void 0 || b.etika_min === null || b.etika_min === "" ? Number(sebelumnya.etika_min) : value("etika_min", "Potongan Etika paling banyak", scoringRules.etikaMin, 0);
+  row.pot_kurang = b.pot_kurang === void 0 || b.pot_kurang === null || b.pot_kurang === "" ? row.pot_tidak : value("pot_kurang", "Potongan seragam kurang lengkap", 0, max);
+  assert(row.pot_kurang <= row.pot_tidak, 'Potongan "kurang lengkap" tidak boleh lebih besar dari "tidak sesuai".');
+  const etikaTerendah = -row.etika_min;
+  assert(row.pot_id + row.pot_tidak + etikaTerendah <= 100, `Potongan tanpa ID + seragam tidak sesuai paling banyak ${100 - etikaTerendah}, supaya nilai pengantaran dengan Etika ${row.etika_min} tidak di bawah 0.`);
   const existing = await one(db, "SELECT * FROM visit_score_rules WHERE berlaku_mulai=?", month), stamp = now();
-  if (existing) await run(db, "UPDATE visit_score_rules SET pot_id=?,pot_kurang=?,pot_tidak=?,pot_teguran=?,ambang=?,minimal=?,created_by=?,created_at=? WHERE berlaku_mulai=?", row.pot_id, row.pot_kurang, row.pot_tidak, row.pot_teguran, row.ambang, row.minimal, user.id, stamp, month);
-  else await run(db, "INSERT INTO visit_score_rules(berlaku_mulai,pot_id,pot_kurang,pot_tidak,pot_teguran,ambang,minimal,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)", month, row.pot_id, row.pot_kurang, row.pot_tidak, row.pot_teguran, row.ambang, row.minimal, user.id, stamp);
+  row.ambang = Number(existing?.ambang ?? sebelumnya.ambang);
+  if (existing) await run(db, "UPDATE visit_score_rules SET pot_id=?,pot_kurang=?,pot_tidak=?,pot_teguran=?,etika_min=?,ambang=?,minimal=?,created_by=?,created_at=? WHERE berlaku_mulai=?", row.pot_id, row.pot_kurang, row.pot_tidak, row.pot_teguran, row.etika_min, row.ambang, row.minimal, user.id, stamp, month);
+  else await run(db, "INSERT INTO visit_score_rules(berlaku_mulai,pot_id,pot_kurang,pot_tidak,pot_teguran,etika_min,ambang,minimal,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", month, row.pot_id, row.pot_kurang, row.pot_tidak, row.pot_teguran, row.etika_min, row.ambang, row.minimal, user.id, stamp);
   await audit2(db, user, existing ? "UPDATE" : "CREATE", "visit_score_rules", month, {
     ...row,
     sebelumnya: existing ? ruleView(existing) : null
@@ -6922,6 +6946,7 @@ async function formSettings(db) {
     petunjuk_id: s?.petunjuk_id || "",
     petunjuk_seragam: s?.petunjuk_seragam || "",
     pot_review: Number(s?.pot_review || guestReportRules.potonganBawaan),
+    poin_positif: Number(s?.poin_positif || guestReportRules.poinBawaan),
     row_version: Number(s?.row_version || 1),
     updated_at: s?.updated_at || null
   };
@@ -7076,6 +7101,7 @@ var guestReportView = (r, pribadi) => ({
   guideName: r.guide_name,
   regu: r.regu || "",
   pos: Number(r.pos),
+  sumber: r.sumber || "pos",
   tanggal: r.wita_date,
   waktu: r.recorded_at,
   keterangan: r.keterangan,
@@ -7088,6 +7114,7 @@ var guestReportView = (r, pribadi) => ({
   petugas: r.petugas_nama,
   status: r.status,
   potongan: r.potongan == null ? null : Number(r.potongan),
+  tambahan: r.tambahan == null ? null : Number(r.tambahan),
   klarifikasi: r.klarifikasi || "",
   keputusanCatatan: r.keputusan_catatan || "",
   diputuskanOleh: r.decided_by_name || "",
@@ -7108,33 +7135,33 @@ async function guestReportList(db, q, { pribadi = false } = {}) {
   }
   const limit = q.limit ?? guestReportRules.listLimit, offset = q.offset ?? 0;
   const items = (await all(db, `${guestReportSelect} WHERE ${where.join(" AND ")} ORDER BY CASE WHEN r.status='menunggu' THEN 0 ELSE 1 END,r.wita_date DESC,r.recorded_at DESC,r.id LIMIT ? OFFSET ?`, ...args, limit, offset)).map((r) => guestReportView(r, pribadi));
-  const counts = Object.fromEntries(guestReportStatuses.map((s) => [s, 0]));
+  const counts = Object.fromEntries(guestReportStatuses.map((s2) => [s2, 0]));
   let versi = 0;
   for (const r of await all(db, "SELECT status,count(*) AS n,sum(row_version) AS versions FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=? GROUP BY status", q.from, q.to)) {
     counts[r.status] = Number(r.n);
     versi += Number(r.versions);
   }
-  const waiting = {
-    review: 0,
-    komplain: 0
-  };
-  for (const r of await all(db, "SELECT jenis,count(*) AS n FROM visit_guest_reports WHERE status='menunggu' GROUP BY jenis")) waiting[r.jenis] = Number(r.n);
-  const types = await all(db, "SELECT id,jenis,label FROM visit_finding_types WHERE jenis IN('review','komplain') AND is_active=1 ORDER BY jenis,urut,label");
+  const waiting = Object.fromEntries(guestReportKinds.map((k) => [k, 0]));
+  for (const r of await all(db, "SELECT jenis,count(*) AS n FROM visit_guest_reports WHERE status='menunggu' GROUP BY jenis")) if (r.jenis in waiting) waiting[r.jenis] = Number(r.n);
+  const types = await all(db, "SELECT id,jenis,label FROM visit_finding_types WHERE jenis IN('positif','review','komplain') AND is_active=1 ORDER BY jenis,urut,label");
   const jenis = Object.fromEntries(guestReportKinds.map((k) => [k, types.filter((t) => t.jenis === k).map((t) => ({
     kode: t.id,
     label: t.label
   }))]));
   const total = q.jenis ? Number((await one(db, `SELECT count(*) AS n FROM visit_guest_reports r WHERE ${where.join(" AND ")}`, ...args)).n) : q.status ? counts[q.status] : Object.values(counts).reduce((sum, n) => sum + n, 0);
+  const s = await formSettings(db);
   return {
     items,
     total,
     versi,
     more: offset + items.length < total,
     counts,
-    menunggu_semua: waiting.review + waiting.komplain,
+    menunggu_semua: Object.values(waiting).reduce((sum, n) => sum + n, 0),
     menunggu_jenis: waiting,
     batas: limit,
-    pot_review: (await formSettings(db)).pot_review,
+    pot_review: s.pot_review,
+    poin_positif: s.poin_positif,
+    mundur_hari: guestReportRules.mundurHariPortal,
     jenis
   };
 }
@@ -7143,6 +7170,7 @@ var guestDecisionSnapshot = (r) => ({
   jenis: r.jenis,
   kode: r.kode,
   potongan: r.potongan == null ? null : Number(r.potongan),
+  tambahan: r.tambahan == null ? null : Number(r.tambahan),
   klarifikasi: r.klarifikasi || "",
   catatan: r.keputusan_catatan || "",
   diputuskan_oleh: r.decided_by || null,
@@ -7163,28 +7191,25 @@ async function decideGuestReport(db, user, b, audit2) {
   const note = trimText(b.catatan, 500, "Catatan keputusan"), stamp = now(), R = guestReportRules;
   if (b.action === "buka") {
     assert(["disetujui", "ditolak"].includes(r.status), "Catatan ini belum diputuskan.", 409);
-    await run(db, "UPDATE visit_guest_reports SET status='menunggu',potongan=NULL,decided_by=NULL,decided_at=NULL,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", note, stamp, r.id, r.row_version);
+    await run(db, "UPDATE visit_guest_reports SET status='menunggu',potongan=NULL,tambahan=NULL,decided_by=NULL,decided_at=NULL,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", note, stamp, r.id, r.row_version);
   } else {
     assert(r.status === "menunggu", "Catatan ini sudah diputuskan. Buka kembali dulu bila perlu diubah.", 409);
     if (b.action === "pindah") {
-      const target = r.jenis === "review" ? "komplain" : "review";
-      assert(b.jenis === void 0 || b.jenis === target, `Catatan ini hanya bisa dipindah ke ${target === "review" ? "review negatif" : "komplain"}.`);
+      const target = String(b.jenis || "");
+      assert(guestReportKinds.includes(target) && target !== r.jenis, `Pilih jenis tujuan: ${guestReportKinds.filter((k) => k !== r.jenis).map((k) => guestReportKindLabels[k].toLowerCase()).join(" atau ")}.`);
       const type = await one(db, "SELECT id,jenis FROM visit_finding_types WHERE id=? AND is_active=1", String(b.kode || ""));
-      assert(type && type.jenis === target, `Pilih jenis ${target === "review" ? "review negatif" : "komplain"} yang aktif.`);
+      assert(type && type.jenis === target, `Pilih jenis ${guestReportKindLabels[target].toLowerCase()} yang aktif.`);
       await run(db, "UPDATE visit_guest_reports SET jenis=?,kode=?,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", target, type.id, note, stamp, r.id, r.row_version);
     } else if (b.action === "tolak") {
       assert(note.length >= R.klarifikasiMin, "Tulis alasan penolakan.");
       const klarifikasi = trimText(b.klarifikasi ?? r.klarifikasi, R.klarifikasiMaks, "Klarifikasi guide");
-      await run(db, "UPDATE visit_guest_reports SET status='ditolak',potongan=NULL,klarifikasi=?,decided_by=?,decided_at=?,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", klarifikasi, user.id, stamp, note, stamp, r.id, r.row_version);
-    } else if (r.jenis === "review") {
-      const raw = b.potongan, potongan = Number(raw);
-      assert(raw !== "" && raw != null && Number.isInteger(potongan) && potongan >= 1 && potongan <= R.potonganMaks, `Potongan review negatif harus bilangan bulat 1\u2013${R.potonganMaks}.`);
-      const klarifikasi = trimText(b.klarifikasi ?? r.klarifikasi, R.klarifikasiMaks, "Klarifikasi guide");
-      await run(db, "UPDATE visit_guest_reports SET status='disetujui',potongan=?,klarifikasi=?,decided_by=?,decided_at=?,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", potongan, klarifikasi, user.id, stamp, note, stamp, r.id, r.row_version);
+      await run(db, "UPDATE visit_guest_reports SET status='ditolak',potongan=NULL,tambahan=NULL,klarifikasi=?,decided_by=?,decided_at=?,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", klarifikasi, user.id, stamp, note, stamp, r.id, r.row_version);
     } else {
+      const settings = await formSettings(db);
       const klarifikasi = trimText(b.klarifikasi ?? r.klarifikasi, R.klarifikasiMaks, "Klarifikasi guide");
-      assert(klarifikasi.length >= R.klarifikasiMin, "Catat klarifikasi guide dulu (atau tulis bahwa guide tidak menanggapi), lalu setujui komplain.");
-      await run(db, "UPDATE visit_guest_reports SET status='disetujui',potongan=NULL,klarifikasi=?,decided_by=?,decided_at=?,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", klarifikasi, user.id, stamp, note, stamp, r.id, r.row_version);
+      if (r.jenis === "komplain") assert(klarifikasi.length >= R.klarifikasiMin, "Catat klarifikasi guide dulu (atau tulis bahwa guide tidak menanggapi), lalu setujui komplain.");
+      const potongan = r.jenis === "review" ? settings.pot_review : null, tambahan = r.jenis === "positif" ? settings.poin_positif : null;
+      await run(db, "UPDATE visit_guest_reports SET status='disetujui',potongan=?,tambahan=?,klarifikasi=?,decided_by=?,decided_at=?,keputusan_catatan=?,updated_at=?,row_version=row_version+1 WHERE id=? AND row_version=?", potongan, tambahan, klarifikasi, user.id, stamp, note, stamp, r.id, r.row_version);
     }
   }
   const saved = await one(db, `${guestReportSelect} WHERE r.id=?`, r.id);
@@ -7198,47 +7223,136 @@ async function decideGuestReport(db, user, b, audit2) {
   }, note);
   return guestReportView(saved, true);
 }
+var emptyGuestEffect = () => ({
+  positif: {
+    disetujui: 0,
+    menunggu: 0,
+    tambahan: 0
+  },
+  review: {
+    disetujui: 0,
+    menunggu: 0,
+    potongan: 0
+  },
+  komplain: {
+    disetujui: 0,
+    menunggu: 0,
+    tanggal: []
+  }
+});
 async function guestReportEffects(db, from, to, until = null) {
   const out = /* @__PURE__ */ new Map();
   const time = until ? " AND recorded_at<=?" : "";
-  for (const r of await all(db, `SELECT guide_id,jenis,status,count(*) AS n,coalesce(sum(potongan),0) AS potongan FROM visit_guest_reports
-  WHERE wita_date>=? AND wita_date<=? AND status IN('menunggu','disetujui')${time} GROUP BY guide_id,jenis,status`, from, to, ...until ? [until] : [])) {
-    let g = out.get(r.guide_id);
+  const args = until ? [from, to, until] : [from, to];
+  const effectFor = (id) => {
+    let g = out.get(id);
     if (!g) {
-      g = {
-        review: {
-          disetujui: 0,
-          menunggu: 0,
-          potongan: 0
-        },
-        komplain: {
-          disetujui: 0,
-          menunggu: 0
-        }
-      };
-      out.set(r.guide_id, g);
+      g = emptyGuestEffect();
+      out.set(id, g);
     }
+    return g;
+  };
+  for (const r of await all(db, `SELECT guide_id,jenis,status,count(*) AS n,coalesce(sum(potongan),0) AS potongan,coalesce(sum(tambahan),0) AS tambahan FROM visit_guest_reports
+  WHERE wita_date>=? AND wita_date<=? AND status IN('menunggu','disetujui')${time} GROUP BY guide_id,jenis,status`, ...args)) {
+    const g = effectFor(r.guide_id);
+    if (!(r.jenis in g)) continue;
     g[r.jenis][r.status] = Number(r.n);
-    if (r.jenis === "review" && r.status === "disetujui") g.review.potongan = Number(r.potongan);
+    if (r.status !== "disetujui") continue;
+    if (r.jenis === "review") g.review.potongan = Number(r.potongan);
+    if (r.jenis === "positif") g.positif.tambahan = Number(r.tambahan);
+  }
+  for (const r of await all(db, `SELECT DISTINCT guide_id,wita_date FROM visit_guest_reports
+  WHERE jenis='komplain' AND status='disetujui' AND wita_date>=? AND wita_date<=?${time} ORDER BY wita_date`, ...args)) {
+    effectFor(r.guide_id).komplain.tanggal.push(r.wita_date);
   }
   return out;
 }
 async function guestReportsByAssessor(db, from, to) {
-  return await all(db, `SELECT petugas_nama AS nama,pos,jenis,status,count(*) AS n FROM visit_guest_reports WHERE wita_date>=? AND wita_date<=? GROUP BY petugas_nama,pos,jenis,status`, from, to);
+  return await all(db, `SELECT petugas_nama AS nama,pos,jenis,status,count(*) AS n FROM visit_guest_reports
+  WHERE wita_date>=? AND wita_date<=? AND coalesce(sumber,'pos')='pos' GROUP BY petugas_nama,pos,jenis,status`, from, to);
 }
 async function saveGuestReportSettings(db, user, b, audit2) {
-  const raw = b?.pot_review, n = Number(raw);
-  assert(raw !== "" && raw != null && Number.isInteger(n) && n >= 1 && n <= guestReportRules.potonganMaks, `Potongan bawaan review negatif harus bilangan bulat 1\u2013${guestReportRules.potonganMaks}.`);
-  const before = await formSettings(db);
+  const R = guestReportRules, before = await formSettings(db);
+  const value = (key, label, min, max, fallback) => {
+    const raw = b?.[key];
+    if (raw === void 0) return fallback;
+    const n = Number(raw);
+    assert(raw !== "" && raw != null && Number.isInteger(n) && n >= min && n <= max, `${label} harus bilangan bulat ${min}\u2013${max}.`);
+    return n;
+  };
+  const potReview = value("pot_review", "Potongan review negatif", 1, R.potonganMaks, before.pot_review);
+  const poinPositif = value("poin_positif", "Poin review positif", 1, R.poinMaks, before.poin_positif);
   await update(db, "visit_form_settings", 1, b.row_version, {
-    pot_review: n,
+    pot_review: potReview,
+    poin_positif: poinPositif,
     updated_by: user.id
   });
   await audit2(db, user, "UPDATE", "visit_form_settings", "1", {
-    pot_review: n,
-    sebelumnya: before.pot_review
+    pot_review: potReview,
+    poin_positif: poinPositif,
+    sebelumnya: {
+      pot_review: before.pot_review,
+      poin_positif: before.poin_positif
+    }
   });
   return await formSettings(db);
+}
+var portalRecorderName = async (db, user) => {
+  const row = await one(db, "SELECT e.full_name AS nama,u.username FROM users u LEFT JOIN employees e ON e.id=u.employee_id WHERE u.id=?", user.id);
+  return String(row?.nama || row?.username || user.username || "Portal").slice(0, 120);
+};
+async function saveGuestReport(db, user, b, audit2, nowMs = Date.now()) {
+  const R = guestReportRules, jenis = String(b?.jenis || "");
+  assert(guestReportKinds.includes(jenis), `Pilih jenis catatan: ${guestReportKinds.map((k) => guestReportKindLabels[k].toLowerCase()).join(", ")}.`);
+  const type = await one(db, "SELECT id,jenis FROM visit_finding_types WHERE id=? AND is_active=1", String(b.kode || ""));
+  assert(type && type.jenis === jenis, `Pilih jenis ${guestReportKindLabels[jenis].toLowerCase()} yang aktif.`);
+  const guide = await one(db, "SELECT id,name FROM visit_guides WHERE id=?", String(b.guideId || ""));
+  assert(guide, "Guide tidak ditemukan di Data Guide.", 404);
+  const pos = Number(b.pos);
+  assert(pos === 1 || pos === 3, "Pilih pos tempat review atau komplain itu diterima (Pos 1 atau Pos 3).");
+  const day = String(b.tanggal || ""), hariIni = witaDay(nowMs);
+  assert(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(day), "Tanggal pengantaran tidak valid.");
+  assert(day <= hariIni, "Tanggal pengantaran tidak boleh di masa depan.");
+  assert(day >= shiftDay(hariIni, -R.mundurHariPortal), `Tanggal pengantaran paling lama ${R.mundurHariPortal} hari ke belakang.`);
+  const text = (value, min, max, label) => {
+    const v = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+    assert(v.length <= max, `${label} maksimal ${max} huruf.`);
+    assert(v.length >= min, min ? `${label} wajib diisi (${min}\u2013${max} huruf).` : "");
+    return v;
+  };
+  const keterangan = text(b.keterangan, R.keteranganMin, R.keteranganMaks, jenis === "positif" ? "Isi review" : "Isi review atau keluhan");
+  const kronologi = text(b.kronologi, jenis === "komplain" ? R.kronologiMin : 0, R.kronologiMaks, "Kronologi");
+  const guest = (key) => text(b?.wisatawan?.[key], 0, R.wisatawanMaks, "Data wisatawan");
+  const stamp = now();
+  const saved = await insert(db, "visit_guest_reports", {
+    jenis,
+    jenis_awal: jenis,
+    kode: type.id,
+    guide_id: guide.id,
+    guide_name: guide.name,
+    pos,
+    sumber: "portal",
+    wita_date: day,
+    recorded_at: stamp,
+    received_at: stamp,
+    keterangan,
+    kronologi,
+    wisatawan_nama: guest("nama"),
+    wisatawan_asal: guest("asal"),
+    wisatawan_kontak: guest("kontak"),
+    petugas_id: user.id,
+    petugas_nama: await portalRecorderName(db, user),
+    status: "menunggu"
+  });
+  await audit2(db, user, "CREATE", "visit_guest_reports", saved.id, {
+    jenis,
+    kode: type.id,
+    guide: guide.id,
+    tanggal: day,
+    pos,
+    sumber: "portal"
+  });
+  return guestReportView(await one(db, `${guestReportSelect} WHERE r.id=?`, saved.id), true);
 }
 
 // supabase/functions/_shared/portal/visit-data.mjs
@@ -8043,13 +8157,19 @@ async function visitDayRows(db, from, to, until = null) {
   }
   return out;
 }
-var nilaiAkhirOf = (g) => g.komplain > 0 || g.berat > 0 ? 0 : Math.max(0, g.nilai - (g.potonganReview || 0));
+function wipedDaysOf(dates, from, to) {
+  const out = /* @__PURE__ */ new Set();
+  for (const tanggal of dates || []) {
+    const start = weekStart(tanggal);
+    for (let i = 0; i < 7; i++) {
+      const day = shiftDate(start, i);
+      if (day >= from && day <= to) out.add(day);
+    }
+  }
+  return out;
+}
+var nilaiAkhirOf = (g) => g.berat > 0 ? 0 : Math.max(0, (g.nilaiDasar ?? g.nilai) + (g.poinPositif || 0) - (g.potonganReview || 0));
 function rewardStatus(g, rule) {
-  if (g.komplain > 0) return {
-    status: "gugur",
-    sebab: "komplain",
-    alasan: "Komplain disetujui \u2014 nilai bulan ini dihapus"
-  };
   if (g.berat > 0) return {
     status: "gugur",
     sebab: "berat",
@@ -8059,15 +8179,12 @@ function rewardStatus(g, rule) {
     status: "kurang",
     alasan: `Belum cukup data (< ${rule.minimal} pengantaran)`
   };
-  const nilai = g.nilaiAkhir ?? g.nilai;
-  if (nilai < rule.ambang) return {
-    status: "bawah",
-    alasan: g.potonganReview ? `Nilai akhir di bawah ambang ${rule.ambang} (sudah dipotong review negatif ${g.potonganReview})` : `Nilai di bawah ambang ${rule.ambang}`
-  };
-  const menunggu = [g.beratMenunggu ? "pelanggaran berat" : null, g.komplainMenunggu ? "komplain" : null, g.reviewMenunggu ? "review negatif" : null].filter(Boolean);
+  const menunggu = [g.beratMenunggu ? "pelanggaran berat" : null, g.komplainMenunggu ? "komplain" : null, g.reviewMenunggu ? "review negatif" : null, g.positifMenunggu ? "review positif" : null].filter(Boolean);
+  const dihapus = g.hariDihapus ? `perolehan ${g.hariDihapus} hari dihapus karena komplain disetujui` : "";
+  const alasan = [dihapus, menunggu.length ? `ada ${menunggu.join(", ")} yang belum diputuskan` : ""].filter(Boolean);
   return {
     status: "layak",
-    alasan: menunggu.length ? `Layak, tetapi ada ${menunggu.join(", ")} yang belum diputuskan` : "Layak"
+    alasan: alasan.length ? `Masuk peringkat, tetapi ${alasan.join("; ")}` : "Masuk peringkat"
   };
 }
 async function visitAssessorStats(db, from, to, ruleOf) {
@@ -8126,7 +8243,7 @@ async function visitOverview(db, from, to) {
 async function overviewOf(db, from, to, dayRows, singleMonth) {
   const guides = await all(db, "SELECT id,name,kategori,regu,is_active FROM visit_guides ORDER BY seq");
   const byId = new Map(guides.map((g) => [g.id, g]));
-  const total = /* @__PURE__ */ new Map(), byPos = /* @__PURE__ */ new Map(), guideDays = /* @__PURE__ */ new Map(), days = /* @__PURE__ */ new Set();
+  const total = /* @__PURE__ */ new Map(), byPos = /* @__PURE__ */ new Map(), guideDays = /* @__PURE__ */ new Map(), days = /* @__PURE__ */ new Set(), perGuideDay = /* @__PURE__ */ new Map();
   for (const r of dayRows) {
     addStat(statFor(total, r.guide_id), r.n);
     addStat(statFor(byPos, `${r.guide_id}|${r.pos}`), r.n);
@@ -8137,6 +8254,7 @@ async function overviewOf(db, from, to, dayRows, singleMonth) {
       guideDays.set(r.guide_id, set);
     }
     set.add(r.day);
+    addStat(statFor(perGuideDay, `${r.guide_id}|${r.day}`), r.n);
   }
   const ruleOf = await scoreRuleFinder(db), months = monthsBetween(from.slice(0, 7), to.slice(0, 7)), rule = ruleOf(to.slice(0, 7));
   const flags = await flagCounts(db, from, to), laporan = await guestReportEffects(db, from, to);
@@ -8150,17 +8268,7 @@ async function overviewOf(db, from, to, dayRows, singleMonth) {
       menunggu: 0
     }
   };
-  const noLaporan = {
-    review: {
-      disetujui: 0,
-      menunggu: 0,
-      potongan: 0
-    },
-    komplain: {
-      disetujui: 0,
-      menunggu: 0
-    }
-  };
+  const noLaporan = emptyGuestEffect();
   const sum = emptyStat();
   let evaluated = 0;
   for (const s of total.values()) {
@@ -8178,20 +8286,12 @@ async function overviewOf(db, from, to, dayRows, singleMonth) {
     }
   };
   for (const f of flags.values()) for (const j of ["berat", "apresiasi"]) for (const st of ["disetujui", "menunggu"]) flagSum[j][st] += f[j][st];
-  const laporanSum = {
-    review: {
-      disetujui: 0,
-      menunggu: 0,
-      potongan: 0
-    },
-    komplain: {
-      disetujui: 0,
-      menunggu: 0
-    }
-  };
+  const laporanSum = emptyGuestEffect();
+  delete laporanSum.komplain.tanggal;
   for (const l of laporan.values()) {
-    for (const j of ["review", "komplain"]) for (const st of ["disetujui", "menunggu"]) laporanSum[j][st] += l[j][st];
+    for (const j of ["positif", "review", "komplain"]) for (const st of ["disetujui", "menunggu"]) laporanSum[j][st] += l[j][st];
     laporanSum.review.potongan += l.review.potongan;
+    laporanSum.positif.tambahan += l.positif.tambahan;
   }
   const perPos = [1, 3].map((pos) => {
     const s = emptyStat();
@@ -8239,6 +8339,9 @@ async function overviewOf(db, from, to, dayRows, singleMonth) {
       beratMenunggu: f.berat.menunggu,
       apresiasi: f.apresiasi.disetujui,
       apresiasiMenunggu: f.apresiasi.menunggu,
+      positif: l.positif.disetujui,
+      positifMenunggu: l.positif.menunggu,
+      poinPositif: l.positif.tambahan,
       review: l.review.disetujui,
       reviewMenunggu: l.review.menunggu,
       potonganReview: l.review.potongan,
@@ -8248,13 +8351,24 @@ async function overviewOf(db, from, to, dayRows, singleMonth) {
       porsiTanpaId: s.nId / s.antar,
       porsiSeragam: (s.nKurang + s.nTidak) / s.antar
     };
-    row.gugur = row.komplain > 0 || row.berat > 0;
+    const hapus = wipedDaysOf(l.komplain.tanggal, from, to);
+    let perolehanHapus = 0;
+    for (const day of hapus) {
+      const d = perGuideDay.get(`${g.id}|${day}`);
+      if (d) perolehanHapus += d.antar * 100 - d.potongan + d.etika;
+    }
+    row.hariDihapus = 0;
+    row.mingguDihapus = 0;
+    for (const day of hapus) if (perGuideDay.has(`${g.id}|${day}`)) row.hariDihapus++;
+    row.mingguDihapus = new Set([...hapus].filter((day) => perGuideDay.has(`${g.id}|${day}`)).map(weekStart)).size;
+    row.nilaiDasar = Math.max(0, (s.antar * 100 - s.potongan + s.etika - perolehanHapus) / s.antar);
+    row.gugur = row.berat > 0;
     row.nilaiAkhir = singleMonth ? nilaiAkhirOf(row) : null;
     if (singleMonth) Object.assign(row, rewardStatus(row, rule));
     list.push(row);
   }
   const n = visitRules.jumlahPeringkat, enough = list.filter((x) => x.antar >= rule.minimal), short = list.filter((x) => x.antar < rule.minimal);
-  const rankKey = singleMonth ? "nilaiAkhir" : "nilai", ranking = enough.filter((x) => !x.gugur);
+  const rankKey = singleMonth ? "nilaiAkhir" : "nilaiDasar", ranking = enough.filter((x) => !x.gugur);
   const byName = (a, b) => {
     const x = a.nama.toLowerCase(), y = b.nama.toLowerCase();
     return x < y ? -1 : x > y ? 1 : 0;
@@ -8298,6 +8412,7 @@ async function overviewOf(db, from, to, dayRows, singleMonth) {
       beratTerverifikasi: ranked(list.filter((x) => x.berat > 0), "berat", false, list.length),
       komplainDisetujui: ranked(list.filter((x) => x.komplain > 0), "komplain", false, list.length),
       reviewNegatif: ranked(list.filter((x) => x.review > 0), "potonganReview", false, list.length),
+      reviewPositif: ranked(list.filter((x) => x.positif > 0), "poinPositif", false, list.length),
       belumCukup: ranked(short, "antar", false, n)
     },
     perGuide: [...ranked(list.filter((x) => !x.gugur), rankKey, false, list.length, "apresiasi"), ...list.filter((x) => x.gugur).sort(byName).map((x) => ({
@@ -8335,8 +8450,11 @@ function sumFigures(rows) {
   };
 }
 async function previousRewardCount(db, rows, from, to, until) {
-  const totals = /* @__PURE__ */ new Map();
-  for (const row of rows) addStat(statFor(totals, row.guide_id), row.n);
+  const totals = /* @__PURE__ */ new Map(), perDay = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    addStat(statFor(totals, row.guide_id), row.n);
+    addStat(statFor(perDay, `${row.guide_id}|${row.day}`), row.n);
+  }
   if (!totals.size) return 0;
   const ruleOf = await scoreRuleFinder(db), rule = ruleOf(from.slice(0, 7));
   const flags = await flagCounts(db, from, to, until), laporan = await guestReportEffects(db, from, to, until);
@@ -8344,13 +8462,25 @@ async function previousRewardCount(db, rows, from, to, until) {
   for (const { id } of await all(db, "SELECT id FROM visit_guides WHERE is_active=1")) {
     const stat = totals.get(id);
     if (!stat?.antar) continue;
-    const l = laporan.get(id);
+    const l = laporan.get(id) || emptyGuestEffect();
+    const hapus = wipedDaysOf(l.komplain.tanggal, from, to);
+    let perolehanHapus = 0, hariDihapus = 0;
+    for (const day of hapus) {
+      const d = perDay.get(`${id}|${day}`);
+      if (d) {
+        perolehanHapus += d.antar * 100 - d.potongan + d.etika;
+        hariDihapus++;
+      }
+    }
     const guide = {
       antar: stat.antar,
       nilai: visitFigures(stat).nilai,
       berat: flags.get(id)?.berat.disetujui || 0,
-      komplain: l?.komplain.disetujui || 0,
-      potonganReview: l?.review.potongan || 0
+      komplain: l.komplain.disetujui,
+      potonganReview: l.review.potongan,
+      poinPositif: l.positif.tambahan,
+      hariDihapus,
+      nilaiDasar: Math.max(0, (stat.antar * 100 - stat.potongan + stat.etika - perolehanHapus) / stat.antar)
     };
     guide.nilaiAkhir = nilaiAkhirOf(guide);
     if (rewardStatus(guide, rule).status === "layak") count++;
@@ -9793,6 +9923,10 @@ async function visitRoutes({ db, user, p, method, body: b = {}, url }, deps = lo
       }),
       can_decide: manage
     };
+  }
+  if (p[1] === "guest-reports" && p.length === 2 && method === "POST") {
+    assert(await has2(db, user, "visits.settings.manage"), "Hanya pengelola kunjungan yang dapat mencatat review dan komplain di portal.", 403);
+    return await tx(db, async () => await saveGuestReport(db, user, b, audit2));
   }
   if (p[1] === "guest-reports" && p.length === 3 && p[2] === "decide" && method === "POST") {
     assert(await has2(db, user, "visits.settings.manage"), "Hanya pengelola kunjungan yang dapat memutuskan review negatif dan komplain.", 403);

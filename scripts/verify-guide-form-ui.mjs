@@ -27,7 +27,7 @@ import {createServer} from 'node:net';
 import {openDb,insert,one,all,now} from '../lib/db.mjs';
 import {seedPermissions,digest,hashPasswordSync} from '../lib/auth.mjs';
 import {guidePosts} from '../lib/guide-form.mjs';
-import {visitDayRows,visitOverview,witaDate} from '../lib/visit-data.mjs';
+import {visitDayRows,visitOverview,witaDate,weekStart as weekStartOf} from '../lib/visit-data.mjs';
 import {createFakeGoogle} from './fake-google-sheets.mjs';
 import {createApp} from '../server.mjs';
 
@@ -155,7 +155,11 @@ try{
   const etikaBtn=step=>`[data-crit="etika"] .stepbtn[data-step="${step}"]`;
   const patokanAktif=()=>page.$$eval('#etikaPatokan li.aktif',els=>els.map(e=>e.dataset.patokan));
   const pengingatGanda=()=>page.$eval('#etikaGanda',e=>!e.hidden);
-  const aturEtika=async target=>{for(let i=0;i<25;i++){const n=await page.evaluate(()=>App.state.form.crit.etika);if(n===target)return;await page.click(etikaBtn(n<target?1:-1));}throw new Error(`Etika tidak mencapai ${target}`);};
+  const aturEtika=async target=>{for(let i=0;i<25;i++){const n=await page.evaluate(()=>App.state.form.crit.etika);if(n===target)return;
+    const langkah=await page.evaluate(()=>App.etikaLangkah());
+    // Tombol − / + melangkah sesuai aturan (5 sejak 2.6.0); sisa di bawah satu langkah dipasang langsung.
+    if(Math.abs(target-n)<langkah)await page.evaluate(t=>App.setEtika(t),target);
+    else await page.click(etikaBtn(n<target?1:-1));}throw new Error(`Etika tidak mencapai ${target}`);};
   await page.goto(base+'/penilaian-guide/');await page.locator('#view-tautan').waitFor({state:'visible'});
   await check('UJI-02 tanpa token hanya petunjuk tautan, tanpa daftar guide; panduan singkat tidak menutupi petunjuk itu',async()=>{assert(await page.isVisible('#view-tautan'));assert(await page.isHidden('#tutorial'),'panduan menunggu sampai tautan pos tersimpan');assert.equal(await page.evaluate(()=>App.state.guides.length),0);assert.equal((await saran()).length,0);});
   await page.goto(base+'/penilaian-guide/#'+tokens[1]);await page.waitForFunction(()=>App.state.guides.length>30);
@@ -192,9 +196,11 @@ try{
     assert.equal(await page.inputValue('#guideInput'),'Guide Contoh D1-02');assert.equal(await page.evaluate(()=>App.state.form.guide.guideId),'G-022');
     assert(await page.isHidden('#guideSaran'));assert.equal(await page.evaluate(()=>window.__kirim),0);
   });
-  await check('Isian 100 − potongan + Etika: Etika 0…−10 lewat tombol (tanpa plus), bawaan 0, tanpa catatan wajib; ID dan seragam wajib; nama petugas sekali per shift',async()=>{
+  await check('Isian 100 − potongan + Etika: Seragam dua pilihan, Etika lewat tombol dan pintasan (tanpa plus), bawaan 0, tanpa catatan wajib; ID dan seragam wajib; nama petugas sekali per shift',async()=>{
     await page.evaluate(()=>App.go('nilai'));
     assert.equal(await page.locator('#teguranList, [data-teguran]').count(),0,'daftar teguran tidak ada lagi');
+    // Seragam dua pilihan sejak 2.6.0 (pemilik, 14 Desember 2026).
+    assert.deepEqual(await page.$$eval('.criterion[data-crit="seragam"] .seg',els=>els.map(e=>[e.dataset.val,e.textContent])),[['lengkap','Sesuai'],['tidak','Tidak Sesuai']]);
     assert.equal(await page.textContent('#etikaNilai'),'0');
     // Patokan Etika selalu terlihat; baris "0 = standar" disorot selama angkanya 0.
     const patokan=await page.textContent('#etikaPatokan');
@@ -208,10 +214,12 @@ try{
     assert.equal(await page.$$eval('#beratSelect option',o=>o.length),6);assert(await page.isVisible('#petugasSelect'),'nama petugas diminta');
     await page.fill('#guideInput','Guide Contoh A1-0');await pilihSaran('Guide Contoh A1-03');await page.click('#btnSave');
     assert.match(await page.textContent('#toastWrap'),/Pilih ID-Card dan Seragam/);
-    await page.click('.criterion[data-crit="idCard"] .seg[data-val="1"]');await page.click('.criterion[data-crit="seragam"] .seg[data-val="kurang"]');
-    // Di batas bawah/atas tombolnya terkunci, jadi angkanya tidak pernah melewati −10 atau 0.
+    await page.click('.criterion[data-crit="idCard"] .seg[data-val="1"]');await page.click('.criterion[data-crit="seragam"] .seg[data-val="tidak"]');
+    // Pintasan angka dibuat dari batas aturan bulan berjalan: di bulan 2026 batasnya −10, jadi belum ada.
+    assert.deepEqual(await page.$$eval('#etikaPintasan button',els=>els.map(e=>e.dataset.nilai)),[]);
+    // Di batas bawah/atas tombolnya terkunci, jadi angkanya tidak pernah melewati batas atau 0.
     await aturEtika(-10);assert.equal(await page.textContent('#etikaNilai'),'−10');assert(await page.isDisabled(etikaBtn(-1)));assert(await page.$eval('#etikaNilai',e=>e.classList.contains('minus')));
-    // Seragam kurang lengkap sudah dipotong: Etika minus memunculkan pengingat hukuman ganda.
+    // Seragam tidak sesuai sudah dipotong: Etika minus memunculkan pengingat hukuman ganda.
     assert.deepEqual(await patokanAktif(),['minus']);assert.equal(await pengingatGanda(),true);assert.match(await page.textContent('#etikaGanda'),/sudah dipotong/);
     await aturEtika(0);assert.equal(await page.textContent('#etikaNilai'),'0');assert(await page.isDisabled(etikaBtn(1)));assert(!await page.isDisabled(etikaBtn(-1)));
     assert.deepEqual(await patokanAktif(),['nol']);assert.equal(await pengingatGanda(),false);
@@ -220,7 +228,7 @@ try{
     assert.deepEqual(await patokanAktif(),['minus']);assert.equal(await pengingatGanda(),true);
     // Pengingat mengikuti seragam: dengan seragam lengkap dan ID terpasang, Etika minus tanpa pengingat.
     await page.click('.criterion[data-crit="seragam"] .seg[data-val="lengkap"]');assert.equal(await pengingatGanda(),false);
-    await page.click('.criterion[data-crit="seragam"] .seg[data-val="kurang"]');assert.equal(await pengingatGanda(),true);
+    await page.click('.criterion[data-crit="seragam"] .seg[data-val="tidak"]');assert.equal(await pengingatGanda(),true);
     assert.equal(await page.evaluate(()=>App.catatanWajib()),false,'Etika boleh tanpa catatan');
     await page.click('#btnSave');assert.match(await page.textContent('#toastWrap'),/Pilih nama petugas/);assert.equal(rows(),0);
     await page.selectOption('#petugasSelect',petugasUji.id);await page.waitForSelector('#petugasBox [data-ganti-petugas]');
@@ -228,20 +236,21 @@ try{
   });
   await page.fill('#catatan','=IMPORTDATA("x")');await page.dispatchEvent('#catatan','input');await page.waitForTimeout(600);
   await check('UJI-13 draf pulih setelah dimuat ulang (termasuk seragam dan Etika), nama petugas tetap',async()=>{await page.reload();await page.waitForTimeout(1000);await page.evaluate(()=>App.go('nilai'));assert.equal(await page.inputValue('#guideInput'),'Guide Contoh A1-03');assert.equal(await page.inputValue('#catatan'),'=IMPORTDATA("x")');
-    assert.deepEqual(await page.evaluate(()=>App.state.form.crit),{idCard:true,seragam:'kurang',etika:-2,berat:'',apresiasi:''});assert.equal(await page.textContent('#etikaNilai'),'−2');
+    assert.deepEqual(await page.evaluate(()=>App.state.form.crit),{idCard:true,seragam:'tidak',etika:-2,berat:'',apresiasi:''});assert.equal(await page.textContent('#etikaNilai'),'−2');
     assert.match(await page.textContent('#petugasBox'),/Petugas Uji Satu/);});
   await page.click('#btnSave');await until(c=>c.synced===1,'kiriman pertama');await settle();
   await check('Simpan → ✅ hanya setelah portal menyimpan; Etika tersimpan bersama petugas; spreadsheet: catatan rumus tetap teks, kolom etika dan N–T terisi',async()=>{
     assert.equal(rows(),1);const saved=one(db,'SELECT * FROM visit_evaluations');assert.equal(saved.catatan,'=IMPORTDATA("x")');
-    assert.deepEqual([saved.versi,saved.seragam,saved.etika,saved.teguran,saved.teguran_n,saved.petugas_nama],[2,'kurang',-2,'',0,'Petugas Uji Satu']);
-    // Kurang lengkap (−10) dengan Etika −2 → 100 − 10 − 2 = 88.
+    assert.deepEqual([saved.versi,saved.seragam,saved.etika,saved.teguran,saved.teguran_n,saved.petugas_nama],[2,'tidak',-2,'',0,'Petugas Uji Satu']);
+    // Tidak berseragam (−20) dengan Etika −2 → 100 − 20 − 2 = 78. Label spreadsheet sengaja TIDAK
+    // diubah, supaya rekonsiliasi retensi tetap mencocokkan baris lama sel demi sel.
     const tab=google.rows(saved.wita_date.slice(0,7));assert.equal(tab.length,1);assert.equal(tab[0][9],'=IMPORTDATA("x")');assert.equal(tab[0][8],-2);
-    assert.deepEqual(tab[0].slice(13),[2,'Kurang lengkap','','','','Petugas Uji Satu',88]);
+    assert.deepEqual(tab[0].slice(13),[2,'Tidak berseragam','','','','Petugas Uji Satu',78]);
   });
   await pick('Guide Contoh A1-03');await page.click('#btnSave');await page.waitForTimeout(400);
   await check('UJI-05 guide & pos sama < 15 menit ditahan aplikasi tanpa tombol lanjut',async()=>{assert.match(await page.textContent('#guideAmbigu'),/server akan menolaknya/);assert.equal(await page.$('#guideAmbigu [data-lanjut]'),null);});
   await page.click('#guideAmbigu [data-fix]');await page.waitForSelector('#koreksiBar:not([hidden])');
-  await check('Koreksi membuka isian lama (seragam, Etika) untuk dibetulkan',async()=>{assert.deepEqual(await page.evaluate(()=>App.state.form.crit),{idCard:true,seragam:'kurang',etika:-2,berat:'',apresiasi:''});assert.equal(await page.textContent('#etikaNilai'),'−2');assert.match(await page.textContent('#koreksiBar'),/Seragam Kurang lengkap, Etika −2/);});
+  await check('Koreksi membuka isian lama (seragam, Etika) untuk dibetulkan',async()=>{assert.deepEqual(await page.evaluate(()=>App.state.form.crit),{idCard:true,seragam:'tidak',etika:-2,berat:'',apresiasi:''});assert.equal(await page.textContent('#etikaNilai'),'−2');assert.match(await page.textContent('#koreksiBar'),/Seragam Tidak sesuai, Etika −2/);});
   await page.click('.criterion[data-crit="seragam"] .seg[data-val="tidak"]');await aturEtika(-1);await page.click('#btnSave');await until(c=>c.synced===2,'koreksi');
   await check('UJI-10 koreksi menandai baris lama diganti, dengan jam yang sama dan Etika baru',async()=>{const [a,b]=all(db,'SELECT * FROM visit_evaluations ORDER BY received_at');assert.equal(a.status,'diganti');assert.equal(b.status,'aktif');assert.equal(b.koreksi_dari,a.id);assert.equal(b.evaluated_at,a.evaluated_at);assert.deepEqual([a.etika,b.etika,b.seragam],[-2,-1,'tidak']);});
   await ctx.setOffline(true);for(const name of ['Guide Contoh A2-01','Guide Contoh D1-02','Guide Contoh D2-03']){await pick(name,'lengkap','0');await page.click('#btnSave');await page.waitForTimeout(250);}
@@ -265,11 +274,11 @@ try{
   await check('UJI-27 tempel tautan Pos 3; pemilih pos muncul',async()=>{assert(await page.isVisible('#homePos'));assert.equal((await page.$$eval('#homePos option',o=>o.length)),2);});
   const csv=await page.evaluate(async()=>{let out='';const orig=App.download;App.download=(n,c)=>{out=c;};await App.exportCsv();App.download=orig;return out;});
   await check('UJI-17 CSV menulis temuan per pengantaran, jumlah Etika, dan rinciannya',async()=>{const lines=csv.split('\n').filter(l=>l.includes('A1-03'));
-    assert(lines.some(l=>/;Tidak berseragam;-1;;;;Petugas Uji Satu;/.test(l)),lines.join('\n'));assert(lines.some(l=>/;Kurang lengkap;-2;;;;Petugas Uji Satu;/.test(l)),'koreksi tercatat di bagian dibetulkan');
-    // Rekap harian: 1 antar, 0 tanpa ID, 0 kurang lengkap, 1 tidak berseragam, jumlah Etika −1.
+    assert(lines.some(l=>/;Tidak sesuai;-1;;;;Petugas Uji Satu;/.test(l)),lines.join('\n'));assert(lines.some(l=>/;Tidak sesuai;-2;;;;Petugas Uji Satu;/.test(l)),'koreksi tercatat di bagian dibetulkan');
+    // Rekap harian: 1 antar, 0 tanpa ID, 0 kurang lengkap, 1 seragam tidak sesuai, jumlah Etika −1.
     assert(lines.some(l=>/;Guide Contoh A1-03;G-003;A1;1;0;0;1;-1;0;0;/.test(l)),lines.join('\n'));
-    assert.match(csv,/TANPA ID;KURANG LENGKAP;TIDAK BERSERAGAM;JUMLAH ETIKA;/);assert.match(csv,/;Seragam;Etika;Teguran \(formulir 2\.2\);/);});
-  await check('Riwayat HP menampilkan seragam, Etika, laporan berat, dan nama petugas',async()=>{await page.evaluate(()=>App.go('riwayat'));await page.waitForTimeout(300);const t=await page.textContent('#historyList');assert.match(t,/Seragam Tidak berseragam/);assert.match(t,/Etika −1/);assert.match(t,/Etika −2/);assert.doesNotMatch(t,/Teguran:/);assert.match(t,/Berat: Meminta uang/);assert.match(t,/👤 Petugas Uji Satu/);});
+    assert.match(csv,/TANPA ID;KURANG LENGKAP \(CARA LAMA\);SERAGAM TIDAK SESUAI;JUMLAH ETIKA;/);assert.match(csv,/;Seragam;Etika;Teguran \(formulir 2\.2\);/);});
+  await check('Riwayat HP menampilkan seragam, Etika, laporan berat, dan nama petugas',async()=>{await page.evaluate(()=>App.go('riwayat'));await page.waitForTimeout(300);const t=await page.textContent('#historyList');assert.match(t,/Seragam Tidak sesuai/);assert.match(t,/Etika −1/);assert.match(t,/Etika −2/);assert.doesNotMatch(t,/Teguran:/);assert.match(t,/Berat: Meminta uang/);assert.match(t,/👤 Petugas Uji Satu/);});
   assert.deepEqual(errors,[]);
 
   // Ruang kerja portal (layar laptop).
@@ -282,7 +291,7 @@ try{
     await portal.goto(base+'/#visits-records');await portal.goto(base+'/#visits');await portal.waitForSelector('.stat-value');
     const values=await portal.$$eval('.stat-card .stat-value',els=>els.map(e=>e.textContent.trim()));assert.equal(values[0],'5','5 pengantaran aktif (1 diganti), termasuk nama kembar');
     // Tidak berseragam (−20) + 3 tanpa ID (−60), Etika −1, dari 5 pengantaran → 100 − (80 + 1) ÷ 5 = 83,8.
-    assert.equal(values[2],'83,8');const main=await portal.textContent('main');assert.match(main,/semua baris sudah tersalin/);assert.match(main,/1 laporan menunggu verifikasi/);assert.match(main,/Per petugas penilai/);
+    assert.equal(values[2],'83,8');const main=await portal.textContent('main');assert.match(main,/semua baris sudah tersalin/);assert.match(main,/1 laporan menunggu keputusan/);assert.match(main,/Per petugas penilai/);
   });
   await check('Verifikasi: Pengelola menyetujui laporan pelanggaran berat; guide itu gugur reward',async()=>{
     await portal.goto(base+'/#visits-flags');await portal.waitForSelector('[data-visit="flag-approve"]');assert.match(await portal.textContent('main'),/Meminta uang parkir ke tamu\./);
@@ -329,7 +338,7 @@ try{
     await portal.click('.visit-trend-table summary');assert(await portal.locator('.visit-trend-table tbody tr').count()>=1);
     // Mingguan: Senin–Minggu, tanpa status reward; pilihan diingat setelah dimuat ulang.
     await portal.click('[data-visit="report-mode"][data-mode="minggu"]');await portal.waitForSelector('text=Laporan mingguan');await portal.waitForSelector('[data-trend] svg');
-    main=await portal.textContent('main');assert.doesNotMatch(main,/Layak reward/);assert.match(main,/Senin–Minggu WITA/);
+    main=await portal.textContent('main');assert.doesNotMatch(main,/Masuk peringkat/);assert.match(main,/Senin–Minggu WITA/);
     assert.equal(await portal.locator('th',{hasText:'Status reward'}).count(),0,'status reward hanya di laporan bulanan');
     assert.equal(await portal.locator('[data-visit="report-next"][disabled]').count(),1,'minggu depan belum bisa dibuka');
     await portal.reload();await portal.waitForSelector('[data-trend] svg');assert.match(await portal.textContent('main'),/Laporan mingguan/);
@@ -379,8 +388,8 @@ try{
     assert.match(monthly.suggestedFilename(),/^laporan-bulanan-penilaian-guide-\d{4}-\d{2}\.xlsx$/);
     const monthFiles=await xlsxFiles(monthly);
     assert.deepEqual(sheetNames(monthFiles),['Ringkasan','Per hari','Per minggu','Tren 12 bulan','Per pos','Per regu','Ringkasan per guide']);
-    assert.match(monthFiles.get('xl/worksheets/sheet1.xml'),/Layak reward/);assert.match(monthFiles.get('xl/worksheets/sheet7.xml'),/Status reward/);
-    assert.match(await portal.locator('.visit-stat').filter({hasText:'Layak reward'}).locator('.visit-stat-delta').textContent(),/vs /);
+    assert.match(monthFiles.get('xl/worksheets/sheet1.xml'),/Masuk peringkat/);assert.match(monthFiles.get('xl/worksheets/sheet7.xml'),/Status reward/);
+    assert.match(await portal.locator('.visit-stat').filter({hasText:'Masuk peringkat'}).locator('.visit-stat-delta').textContent(),/vs /);
     const rewardCells=[...monthFiles.get('xl/worksheets/sheet1.xml').matchAll(/<c r="P[234]"><v>(-?\d+)<\/v>/g)].map(m=>Number(m[1]));
     assert.equal(rewardCells.length,3);assert.equal(rewardCells[2],rewardCells[0]-rewardCells[1]);
     // portal-api versi sebelumnya (tanpa rute laporan): rekap tetap tampil dari visits/overview, tanpa grafik.
@@ -390,16 +399,23 @@ try{
     assert.notEqual(await portal.textContent('.stat-card .stat-value'),'—');
     await portal.unroute('**/api/visits/report?**');
   });
-  await check('Aturan Nilai: Etika 0…−10 tanpa potongan teguran; rencana bulan depan disimpan dan dibatalkan; petugas dan jenis apresiasi ditambah',async()=>{
+  await check('Aturan Nilai: Etika per bulan tanpa potongan teguran dan tanpa ambang; rencana bulan depan disimpan dan dibatalkan; petugas dan jenis apresiasi ditambah',async()=>{
     await portal.goto(base+'/#visits-scoring');await portal.waitForSelector('[data-visit="rule-edit"]');const main=await portal.textContent('main');
     assert.match(main,/Tanpa ID-Card/);assert.match(main,/100 − potongan \+ Etika/);assert.match(main,/0 … −10/);assert.doesNotMatch(main,/\+10/);assert.match(main,/Tidak ada plus/);assert.doesNotMatch(main,/Per teguran/);
+    // Ambang ditiadakan (pemilik, 14 Desember 2026); seragam tinggal satu tingkat potongan.
+    assert.doesNotMatch(main,/Ambang layak reward/);assert.match(main,/Seragam Tidak Sesuai/);assert.doesNotMatch(main,/Seragam kurang lengkap/);
     assert.match(main,/Etika: 0 = standar \(tertib, tidak ada catatan khusus\)\. Minus hanya untuk perilaku yang perlu ditegur, bukan untuk seragam atau ID-Card/);
     assert.equal(await portal.locator('[data-visit="type-new"][data-jenis="teguran"]').count(),0,'jenis teguran tidak diatur lagi');
-    await portal.click('[data-visit="rule-edit"]');assert.equal(await portal.locator('dialog [name=pot_teguran]').count(),0);
-    // Tanpa ID + tidak berseragam paling banyak 90: dengan Etika −10 nilai tidak di bawah 0.
-    await portal.fill('dialog [name=pot_id]','50');await portal.fill('dialog [name=pot_tidak]','41');await portal.click('dialog [type=submit]');
-    await portal.waitForFunction(()=>/paling banyak 90/.test(document.querySelector('dialog .form-error')?.textContent||''));await portal.fill('dialog [name=pot_tidak]','40');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Rencana');
-    const plan=one(db,'SELECT pot_id,pot_tidak,pot_teguran FROM visit_score_rules ORDER BY berlaku_mulai DESC LIMIT 1');assert.deepEqual([plan.pot_id,plan.pot_tidak,plan.pot_teguran],[50,40,0]);
+    await portal.click('[data-visit="rule-edit"]');
+    assert.equal(await portal.locator('dialog [name=pot_teguran]').count(),0);
+    assert.equal(await portal.locator('dialog [name=ambang]').count(),0,'ambang tidak diisi lagi');
+    assert.equal(await portal.locator('dialog [name=pot_kurang]').count(),0,'seragam satu tingkat potongan');
+    assert.equal(await portal.inputValue('dialog [name=etika_min]'),'-50');
+    // Tanpa ID + seragam tidak sesuai + potongan Etika terbesar paling banyak 100.
+    await portal.fill('dialog [name=pot_id]','20');await portal.fill('dialog [name=pot_tidak]','31');await portal.click('dialog [type=submit]');
+    await portal.waitForFunction(()=>/paling banyak/.test(document.querySelector('dialog .form-error')?.textContent||''));await portal.fill('dialog [name=pot_tidak]','30');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Rencana');
+    const plan=one(db,'SELECT pot_id,pot_kurang,pot_tidak,pot_teguran,etika_min FROM visit_score_rules ORDER BY berlaku_mulai DESC LIMIT 1');
+    assert.deepEqual([plan.pot_id,plan.pot_kurang,plan.pot_tidak,plan.pot_teguran,plan.etika_min],[20,30,30,0,-50]);
     await portal.click('[data-visit="rule-delete"]');await portal.waitForSelector('dialog [data-confirm]');await portal.click('dialog [data-confirm]');await portal.waitForSelector('text=Rencana aturan dibatalkan.');
     assert.equal(one(db,'SELECT count(*) n FROM visit_score_rules').n,1);
     await portal.click('[data-visit="assessor-new"]');await portal.fill('dialog [name=nama]','Petugas Uji Dua');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Petugas disimpan.');
@@ -731,43 +747,77 @@ try{
     assert.equal(one(db,"SELECT kode FROM visit_guest_reports WHERE guide_id='G-016'").kode,'terlambat');
     await page.unroute('**/api/guide-form/submit');
   });
-  await check('Verifikasi: Pengelola melihat review negatif dan komplain (dengan data wisatawan), menyetujui review dengan potongan bawaan yang bisa diubah, komplain wajib klarifikasi, memindah dan menolak; laporan bulanan: gugur komplain dan nilai akhir; potongan bawaan di Aturan Nilai',async()=>{
+  await check('Review: Pengelola melihat review dan komplain (dengan data wisatawan), menyetujui dengan angka dari Aturan Nilai, komplain wajib klarifikasi, memindah dan menolak, serta mencatat review positif sendiri; laporan bulanan: perolehan minggu berkomplain dihapus',async()=>{
     await settle();
     await portal.goto(base+'/#visits');await portal.reload();await portal.waitForSelector('text=Dashboard Kunjungan');await portal.waitForSelector('.stat-value');
-    const dash=await portal.textContent('main');assert.match(dash,/3 laporan menunggu verifikasi/);assert.match(dash,/1 komplain, 2 review negatif/);
-    await portal.goto(base+'/#visits-flags');await portal.waitForSelector('[data-visit="guest-approve"]');
+    const dash=await portal.textContent('main');assert.match(dash,/3 laporan menunggu keputusan/);assert.match(dash,/1 komplain, 2 review negatif/);
+    // Verifikasi kembali hanya memuat laporan pos, dengan penunjuk ke menu Review.
+    await portal.goto(base+'/#visits-flags');await portal.waitForSelector('text=Verifikasi Laporan');
+    const flagsMain=await portal.textContent('main');
+    assert.doesNotMatch(flagsMain,/Kurang ramah atau tidak sopan/,'catatan wisatawan pindah ke menu Review');
+    assert.match(flagsMain,/3 review atau komplain wisatawan menunggu/);
+    await portal.goto(base+'/#visits-reviews');await portal.waitForSelector('[data-visit="guest-approve"]');
     const main=await portal.textContent('main');
+    assert.match(main,/Review Guide/);assert.match(main,/Komplain/);
     assert.match(main,/Kurang ramah atau tidak sopan/);assert.match(main,/Memaksa belanja atau donasi/);assert.match(main,/Wisatawan: Tamu Uji · Australia · \+61 400 000 000/);assert.match(main,/Kronologi: Setelah turun dari bus/);
     const row=name=>portal.locator('tr',{hasText:name});
-    // Review negatif: isian potongan berisi potongan bawaan (5) dan boleh diganti.
-    await row('Guide Contoh A2-01').locator('[data-visit="guest-approve"]').click();await portal.waitForSelector('dialog [name=potongan]');
-    assert.equal(await portal.inputValue('dialog [name=potongan]'),'5');await portal.fill('dialog [name=potongan]','25');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Review negatif disetujui.');
-    assert.deepEqual({...one(db,"SELECT status,potongan FROM visit_guest_reports WHERE guide_id='G-011'")},{status:'disetujui',potongan:25});
+    // Review negatif: besarnya dari Aturan Nilai (−50), tidak diisi manual lagi.
+    await row('Guide Contoh A2-01').locator('[data-visit="guest-approve"]').click();await portal.waitForSelector('dialog [name=klarifikasi]');
+    assert.equal(await portal.locator('dialog [name=potongan]').count(),0,'potongan tidak diisi manual lagi');
+    assert.match(await portal.textContent('dialog .form-note'),/dipotong 50 poin/);
+    await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Review negatif disetujui.');
+    assert.deepEqual({...one(db,"SELECT status,potongan FROM visit_guest_reports WHERE guide_id='G-011'")},{status:'disetujui',potongan:50});
     // Komplain: klarifikasi guide wajib sebelum disetujui.
-    await row('Guide Contoh D1-02').locator('[data-visit="guest-approve"]').click();await portal.waitForSelector('dialog [name=klarifikasi]');
+    await row('Guide Contoh D1-02').locator('[data-visit="guest-approve"]').click();await portal.waitForSelector('dialog [name=klarifikasi][required]');
     await portal.click('dialog [type=submit]');await portal.waitForTimeout(300);assert.equal(one(db,"SELECT status FROM visit_guest_reports WHERE guide_id='G-022'").status,'menunggu');
     await portal.fill('dialog [name=klarifikasi]','Guide tidak menanggapi saat dihubungi.');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Komplain disetujui.');
     assert.equal(one(db,"SELECT status FROM visit_guest_reports WHERE guide_id='G-022'").status,'disetujui');
     // Review yang ternyata dugaan pelanggaran dipindah ke komplain, lalu ditolak dengan alasan.
-    await row('Guide Contoh A2-06').locator('[data-visit="guest-move"]').click();await portal.waitForSelector('dialog [name=kode]');
-    await portal.selectOption('dialog [name=kode]','komplain-menelantarkan');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Catatan dipindah ke komplain.');
+    await row('Guide Contoh A2-06').locator('[data-visit="guest-move"]').click();await portal.waitForSelector('dialog [name=jenis]');
+    await portal.selectOption('dialog [name=jenis]','komplain');await portal.selectOption('dialog [name=kode]','komplain-menelantarkan');
+    await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Catatan dipindah ke komplain.');
     await row('Guide Contoh A2-06').locator('[data-visit="guest-reject"]').click();await portal.waitForSelector('dialog [name=catatan][required]');
     await portal.fill('dialog [name=catatan][required]','Tamu salah mengenali guide.');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Catatan ditolak.');
     assert.deepEqual({...one(db,"SELECT status,jenis,jenis_awal,kode FROM visit_guest_reports WHERE guide_id='G-016'")},{status:'ditolak',jenis:'komplain',jenis_awal:'review',kode:'komplain-menelantarkan'});
-    // Laporan bulanan: komplain menggugurkan, review memotong nilai akhir; ekspor tanpa data wisatawan.
+    // Isian manual staff: review positif dari kartu QR, lalu disetujui (+200).
+    await portal.click('[data-visit="guest-new"][data-jenis="positif"]');await portal.waitForSelector('dialog [name=jenis]');
+    assert.equal(await portal.inputValue('dialog [name=jenis]'),'positif');
+    await portal.selectOption('dialog [name=guideId]','G-011');
+    await portal.fill('dialog [name=keterangan]','Wisatawan memuji guide lewat kartu QR Pos 1.');
+    await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Catatan tersimpan dan menunggu keputusan.');
+    const pujian=one(db,"SELECT * FROM visit_guest_reports WHERE jenis='positif'");
+    assert.deepEqual([pujian.sumber,pujian.status,pujian.guide_id,pujian.petugas_nama],['portal','menunggu','G-011','kunjungan.uji']);
+    await row('Wisatawan memuji guide').locator('[data-visit="guest-approve"]').click();await portal.waitForSelector('dialog [name=klarifikasi]');
+    assert.match(await portal.textContent('dialog .form-note'),/ditambah 200 poin/);
+    await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Review positif disetujui.');
+    assert.equal(one(db,"SELECT tambahan FROM visit_guest_reports WHERE jenis='positif'").tambahan,200);
+    // Laporan bulanan: komplain hanya menghapus perolehan minggunya, review positif menambah.
     await portal.goto(base+'/#visits-reports');await portal.waitForSelector('text=Ringkasan per guide');await portal.waitForSelector('[data-trend] svg');
-    const report=await portal.textContent('main');assert.match(report,/Gugur — komplain/);assert.match(report,/Nilai akhir/);
+    const report=await portal.textContent('main');assert.doesNotMatch(report,/Gugur — komplain/);assert.match(report,/Nilai akhir/);assert.match(report,/Review positif/);
     const today=witaDate(Date.now()),perGuide=visitOverview(db,`${today.slice(0,7)}-01`,today).perGuide,g11=perGuide.find(x=>x.guideId==='G-011'),g22=perGuide.find(x=>x.guideId==='G-022');
-    assert.deepEqual([g11.potonganReview,g11.nilaiAkhir],[25,Math.max(0,g11.nilai-25)]);assert.deepEqual([g22.status,g22.sebab,g22.nilaiAkhir,g22.peringkat],['gugur','komplain',0,null]);
+    assert.deepEqual([g11.potonganReview,g11.poinPositif,g11.nilaiAkhir],[50,200,Math.max(0,g11.nilaiDasar+200-50)]);
+    // Komplain ini bertanggal kemarin; pengantaran G-022 ada di hari ini. Bila keduanya jatuh di
+    // minggu Senin–Minggu yang berbeda, perolehannya memang tidak dihapus — dan guide tetap tidak
+    // gugur, berbeda dengan aturan 23 November 2026 yang menghapus nilai sebulan penuh.
+    const mingguSama=weekStartOf(one(db,"SELECT wita_date FROM visit_guest_reports WHERE guide_id='G-022'").wita_date)===weekStartOf(today);
+    assert.equal(g22.komplain,1);assert.equal(g22.gugur,false);assert.equal(g22.peringkat!=null||g22.status==='kurang',true);
+    assert.equal(g22.hariDihapus,mingguSama?1:0);
+    assert.equal(g22.nilaiDasar,mingguSama?0:g22.nilai);
+    assert.equal(g22.nilaiAkhir,mingguSama?0:g22.nilai);
     const [monthly]=await Promise.all([portal.waitForEvent('download'),portal.click('[data-visit="export-report"]')]);
     const files=await xlsxFiles(monthly);assert.deepEqual(sheetNames(files).map(n=>n.replaceAll('&amp;','&')),['Ringkasan','Per hari','Per minggu','Tren 12 bulan','Per pos','Per regu','Ringkasan per guide','Review & komplain']);
     const sheet=files.get('xl/worksheets/sheet8.xml');assert.match(sheet,/Memaksa belanja atau donasi/);assert.match(sheet,/Guide tidak menanggapi saat dihubungi\./);assert.doesNotMatch(sheet,/\+61 400|Tamu Uji/);
     await portal.waitForSelector('text=Laporan bulanan diekspor.');
-    // Potongan bawaan saat menyetujui review negatif.
+    // Besar dampak review di Aturan Nilai.
     await portal.goto(base+'/#visits-scoring');await portal.waitForSelector('[data-visit="report-settings"]');
-    assert.match(await portal.textContent('main'),/Potongan bawaan review negatif:\s*−5 poin per review/);
-    await portal.click('[data-visit="report-settings"]');await portal.fill('dialog [name=pot_review]','8');await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Potongan bawaan disimpan.');
-    assert.equal(one(db,'SELECT pot_review FROM visit_form_settings WHERE id=1').pot_review,8);
+    const scoring=await portal.textContent('main');
+    assert.match(scoring,/Review positif:\s*\+200 poin per review yang disetujui/);
+    assert.match(scoring,/Review negatif:\s*−50 poin per review yang disetujui/);
+    assert.doesNotMatch(scoring,/Ambang layak reward/);
+    await portal.click('[data-visit="report-settings"]');await portal.fill('dialog [name=pot_review]','8');await portal.fill('dialog [name=poin_positif]','150');
+    await portal.click('dialog [type=submit]');await portal.waitForSelector('text=Besar dampak review disimpan.');
+    assert.deepEqual({...one(db,'SELECT pot_review,poin_positif FROM visit_form_settings WHERE id=1')},{pot_review:8,poin_positif:150});
+    assert.equal(one(db,"SELECT tambahan FROM visit_guest_reports WHERE jenis='positif'").tambahan,200,'keputusan lama dibekukan');
   });
   assert.equal(dialogs,0);
   assert.deepEqual(errors,[]);

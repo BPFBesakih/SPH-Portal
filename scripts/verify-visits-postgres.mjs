@@ -198,7 +198,7 @@ try{
     const petugas=await route(manager,'visits/scoring/assessors','POST',{nama:'Petugas Uji',keterangan:'Pos 1',aktif:true});
     const ctx=await invoke('context',{token:fresh.token},'192.0.2.150');assert.equal(ctx.status,200,JSON.stringify(ctx.data));
     // `etika` menandai server yang menyimpan Etika; HP 2.3 menahan kiriman Etika sampai tanda ini ada.
-    assert.deepEqual([ctx.data.result.penilaian.teguran.length,ctx.data.result.penilaian.petugas.map(p=>p.nama),ctx.data.result.penilaian.etika],[5,['Petugas Uji'],{min:-10,max:10}]);
+    assert.deepEqual([ctx.data.result.penilaian.teguran.length,ctx.data.result.penilaian.petugas.map(p=>p.nama),ctx.data.result.penilaian.etika],[5,['Petugas Uji'],{min:-10,max:10,langkah:5}],'rentang Etika mengikuti aturan bulan berjalan');
     const v2=evaluation({guideId:'G-010',criteria:{idCard:false,seragam:'kurang',teguran:['antrean'],berat:'pungutan'},petugasId:petugas.id,catatan:'Meminta uang di gerbang.'});
     const v1=evaluation({timestamp:new Date(Date.now()-3600000).toISOString(),criteria:{uniform:1,idCard:true,etika:-1}});
     const noNote=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-7200000).toISOString(),criteria:{idCard:true,seragam:'lengkap',teguran:[],berat:'kasar'}});
@@ -206,13 +206,13 @@ try{
     // rentang, plus, atau bersama teguran, ditolak.
     const v3=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-3*3600000).toISOString(),criteria:{idCard:true,seragam:'kurang',etika:-10,berat:null,apresiasi:null},petugasId:petugas.id});
     const plus=evaluation({guideId:'G-010',timestamp:new Date(Date.now()-6*3600000).toISOString(),criteria:{idCard:true,seragam:'lengkap',etika:2,berat:null,apresiasi:null},petugasId:petugas.id});
-    const tooLow=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-4*3600000).toISOString(),criteria:{idCard:true,seragam:'lengkap',etika:-11}});
+    const tooLow=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-4*3600000).toISOString(),criteria:{idCard:true,seragam:'lengkap',etika:-51}});
     const both=evaluation({guideId:'G-003',timestamp:new Date(Date.now()-5*3600000).toISOString(),criteria:{idCard:true,seragam:'lengkap',etika:-1,teguran:['antrean']}});
     const r=await invoke('submit',{token:fresh.token,evaluations:[v2,v1,noNote,v3,tooLow,both,plus]},'192.0.2.151');assert.equal(r.status,200,JSON.stringify(r.data));
     assert.deepEqual(r.data.result.accepted.map(a=>a.evaluationId),[v2.evaluationId,v1.evaluationId,v3.evaluationId]);
     const rejected=Object.fromEntries(r.data.result.rejected.map(x=>[x.evaluationId,x.errors.join(' ')]));
     assert.deepEqual(Object.keys(rejected).sort(),[noNote,tooLow,both,plus].map(x=>x.evaluationId).sort());
-    assert.match(rejected[noNote.evaluationId],/Catatan wajib/);assert.match(rejected[tooLow.evaluationId],/etika harus bilangan bulat -10 sampai 0/);assert.match(rejected[both.evaluationId],/tidak boleh diisi bersamaan/);
+    assert.match(rejected[noNote.evaluationId],/Catatan wajib/);assert.match(rejected[tooLow.evaluationId],/etika harus bilangan bulat -50 sampai 0/);assert.match(rejected[both.evaluationId],/tidak boleh diisi bersamaan/);
     assert.match(rejected[plus.evaluationId],/tidak lagi boleh plus/);
     const row=await one(db,'SELECT * FROM visit_evaluations WHERE id=?',v2.evaluationId);
     // Formulir 2.2: tiap teguran dihitung Etika −1.
@@ -239,8 +239,8 @@ try{
     // Aturan: hanya bulan depan; bulan berjalan tetap. Potongan per teguran tidak diatur lagi (disimpan 0).
     const rules=await route(manager,'visits/scoring');
     await assert.rejects(route(manager,'visits/scoring/rule','POST',{berlaku_mulai:rules.aturan.bulan_ini,pot_id:10,pot_kurang:10,pot_tidak:20,pot_teguran:20,ambang:95,minimal:10}),e=>e instanceof api.AppError&&e.status===409);
-    await assert.rejects(route(manager,'visits/scoring/rule','POST',{berlaku_mulai:rules.aturan.bulan_depan,pot_id:50,pot_kurang:10,pot_tidak:41,ambang:95,minimal:10}),e=>e instanceof api.AppError&&e.status===422&&/paling banyak 90/.test(e.message));
-    const next=await route(manager,'visits/scoring/rule','POST',{berlaku_mulai:rules.aturan.bulan_depan,pot_id:10,pot_kurang:10,pot_tidak:20,pot_teguran:20,ambang:95,minimal:10});assert.deepEqual([next.pot_id,next.pot_teguran],[10,0]);
+    await assert.rejects(route(manager,'visits/scoring/rule','POST',{berlaku_mulai:rules.aturan.bulan_depan,pot_id:50,pot_kurang:10,pot_tidak:41,minimal:10}),e=>e instanceof api.AppError&&e.status===422&&/paling banyak/.test(e.message));
+    const next=await route(manager,'visits/scoring/rule','POST',{berlaku_mulai:rules.aturan.bulan_depan,pot_id:10,pot_tidak:20,etika_min:-50,minimal:10});assert.deepEqual([next.pot_id,next.pot_teguran,next.pot_kurang,next.etika_min],[10,0,20,-50],'seragam satu tingkat; batas Etika per bulan');
     assert.equal((await route(leader,'visits/overview','GET',{},q)).perGuide.find(x=>x.guideId==='G-010').nilai,69);
     await route(manager,'visits/scoring/rule-delete','POST',{berlaku_mulai:rules.aturan.bulan_depan});
     const records=await route(leader,'visits/records','GET',{},q+'&guide=G-010');assert.deepEqual(records.items.map(x=>[x.versi,x.nilai,x.petugas]),[[2,69,'Petugas Uji']]);
@@ -286,40 +286,61 @@ try{
     const seen=await route(leader,'visits/guest-reports','GET',{},q),list=await route(manager,'visits/guest-reports','GET',{},q);
     assert.equal(seen.can_decide,false);assert(seen.items.length===4&&seen.items.every(i=>i.wisatawan===null),'pimpinan tidak melihat data wisatawan');
     assert.deepEqual(list.items.find(i=>i.id===komplain.evaluationId).wisatawan,{nama:'Tamu Fiktif',asal:'Belanda',kontak:'+31 600 000 000'});
-    assert.deepEqual([list.can_decide,list.counts.menunggu,list.menunggu_jenis,list.pot_review],[true,4,{review:3,komplain:1},5]);
-    await assert.rejects(route(leader,'visits/guest-reports/decide','POST',{id:reviewA.evaluationId,row_version:1,action:'setujui',potongan:5}),e=>e instanceof api.AppError&&e.status===403);
+    assert.deepEqual([list.can_decide,list.counts.menunggu,list.menunggu_jenis,list.pot_review,list.poin_positif],[true,4,{positif:0,review:3,komplain:1},50,200]);
+    await assert.rejects(route(leader,'visits/guest-reports/decide','POST',{id:reviewA.evaluationId,row_version:1,action:'setujui'}),e=>e instanceof api.AppError&&e.status===403);
+    // Isian manual staff di portal (14 Desember 2026): hanya Pengelola, dan masuk sebagai menunggu.
+    await assert.rejects(route(leader,'visits/guest-reports','POST',{jenis:'positif',kode:'positif-ramah',guideId:'G-030',pos:1,tanggal:day,keterangan:'Uji izin.'}),e=>e instanceof api.AppError&&e.status===403);
+    await assert.rejects(route(manager,'visits/guest-reports','POST',{jenis:'positif',kode:'kurang-ramah',guideId:'G-030',pos:1,tanggal:day,keterangan:'Jenis keliru.'}),e=>e instanceof api.AppError&&e.status===422);
+    const pujian=await route(manager,'visits/guest-reports','POST',{jenis:'positif',kode:'positif-ramah',guideId:'G-030',pos:1,tanggal:day,keterangan:'Wisatawan memuji lewat kartu QR Pos 1.'});
+    assert.deepEqual([pujian.jenis,pujian.sumber,pujian.status,pujian.tambahan],['positif','portal','menunggu',null]);
+    // Besar dampak diambil dari Aturan Nilai, bukan dari kiriman layar, lalu dibekukan di catatan.
     let a=await item(reviewA.evaluationId);
-    await assert.rejects(route(manager,'visits/guest-reports/decide','POST',{id:a.id,row_version:a.row_version,action:'setujui',potongan:0}),e=>e instanceof api.AppError&&e.status===422);
-    a=await route(manager,'visits/guest-reports/decide','POST',{id:a.id,row_version:a.row_version,action:'setujui',potongan:30});assert.deepEqual([a.status,a.potongan,a.diputuskanOleh],['disetujui',30,'kunjungan']);
-    // Potongan review tidak dibatasi per bulan; nilai akhir berhenti di 0.
-    const b=await item(reviewB.evaluationId);await route(manager,'visits/guest-reports/decide','POST',{id:b.id,row_version:b.row_version,action:'setujui',potongan:100});
+    a=await route(manager,'visits/guest-reports/decide','POST',{id:a.id,row_version:a.row_version,action:'setujui',potongan:30});
+    assert.deepEqual([a.status,a.potongan,a.diputuskanOleh],['disetujui',50,'kunjungan'],'angka dari layar diabaikan');
+    const b=await item(reviewB.evaluationId);await route(manager,'visits/guest-reports/decide','POST',{id:b.id,row_version:b.row_version,action:'setujui'});
+    const pujianDisetujui=await route(manager,'visits/guest-reports/decide','POST',{id:pujian.id,row_version:pujian.row_version,action:'setujui'});
+    assert.deepEqual([pujianDisetujui.status,pujianDisetujui.tambahan,pujianDisetujui.potongan],['disetujui',200,null]);
     let k=await item(komplain.evaluationId);
     await assert.rejects(route(manager,'visits/guest-reports/decide','POST',{id:k.id,row_version:k.row_version,action:'setujui'}),e=>e instanceof api.AppError&&e.status===422&&/klarifikasi/.test(e.message));
     k=await route(manager,'visits/guest-reports/decide','POST',{id:k.id,row_version:k.row_version,action:'setujui',klarifikasi:'Guide mengakui meminta uang parkir.'});assert.equal(k.status,'disetujui');
     let c=await item(reviewC.evaluationId);
-    c=await route(manager,'visits/guest-reports/decide','POST',{id:c.id,row_version:c.row_version,action:'pindah',kode:'komplain-menelantarkan'});assert.deepEqual([c.jenis,c.jenisAwal,c.kode,c.status],['komplain','review','komplain-menelantarkan','menunggu']);
+    c=await route(manager,'visits/guest-reports/decide','POST',{id:c.id,row_version:c.row_version,action:'pindah',jenis:'komplain',kode:'komplain-menelantarkan'});assert.deepEqual([c.jenis,c.jenisAwal,c.kode,c.status],['komplain','review','komplain-menelantarkan','menunggu']);
     await assert.rejects(route(manager,'visits/guest-reports/decide','POST',{id:c.id,row_version:c.row_version,action:'tolak'}),e=>e instanceof api.AppError&&e.status===422);
     c=await route(manager,'visits/guest-reports/decide','POST',{id:c.id,row_version:c.row_version,action:'tolak',catatan:'Tamu salah orang.'});assert.equal(c.status,'ditolak');
     await assert.rejects(route(manager,'visits/guest-reports/decide','POST',{id:c.id,row_version:c.row_version-1,action:'buka'}),e=>e instanceof api.AppError&&e.status===409);
-    assert.equal((await one(db,"SELECT count(*)::int n FROM audit_events WHERE object_type='visit_guest_reports' AND action='DECIDE'")).n,5);
-    // Nilai akhir bulan itu: 100 − 30 − 100 → 0 (bukan minus); komplain disetujui → nilai dihapus, gugur, tanpa peringkat.
+    assert.equal((await one(db,"SELECT count(*)::int n FROM audit_events WHERE object_type='visit_guest_reports' AND action='DECIDE'")).n,6);
+    assert.equal((await one(db,"SELECT count(*)::int n FROM audit_events WHERE object_type='visit_guest_reports' AND action='CREATE'")).n,1,'isian manual staff diaudit');
+    // Nilai akhir bulan itu: 100 + 200 − 50 − 50 → 200. Komplain hanya menghapus perolehan pada
+    // minggu tanggal kejadian; guide tetap diperingkat (perubahan 14 Desember 2026).
     const overview=await route(leader,'visits/overview','GET',{},q),g30=overview.perGuide.find(g=>g.guideId==='G-030'),g31=overview.perGuide.find(g=>g.guideId==='G-031');
-    assert.deepEqual([g30.nilai,g30.review,g30.potonganReview,g30.nilaiAkhir,g30.gugur],[100,2,130,0,false]);
-    assert.deepEqual([g31.nilai,g31.komplain,g31.nilaiAkhir,g31.gugur,g31.peringkat,g31.status,g31.sebab],[100,1,0,true,null,'gugur','komplain']);
-    assert.deepEqual(overview.ringkasan.laporan,{review:{disetujui:2,menunggu:0,potongan:130},komplain:{disetujui:1,menunggu:0}});
+    assert.deepEqual([g30.nilai,g30.positif,g30.poinPositif,g30.review,g30.potonganReview,g30.nilaiAkhir,g30.gugur],[100,1,200,2,100,200,false]);
+    // Status 'kurang' hanya karena pengantarannya baru satu; yang penting gugur=false — komplain
+    // tidak lagi menghapus nilai sebulan dan tidak lagi mengeluarkan guide dari peringkat.
+    assert.deepEqual([g31.nilai,g31.komplain,g31.nilaiDasar,g31.nilaiAkhir,g31.gugur,g31.hariDihapus,g31.status,g31.sebab],[100,1,0,0,false,1,'kurang',undefined]);
+    assert.match(g31.alasan,/Belum cukup data/);
+    assert.deepEqual(overview.ringkasan.laporan,{positif:{disetujui:1,menunggu:0,tambahan:200},review:{disetujui:2,menunggu:0,potongan:100},komplain:{disetujui:1,menunggu:0}});
     // Batasan basis data menjaga keputusan, juga lewat SQL langsung.
     await assert.rejects(pg.query('UPDATE portal.visit_guest_reports SET potongan=NULL WHERE id=$1',[reviewA.evaluationId]),'review disetujui wajib berpotongan');
     await assert.rejects(pg.query("UPDATE portal.visit_guest_reports SET klarifikasi='' WHERE id=$1",[komplain.evaluationId]),'komplain disetujui wajib berklarifikasi');
-    // Potongan bawaan saat menyetujui: hanya Pengelola, bilangan bulat 1–100, diaudit.
+    await assert.rejects(pg.query('UPDATE portal.visit_guest_reports SET tambahan=NULL WHERE id=$1',[pujian.id]),'review positif disetujui wajib berpoin');
+    // Besar dampak review: hanya Pengelola, bilangan bulat dalam batas, diaudit.
     const settings=await one(db,'SELECT row_version FROM visit_form_settings WHERE id=1');
     await assert.rejects(route(leader,'visits/scoring/reports','POST',{pot_review:12,row_version:settings.row_version}),e=>e instanceof api.AppError&&e.status===403);
     await assert.rejects(route(manager,'visits/scoring/reports','POST',{pot_review:101,row_version:settings.row_version}),e=>e instanceof api.AppError&&e.status===422);
-    assert.equal((await route(manager,'visits/scoring/reports','POST',{pot_review:12,row_version:settings.row_version})).pot_review,12);
+    await assert.rejects(route(manager,'visits/scoring/reports','POST',{poin_positif:1001,row_version:settings.row_version}),e=>e instanceof api.AppError&&e.status===422);
+    const saved=await route(manager,'visits/scoring/reports','POST',{pot_review:12,poin_positif:300,row_version:settings.row_version});
+    assert.deepEqual([saved.pot_review,saved.poin_positif],[12,300]);
     assert.equal((await route(manager,'visits/guest-reports','GET',{},q)).pot_review,12);
-    // Migrasi bisa dijalankan ulang di atas data yang sudah ada.
-    await pg.exec(pgliteSql(readFileSync(new URL('20261123100000_visit_guest_reports.sql',directory),'utf8')));
-    assert.equal((await one(db,"SELECT count(*)::int n FROM visit_finding_types WHERE jenis IN('review','komplain')")).n,10);
-    assert.deepEqual([(await one(db,'SELECT count(*)::int n FROM visit_guest_reports')).n,(await one(db,'SELECT pot_review FROM visit_form_settings WHERE id=1')).pot_review],[4,12]);
+    assert.equal((await one(db,'SELECT tambahan FROM visit_guest_reports WHERE id=?',pujian.id)).tambahan,200,'keputusan lama dibekukan');
+    // Migrasi TERBARU bisa dijalankan ulang di atas data yang sudah ada. Migrasi dijalankan
+    // berurutan, jadi yang lebih lama tidak pernah diulang di atas yang lebih baru: menjalankan
+    // 20261123100000 lagi sesudah ini justru gagal, karena CHECK jenis-nya belum mengenal
+    // 'positif' yang sudah terisi.
+    await pg.exec(pgliteSql(readFileSync(new URL('20261214100000_visit_review_positif.sql',directory),'utf8')));
+    assert.equal((await one(db,"SELECT count(*)::int n FROM visit_finding_types WHERE jenis IN('positif','review','komplain')")).n,15);
+    // 5 catatan: 3 review negatif + 1 komplain dari HP pos, ditambah 1 review positif dari portal.
+    assert.deepEqual([(await one(db,'SELECT count(*)::int n FROM visit_guest_reports')).n,(await one(db,'SELECT pot_review FROM visit_form_settings WHERE id=1')).pot_review],[5,12]);
+    assert.equal((await one(db,"SELECT etika_min FROM visit_score_rules WHERE berlaku_mulai='2027-01'")).etika_min,-50,'aturan Januari 2027 tidak tertimpa saat migrasi diulang');
   });
   await check('patched gateway runs sheet sync and connection check outside the request transaction and without the global lock',async()=>{
     const identity={},storage={};

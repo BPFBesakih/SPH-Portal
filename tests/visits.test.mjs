@@ -167,7 +167,7 @@ test('overview: penilaian cara lama dipetakan ke 100 − potongan + Etika; dafta
   // teguran: cacah lama (Etika minus dengan seragam sesuai) tetap dilaporkan untuk ruang kerja versi sebelumnya.
   assert.deepEqual(o.ringkasan,{pengantaran:14,nilai:100-(potongan-etika)/14,persenId:1-3/14,persenSeragam:1-3/14,tanpaId:3,kurangLengkap:0,tidakBerseragam:3,etika,etikaRata:etika/14,teguran:1,potongan,
     guideDinilai:4,hariDinilai:1,guideAktif:4,berat:{disetujui:0,menunggu:0},apresiasi:{disetujui:0,menunggu:0},
-    laporan:{review:{disetujui:0,menunggu:0,potongan:0},komplain:{disetujui:0,menunggu:0}},layak:null});
+    laporan:{positif:{disetujui:0,menunggu:0,tambahan:0},review:{disetujui:0,menunggu:0,potongan:0},komplain:{disetujui:0,menunggu:0}},layak:null});
   assert.deepEqual(o.perPos.map(p=>[p.pos,p.pengantaran,p.nilai,p.etika,p.guideDinilai]),[[1,8,100-120/8,0,2],[3,6,100+3/6,3,2]],'Etika plus boleh membawa nilai di atas 100');
   assert.deepEqual(o.perRegu.map(r=>[r.regu,r.pengantaran]),[['A1',6],['A2',1],['D1',7],['D2',2]]);
   // Minimal pengantaran mengikuti aturan bulan (bawaan 10): semua masih "belum cukup".
@@ -231,10 +231,12 @@ test('nilai 100 − potongan: contoh usulan 97,5, layak reward, pelanggaran bera
   assert.deepEqual(o.peringkat.tanpaIdTerbanyak.map(x=>x.guideId),['G-001']);assert.deepEqual(o.peringkat.etikaTerendah.map(x=>[x.guideId,x.etikaRata]),[['G-003',-5]]);
   assert.deepEqual(o.peringkat.teguranTerbanyak.map(x=>x.guideId),['G-003'],'cacah teguran formulir 2.2 tetap dilaporkan');
   assert.deepEqual(o.perPetugas.map(p=>[p.petugas,p.pengantaran,p.etika]),[[null,22,-60],['Petugas Pos Satu',40,0]].sort((a,b)=>b[1]-a[1]));
-  // Ambang dan bobot mengikuti aturan BULAN itu: aturan baru untuk bulan sesudahnya tidak mengubahnya.
+  // Bobot mengikuti aturan BULAN itu: aturan baru untuk bulan sesudahnya tidak mengubahnya.
   run(f.db,"INSERT INTO visit_score_rules(berlaku_mulai,pot_id,pot_kurang,pot_tidak,pot_teguran,ambang,minimal,created_at) VALUES(?,10,10,20,20,98,10,?)",month,now());
-  o=overview();assert.equal(g('G-001').nilai,98.5);assert.equal(g('G-001').status,'layak');assert.deepEqual([g('G-003').status,g('G-003').alasan],['bawah','Nilai di bawah ambang 98']);
-  assert.equal(o.aturan.ambang,98);
+  o=overview();assert.equal(g('G-001').nilai,98.5);assert.equal(g('G-001').status,'layak');
+  // Ambang ditiadakan (pemilik, 14 Desember 2026): nilai di bawah 98 tidak lagi menggugurkan.
+  assert.deepEqual([g('G-003').status,g('G-003').alasan],['layak','Masuk peringkat']);
+  assert.equal(o.aturan.ambang,98,'kolom ambang tetap tersimpan untuk riwayat dan rollback');
 });
 
 test('isian cara baru diperiksa: jenis temuan, catatan wajib, petugas terdaftar, dan koreksi membatalkan laporan yang menunggu',t=>{
@@ -249,9 +251,9 @@ test('isian cara baru diperiksa: jenis temuan, catatan wajib, petugas terdaftar,
   assert.deepEqual(checkGuideItem(item(fakta()),1),[]);assert.deepEqual(checkGuideItem(item({uniform:1,idCard:true,etika:0}),1),[],'cara lama tetap diterima');
   // Etika formulir 2.3: bilangan bulat −10..0 (plus ditolak sejak 6 Desember 2026), tidak bersama
   // teguran. Cara lama −5..0.
-  for(const etika of [-10,0])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),[],`Etika ${etika}`);
+  for(const etika of [-50,-10,0])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),[],`Etika ${etika}`);
   for(const etika of [1,10])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),[etikaPlusDitolak],`Etika ${etika}`);
-  for(const etika of [-11,11,1.5,'2'])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),['criteria.etika harus bilangan bulat -10 sampai 0'],`Etika ${etika}`);
+  for(const etika of [-51,11,1.5,'2'])assert.deepEqual(checkGuideItem(item(fakta({etika})),1),['criteria.etika harus bilangan bulat -50 sampai 0'],`Etika ${etika}`);
   assert.deepEqual(checkGuideItem(item(fakta({etika:-1,teguran:['antrean']})),1),['criteria.etika dan criteria.teguran tidak boleh diisi bersamaan']);
   assert.match(checkGuideItem(item({uniform:1,idCard:true,etika:6}),1).join(),/-5 sampai 0/);
   const admitted=admitGuideForm(f.db,'submit',{token:link.token,evaluations:[item(fakta({teguran:['antrean']}),{petugasId:crypto.randomUUID().toUpperCase()}),item(fakta({etika:-7}))]});
@@ -283,13 +285,17 @@ test('aturan nilai: hanya untuk bulan depan, dijaga ≤ 100, diaudit; jenis temu
   const f=fixture(t),m=f.users.manager,leader=f.users.leader;
   const state=f.route(leader,'scoring','GET');
   assert.equal(state.can_manage,false);assert.deepEqual(state.petugas,[],'daftar petugas hanya untuk Pengelola');
-  assert.deepEqual(state.aturan.berlaku,{berlaku_mulai:'2026-01',pot_id:20,pot_kurang:10,pot_tidak:20,pot_teguran:20,ambang:95,minimal:10,created_at:state.aturan.berlaku.created_at});
+  // Aturan Januari 2027 (potongan baru) sudah terpasang, jadi yang berlaku tergantung bulan ini.
+  const baru=state.aturan.bulan_ini>='2027-01';
+  assert.deepEqual(state.aturan.berlaku,{berlaku_mulai:baru?'2027-01':'2026-01',
+    pot_id:20,pot_kurang:baru?30:10,pot_tidak:baru?30:20,pot_teguran:baru?0:20,etika_min:baru?-50:-10,
+    ambang:95,minimal:10,created_at:state.aturan.berlaku.created_at});
   assert.equal(state.jenis.filter(x=>x.jenis==='teguran').length,5);assert(state.jenis.filter(x=>x.jenis!=='teguran').every(x=>x.perlu_catatan));
   const rule={pot_id:25,pot_kurang:10,pot_tidak:25,pot_teguran:20,ambang:96,minimal:12};
   assert.throws(()=>f.route(m,'scoring/rule','POST',{...rule,berlaku_mulai:state.aturan.bulan_ini}),e=>e.status===409&&/bulan depan/.test(e.message));
-  assert.deepEqual([state.aturan.batas.etika_min,state.aturan.batas.etika_maks],[-10,10]);
-  // Tanpa ID + tidak berseragam paling banyak 90, supaya Etika −10 tidak membawa nilai di bawah 0.
-  assert.throws(()=>f.route(m,'scoring/rule','POST',{...rule,berlaku_mulai:state.aturan.bulan_depan,pot_id:50,pot_tidak:41}),e=>e.status===422&&/paling banyak 90/.test(e.message));
+  assert.deepEqual([state.aturan.batas.etika_min,state.aturan.batas.etika_maks,state.aturan.batas.etika_langkah],[-50,10,5]);
+  // Tanpa ID + seragam tidak sesuai dibatasi sisa plafon, supaya Etika terendah tidak membawa nilai di bawah 0.
+  assert.throws(()=>f.route(m,'scoring/rule','POST',{...rule,berlaku_mulai:state.aturan.bulan_depan,pot_id:50,pot_tidak:41}),e=>e.status===422&&/paling banyak/.test(e.message));
   assert.throws(()=>f.route(m,'scoring/rule','POST',{...rule,berlaku_mulai:state.aturan.bulan_depan,pot_kurang:30,pot_tidak:20}),e=>e.status===422);
   assert.throws(()=>f.route(m,'scoring/rule','POST',{...rule,berlaku_mulai:state.aturan.bulan_depan,minimal:''}),e=>e.status===422);
   assert.throws(()=>f.route(leader,'scoring/rule','POST',{...rule,berlaku_mulai:state.aturan.bulan_depan}),e=>e.status===403);
@@ -316,7 +322,8 @@ test('aturan nilai: hanya untuk bulan depan, dijaga ≤ 100, diaudit; jenis temu
     assert.throws(()=>f.route(leader,path,'POST',body),e=>e.status===403,path);
   for(const user of [f.users.it,f.users.hr])for(const path of ['scoring','flags'])assert.throws(()=>f.route(user,path),e=>e.status===403);
   assert.deepEqual(all(f.db,"SELECT object_type,action FROM audit_events WHERE object_type IN('visit_score_rules','visit_finding_types','visit_assessors','visit_form_settings') ORDER BY occurred_at,rowid").map(a=>`${a.object_type}:${a.action}`),
-    ['visit_score_rules:CREATE','visit_score_rules:DELETE','visit_finding_types:CREATE','visit_finding_types:CREATE','visit_finding_types:UPDATE','visit_assessors:CREATE','visit_form_settings:UPDATE']);
+    [`visit_score_rules:${state.aturan.rencana.some(r=>r.berlaku_mulai===state.aturan.bulan_depan)?'UPDATE':'CREATE'}`,
+     'visit_score_rules:DELETE','visit_finding_types:CREATE','visit_finding_types:CREATE','visit_finding_types:UPDATE','visit_assessors:CREATE','visit_form_settings:UPDATE']);
   assert.equal(p.aktif,true);assert.equal(scoringRules.teguranMaks,2);
 });
 
@@ -554,7 +561,9 @@ test('public form over HTTP: context from Data Guide, receipts, outcome log with
   // Bahan formulir cara baru: jenis temuan aktif, petugas aktif, petunjuk — tanpa bobot potongan.
   assert.deepEqual([context.penilaian.versi,context.penilaian.teguranMaks,context.penilaian.teguran.length,context.penilaian.berat.length,context.penilaian.apresiasi.length],[2,2,5,5,3]);
   assert.match(context.penilaian.petunjuk.idCard,/Terpasang/);assert.equal(JSON.stringify(context.penilaian).includes('pot_'),false);
-  assert.deepEqual(context.penilaian.etika,{min:-10,max:10},'tanda bahwa server menyimpan Etika formulir 2.3');
+  // Tanda bahwa server menyimpan Etika formulir 2.3; min mengikuti aturan bulan berjalan.
+  assert.equal(context.penilaian.etika.max,10);assert.equal(context.penilaian.etika.langkah,5);
+  assert(context.penilaian.etika.min<=-10,'rentang Etika dari aturan bulan berjalan');
   const page=await fetch(`${s.origin}/penilaian-guide/`);assert.equal(page.headers.get('referrer-policy'),'no-referrer');assert.match(page.headers.get('x-robots-tag'),/noindex/);
   const good=kirimNol(1),unknown=kirimNol(1,{guideId:'G-999'}),wrong=kirimNol(3);
   let r=await s.form('submit',{token:link.token,evaluations:[good,unknown,wrong]});assert.equal(r.status,200);let receipt=await r.json();

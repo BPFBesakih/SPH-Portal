@@ -13,7 +13,7 @@
   'use strict';
 
   const App = window.App;
-  const { $, $$, uuid, fmtTime, esc, jamLokal, ETIKA_MIN, ETIKA_MAKS, ETIKA_LAMA, PETUGAS_JAM,
+  const { $, $$, uuid, fmtTime, esc, jamLokal, ETIKA_MIN, ETIKA_MIN_BATAS, ETIKA_MAKS, ETIKA_LAMA, PETUGAS_JAM,
           batasEtika, etikaKiriman, tandaEtika, ringkasKriteria, kritKosong } = App;
 
   /**
@@ -121,6 +121,15 @@
         ? [{ kode: dipilih, label: `${App.labelTemuan(jenis, dipilih)} (tidak aktif)`, nonaktif: true }] : [])];
       if (el) el.innerHTML = `<option value="">Tidak ada</option>` + pilihan.map(t => `<option value="${esc(t.kode)}"${t.nonaktif ? ' data-nonaktif' : ''}>${esc(t.label)}</option>`).join('');
     }
+    // Pintasan dan batas Etika mengikuti aturan bulan berjalan yang dikirim portal.
+    const pintasan = $('#etikaPintasan');
+    if (pintasan) {
+      const nilai = App.etikaPintasan();
+      pintasan.innerHTML = nilai.map(n => `<button type="button" data-nilai="${n}">${esc(tandaEtika(n))}</button>`).join('');
+      pintasan.hidden = !nilai.length;
+    }
+    const batasTeks = $('#etikaBatasTeks');
+    if (batasTeks) batasTeks.textContent = tandaEtika(App.etikaMin());
     const pid = $('#petunjukId'), pseragam = $('#petunjukSeragam');
     if (pid) { pid.textContent = k.petunjuk?.idCard || ''; pid.hidden = !pid.textContent; }
     if (pseragam) { pseragam.textContent = k.petunjuk?.seragam || ''; pseragam.hidden = !pseragam.textContent; }
@@ -171,7 +180,9 @@
         : Array.isArray(lama.teguran) ? (-lama.teguran.length || 0)
         : etikaKiriman(lama.etika, ETIKA_LAMA);
       const crit = { ...kritKosong(), idCard: typeof lama.idCard === 'boolean' ? lama.idCard : null,
-                     seragam: ['lengkap', 'kurang', 'tidak'].includes(lama.seragam) ? lama.seragam : null, etika,
+                     // 'kurang' tidak ada lagi di formulir 2.6: draf dan koreksi lama dibuka
+                     // sebagai Tidak Sesuai, karena dua pilihan itu kini satu tingkat potongan.
+                     seragam: lama.seragam === 'kurang' ? 'tidak' : (['lengkap', 'tidak'].includes(lama.seragam) ? lama.seragam : null), etika,
                      berat: typeof lama.berat === 'string' ? lama.berat : '', apresiasi: typeof lama.apresiasi === 'string' ? lama.apresiasi : '' };
       App.state.form = { ...form, ...d, crit };
       delete App.state.form.teguranLama;
@@ -192,10 +203,39 @@
     return tandaEtika(batasEtika(v));
   }
 
-  /** Ubah Etika formulir dengan tombol − / +, tetap di dalam 0 … −10 (tidak ada plus sejak 2.5.0). */
-  App.ubahEtika = function ubahEtika(langkah) {
+  /**
+   * Batas bawah Etika: dari aturan bulan berjalan yang dikirim portal, dibatasi ETIKA_MIN_BATAS.
+   * Tanpa kiriman portal dipakai ETIKA_MIN, jadi HP tidak pernah menawarkan angka yang ditolak.
+   */
+  App.etikaMin = function etikaMin() {
+    const n = Number(App.konteksPenilaian()?.etika?.min);
+    return Number.isInteger(n) && n < 0 ? Math.max(ETIKA_MIN_BATAS, n) : ETIKA_MIN;
+  };
+
+  /** Langkah tombol − / + (5 sejak 14 Desember 2026, dari portal); paling kecil 1. */
+  App.etikaLangkah = function etikaLangkah() {
+    const n = Number(App.konteksPenilaian()?.etika?.langkah);
+    return Number.isInteger(n) && n >= 1 ? n : 1;
+  };
+
+  /** Pintasan angka: 0, lalu −10, −20 … sampai batas. Dibuat dari batas, bukan dihardcode. */
+  App.etikaPintasan = function etikaPintasan() {
+    const min = App.etikaMin(), out = [0];
+    for (let n = -10; n >= min; n -= 10) out.push(n);
+    if (out[out.length - 1] !== min) out.push(min);
+    return out.length > 2 ? out : [];
+  };
+
+  /** Ubah Etika dengan tombol − / +, tetap di dalam 0 … batas (tidak ada plus sejak 2.5.0). */
+  App.ubahEtika = function ubahEtika(arah) {
+    const c = App.state.form.crit, langkah = App.etikaLangkah() * Math.sign(Number(arah) || 0);
+    App.setEtika(batasEtika(c.etika) + langkah);
+  };
+
+  /** Pasang angka Etika apa adanya (pintasan), tetap di dalam 0 … batas. */
+  App.setEtika = function setEtika(nilai) {
     const c = App.state.form.crit;
-    c.etika = Math.min(ETIKA_MAKS, Math.max(ETIKA_MIN, batasEtika(c.etika) + Number(langkah)));
+    c.etika = Math.min(ETIKA_MAKS, Math.max(App.etikaMin(), Math.round(Number(nilai) || 0)));
     App.applyCritUI();
   };
 
@@ -228,8 +268,9 @@
           angka.setAttribute('aria-label', `Etika ${n > 0 ? 'plus ' + n : n < 0 ? 'minus ' + Math.abs(n) : 'nol'}`);
         }
         const kurang = el.querySelector('[data-step="-1"]'), tambah = el.querySelector('[data-step="1"]');
-        if (kurang) kurang.toggleAttribute('disabled', n <= ETIKA_MIN);
+        if (kurang) kurang.toggleAttribute('disabled', n <= App.etikaMin());
         if (tambah) tambah.toggleAttribute('disabled', n >= ETIKA_MAKS);
+        $$('#etikaPintasan button').forEach(b => b.classList.toggle('on', Number(b.dataset.nilai) === n));
         // Patokan: 0 = standar, minus hanya perilaku yang perlu ditegur; tidak ada plus.
         // Baris yang sesuai angka sekarang disorot supaya terbaca saat menekan.
         const arah = n < 0 ? 'minus' : 'nol';

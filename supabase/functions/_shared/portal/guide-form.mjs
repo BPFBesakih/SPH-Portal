@@ -4,7 +4,7 @@ import {createHmac} from 'node:crypto';
 import {one, run, insert, assert, now} from './db.mjs';
 import {digest} from './auth.mjs';
 import {formGuideList, ingestGuideEvaluations, ingestGuestReports} from './visit-data.mjs';
-import {formScoringContext, scoringRules, etikaPlusDitolak, seragamValues, findingCode, guestReportRules, guestReportKinds} from './visit-scoring.mjs';
+import {formScoringContext, scoringRules, etikaPlusDitolak, seragamValues, findingCode, guestReportRules, guestReportPosKinds} from './visit-scoring.mjs';
 export const guidePosts = {
   1: 'Pos 1 — Pintu Masuk',
   3: 'Pos 3 — Pelataran Utama'
@@ -78,7 +78,7 @@ export function checkGuestReportItem(item, pos) {
   const errors = [], R = guestReportRules;
   if (!item || typeof item !== 'object' || Array.isArray(item)) return ['catatan tidak valid'];
   if (typeof item.evaluationId !== 'string' || !uuid.test(item.evaluationId)) errors.push('evaluationId harus UUID');
-  if (!guestReportKinds.includes(item.jenis)) errors.push('jenis harus review atau komplain');
+  if (!guestReportPosKinds.includes(item.jenis)) errors.push('jenis harus review atau komplain');
   if (typeof item.guideId !== 'string' || !guideId.test(item.guideId.trim())) errors.push('guideId tidak valid');
   if (typeof item.guideName !== 'string' || !item.guideName.trim() || item.guideName.length > 200) errors.push('guideName wajib');
   if (Number(item.pos) !== pos) errors.push(`pos catatan harus sama dengan pos tautan (Pos ${pos})`);

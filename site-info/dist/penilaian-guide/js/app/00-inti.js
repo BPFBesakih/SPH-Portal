@@ -21,7 +21,7 @@
    * Besar potongan ditetapkan portal per bulan dan tidak ada di HP.
    *   idCard   : true = terpasang & terlihat, false = tidak (wajib dipilih)
    *   seragam  : 'lengkap' | 'kurang' | 'tidak' (wajib dipilih)
-   *   etika    : 0 … −10 (sejak 2.5.0; sebelumnya −10 … +10), bawaan 0 (standar, tidak ada catatan khusus)
+   *   etika    : 0 sampai batas aturan bulan berjalan (sejak 2.6.0 bisa −50), bawaan 0 (standar)
    *   berat    : kode pelanggaran berat atau '' — diverifikasi Pengelola
    *   apresiasi: kode apresiasi atau '' — diverifikasi Pengelola, tidak masuk nilai
    */
@@ -69,7 +69,7 @@
   // beriringan: kalau APP_VERSION mandek, laporan staff ("versi berapa yang
   // muncul di layar Tentang?") tidak bisa dipakai memastikan HP mana yang
   // sudah menerima pembaruan.
-  const APP_VERSION = '2.5.1';
+  const APP_VERSION = '2.6.0';
 
   const $ = s => document.querySelector(s);
 
@@ -108,9 +108,16 @@
   };
 
   // Etika ditambahkan langsung ke nilai pengantaran. Sejak 2.5.0 (pemilik, 6 Desember 2026)
-  // Etika hanya pengurangan: isian dan kiriman 0 sampai −10. Penilaian yang tersimpan
-  // sebelumnya bisa memuat plus sampai +10 (ETIKA_BATAS) dan tetap ditampilkan apa adanya.
+  // Etika hanya pengurangan. Penilaian yang tersimpan sebelumnya bisa memuat plus sampai +10
+  // (ETIKA_BATAS) dan tetap ditampilkan apa adanya.
+  //
+  // Batas bawahnya mengikuti aturan bulan berjalan yang dikirim portal (etika.min pada konteks,
+  // lihat App.etikaMin). ETIKA_MIN dipakai hanya bila portal belum mengirimkannya — jadi HP
+  // tidak pernah menawarkan angka yang ditolak portal, berapa pun urutan rilisnya.
   const ETIKA_MIN = -10;
+
+  // Batas mutlak kolom portal sejak 14 Desember 2026; angka dari portal tidak pernah dilewati.
+  const ETIKA_MIN_BATAS = -50;
 
   const ETIKA_MAKS = 0;
 
@@ -122,7 +129,9 @@
 
   const UNIFORM_LABEL = { '-1': 'Tidak sesuai', '1': 'Sesuai', '2': 'Bagus' };
 
-  const SERAGAM_LABEL = { lengkap: 'Lengkap', kurang: 'Kurang lengkap', tidak: 'Tidak berseragam' };
+  // Dua pilihan sejak 2.6.0 (pemilik, 14 Desember 2026). Label dipakai berawalan kata
+  // "Seragam" di riwayat dan CSV, jadi isinya hanya "Sesuai" / "Tidak sesuai".
+  const SERAGAM_LABEL = { lengkap: 'Sesuai', kurang: 'Kurang lengkap', tidak: 'Tidak sesuai' };
 
   // Formulir 2.2 mencatat paling banyak 2 teguran. Penilaian seperti itu yang masih
   // ada di HP tetap dikirim apa adanya; portal menghitungnya Etika −1 per teguran.
@@ -155,7 +164,7 @@
   /** Batasi angka Etika ke rentang data tersimpan (±maks); selain angka dianggap 0. */
   const batasEtika = (v, maks = ETIKA_BATAS) => Math.min(maks, Math.max(-maks, Math.round(Number(v) || 0)));
 
-  /** Etika untuk isian dan kiriman baru: 0 sampai −10, plus menjadi 0. */
+  /** Etika untuk isian dan kiriman baru: nol ke bawah; plus menjadi 0. */
   const etikaKiriman = (v, maks = ETIKA_BATAS) => Math.min(ETIKA_MAKS, batasEtika(v, maks));
 
   /**
@@ -240,7 +249,7 @@
 
   /* Diekspor supaya berkas lain bisa men-destructure-nya dari App. */
   Object.assign(App, { APP_VERSION, $, $$, TITLES, uuid, fmtTime, esc, jamLokal,
-                       ETIKA_MIN, ETIKA_MAKS, ETIKA_BATAS, ETIKA_LAMA, UNIFORM_LABEL, SERAGAM_LABEL, TEGURAN_MAKS, PETUGAS_JAM,
+                       ETIKA_MIN, ETIKA_MIN_BATAS, ETIKA_MAKS, ETIKA_BATAS, ETIKA_LAMA, UNIFORM_LABEL, SERAGAM_LABEL, TEGURAN_MAKS, PETUGAS_JAM,
                        nilaiUniform, labelUniform, caraBaru, caraTeguran, batasEtika, etikaKiriman, etikaDari, tandaEtika,
                        temuanDari, ringkasKriteria, kritKosong });
 })();
