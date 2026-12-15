@@ -1,16 +1,17 @@
 import {esc,icon,formatDate,formatTime,labels,badge,dialog} from './ui.js';
 
-const MONTHS=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+export const MONTHS=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 const WEEKDAYS=['Sen','Sel','Rab','Kam','Jum','Sab','Min'];
 const STATUSES=['COMPLETED','PLANNED','CANCELLED'];
 
 // Every calendar boundary uses WITA (UTC+08:00), including events crossing
 // midnight. The ending instant is exclusive: 00:00 belongs to the prior day.
 export const witaDay=instant=>new Date(Date.parse(instant)+8*3600000).toISOString().slice(0,10);
-export const calendarDayEvents=(items,day)=>items.filter(event=>
-  event.starts_at&&event.ends_at&&witaDay(event.starts_at)<=day&&
-  witaDay(new Date(Date.parse(event.ends_at)-1).toISOString())>=day
+export const calendarPeriodEvents=(items,from,to)=>items.filter(event=>
+  event.starts_at&&event.ends_at&&witaDay(event.starts_at)<=to&&
+  witaDay(new Date(Date.parse(event.ends_at)-1).toISOString())>=from
 );
+export const calendarDayEvents=(items,day)=>calendarPeriodEvents(items,day,day);
 export const calendarCells=(year,month)=>{
   const offset=(new Date(Date.UTC(year,month,1)).getUTCDay()+6)%7;
   const days=new Date(Date.UTC(year,month+1,0)).getUTCDate();
@@ -71,7 +72,7 @@ export function trainingCalendarView({items,view,year,month,selectedDay,viewable
     </div>
   </section>`;
   if(view==='year')return header+`<div class="training-year-grid">${MONTHS.map((name,m)=>{
-    const inMonth=items.filter(e=>e.starts_at&&e.ends_at&&witaDay(e.starts_at)<=keyFor(year,m,new Date(Date.UTC(year,m+1,0)).getUTCDate())&&witaDay(new Date(Date.parse(e.ends_at)-1).toISOString())>=keyFor(year,m,1));
+    const inMonth=calendarPeriodEvents(items,keyFor(year,m,1),keyFor(year,m,new Date(Date.UTC(year,m+1,0)).getUTCDate()));
     return `<section class="card training-mini-month"><header><h3>${name}</h3><span>${inMonth.length} kegiatan</span></header>${monthGrid(items,year,m,true)}</section>`;
   }).join('')}</div><div class="training-year-totals" aria-label="Ringkasan jumlah kegiatan">${STATUSES.map(s=>`<div class="training-year-stat"><span class="training-dot ${statusClass(s)}"></span><strong>${counts[s]}</strong><span>${esc(labels[s])}</span></div>`).join('')}</div>`;
   return header+monthGrid(items,year,month,false,selectedDay)+dailyAgenda(items,selectedDay,viewableIds);

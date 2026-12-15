@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reportWorkbook} from '../public/report-exports.js';
+import {reportWorkbook,trainingWorkbook} from '../public/report-exports.js';
 import {createXlsx} from '../public/xlsx-export.js';
 
 async function zipEntries(blob){
@@ -64,6 +64,42 @@ test('wewarah export keeps notes, absent staff, archive state, and dates',async(
   const sheet=(await zipEntries(output.blob)).get('xl/worksheets/sheet1.xml');
   assert(sheet.includes('Nihil'));assert(sheet.includes('Pengarahan pagi'));assert(sheet.includes('Aktif'));
   assert.match(sheet,/<c r="A2" s="2"><v>\d+<\/v><\/c>/);
+});
+
+test('training exports overlapping WITA periods with one row per event',async()=>{
+  const events=[
+    {title:'Akhir Februari',starts_at:'2028-02-29T16:00:00Z',ends_at:'2028-02-29T17:00:00Z',status:'CANCELLED'},
+    {title:'Lintas Bulan',starts_at:'2028-02-29T15:30:00Z',ends_at:'2028-02-29T16:30:00Z',status:'COMPLETED',participant_count:'4'},
+    {title:'Selesai Tepat Tengah Malam',starts_at:'2028-02-28T15:00:00Z',ends_at:'2028-02-28T16:00:00Z',status:'COMPLETED'},
+    {title:'Lintas Tahun',starts_at:'2027-12-31T15:30:00Z',ends_at:'2027-12-31T16:30:00Z',status:'PLANNED'}
+  ];
+  const cases=[
+    [{period:'harian',day:'2028-02-29'},'harian-2028-02-29',['Lintas Bulan']],
+    [{period:'bulanan',month:'02',year:'2028'},'bulanan-2028-02',['Selesai Tepat Tengah Malam','Lintas Bulan']],
+    [{period:'bulanan',month:'03',year:'2028'},'bulanan-2028-03',['Lintas Bulan','Akhir Februari']],
+    [{period:'tahunan',year:'2028'},'tahunan-2028',['Lintas Tahun','Selesai Tepat Tengah Malam','Lintas Bulan','Akhir Februari']]
+  ];
+  for(const [period,suffix,titles] of cases){
+    const output=trainingWorkbook(events,period);
+    assert.equal(output.filename,`pelatihan-${suffix}.xlsx`);
+    assert.equal(output.count,titles.length);
+    const files=await zipEntries(output.blob),sheet=files.get('xl/worksheets/sheet1.xml');
+    assert.match(files.get('xl/workbook.xml'),/name="Kegiatan &amp; Pelatihan"/);
+    assert.deepEqual([...sheet.matchAll(/<c r="A[2-9]" t="inlineStr"><is><t xml:space="preserve">([^<]*)<\/t>/g)].map(match=>match[1]),titles);
+  }
+  const daily=trainingWorkbook(events,{period:'harian',day:'2028-02-29'});
+  const sheet=(await zipEntries(daily.blob)).get('xl/worksheets/sheet1.xml');
+  const serial=(Date.UTC(2028,1,29,23,30)-Date.UTC(1899,11,30))/86400000;
+  assert(sheet.includes(`<c r="D2" s="3"><v>${serial}</v></c>`));
+  assert.match(sheet,/>Selesai<\/t>/);
+  assert.match(sheet,/<c r="H2"><v>4<\/v><\/c>/);
+});
+
+test('training export validates requested periods and handles an empty result',()=>{
+  assert.throws(()=>trainingWorkbook([],{period:'harian',day:'2027-02-29'}),/tanggal yang valid/);
+  assert.throws(()=>trainingWorkbook([],{period:'bulanan',month:'13',year:'2028'}),/bulan yang valid/);
+  assert.throws(()=>trainingWorkbook([],{period:'tahunan',year:'2099.5'}),/Pilih tahun/);
+  assert.equal(trainingWorkbook([],{period:'tahunan',year:'2028'}).count,0);
 });
 
 test('validation rejects invalid ranges, unsupported modules, and too many Excel columns',()=>{
