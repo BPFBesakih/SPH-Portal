@@ -22,6 +22,30 @@ export async function handleFormAction(action,el) {
     const fields=field('Nomor pegawai','employee_no','text',e.employee_no||'','maxlength="60"')+field('Nama lengkap','full_name','text',e.full_name||candidate?.full_name||'','maxlength="200"')+field('Status kepegawaian','employment_status','text',e.employment_status||'','placeholder="Sesuai status resmi pegawai" maxlength="80"')+field('Tanggal mulai kerja','joined_on','date',e.joined_on||'')+field('Telepon kerja','phone','tel',e.phone||'',optional)+field('Email kerja','email','email',e.email||'',optional)+(edit?field('Tanggal akhir (bila berlaku)','ended_on','date',e.ended_on||'',optional)+field('Pegawai aktif','is_active','checkbox',e.is_active):field('Posisi utama','position_id','select',options(l.positions.map(p=>({...p,label:`${p.name} — ${p.unit_name}`})),'id','label'))+field('Atasan (bila ada)','supervisor_employee_id','select',nameOptions(l,'employees'),optional));
     formDialog(edit?'Ubah profil pegawai':candidate?'Tinjau data pegawai':'Tambah pegawai',fields,async b=>{let row;if(edit)row=await patch(`employees/${d.id}`,{...b,row_version:d.row_version});else if(candidate)row=await post(`imports/${candidate.id}`,{...b,row_version:candidate.row_version});else row=await post('employees',b);await saved('employees',row.id);},{note:candidate?`Sumber: ${candidate.source_name}, ${candidate.source_cell}. Posisi sumber: ${candidate.position_name}.`:'Nomor pegawai dan tanggal mulai harus mengikuti catatan kepegawaian yang sudah diverifikasi.'});return true;
   }
+  // Data pribadi pegawai (izin hr.employee_personal.manage). Seluruh isian opsional karena data
+  // HRIS lama memang tidak lengkap; status kawin dan pendidikan sengaja teks bebas supaya nilai
+  // di luar daftar HRIS tidak terhapus saat disimpan ulang.
+  if(action==='edit-personal') {
+    const p=d.personal||{};
+    const fields=field('Tanggal lahir','birth_date','date',p.birth_date||'',optional)
+      +field('Jenis kelamin','gender','select',options([{id:'L',name:'Laki-laki'},{id:'P',name:'Perempuan'}],'id','name',p.gender||'','—'),optional)
+      +field('Status kawin','marital_status','text',p.marital_status||'',optional+' maxlength="30" placeholder="Menikah / Belum Kawin / Cerai Hidup / Cerai Mati"')
+      +field('Pendidikan','education','text',p.education||'',optional+' maxlength="40" placeholder="SD / SMP / SMU / Diploma 1 / Sarjana (S1)"')
+      +field('No. KTP','national_id','text',p.national_id||'',optional+' maxlength="16" inputmode="numeric" placeholder="16 digit"')
+      +field('Alamat','address','textarea',p.address||'',optional+' maxlength="300"')
+      +field('Kelurahan/Desa','village','text',p.village||'',optional+' maxlength="80"')
+      +field('Kecamatan','district','text',p.district||'',optional+' maxlength="80"')
+      +field('Kota/Kabupaten','city','text',p.city||'',optional+' maxlength="80"')
+      +field('Provinsi','province','text',p.province||'',optional+' maxlength="80"')
+      +field('Kode pajak (PTKP)','tax_code','text',p.tax_code||'',optional+' maxlength="5" placeholder="TK/0, K/1, K/2"')
+      +field('BPJS Ketenagakerjaan','bpjs_employment','text',p.bpjs_employment||'',optional+' maxlength="20" inputmode="numeric"')
+      +field('BPJS Kesehatan','bpjs_health','text',p.bpjs_health||'',optional+' maxlength="20" inputmode="numeric"')
+      +field('Bank','bank_name','text',p.bank_name||'',optional+' maxlength="80"')
+      +field('No. rekening','bank_account_no','text',p.bank_account_no||'',optional+' maxlength="40" inputmode="numeric"')
+      +field('Catatan','notes','textarea',p.notes||'',optional+' maxlength="500"');
+    formDialog('Ubah data pribadi',fields,async b=>{await api(`employees/${d.id}/personal`,{method:'PATCH',body:{...b,row_version:p.row_version}});await saved('employees',d.id);},{note:'Hanya Pengelola SDM dan Super Admin yang dapat membuka bagian ini. Setiap perubahan dicatat di audit sebagai nama kolom, tanpa isinya.'});
+    return true;
+  }
   if(action==='new-placement') {
     const l=await lookups('employees');formDialog('Catat penempatan baru',field('Posisi','position_id','select',options(l.positions.map(p=>({...p,label:`${p.name} — ${p.unit_name}`})),'id','label'))+field('Tanggal efektif','valid_from','date',localToday())+field('Atasan','supervisor_employee_id','select',nameOptions({...l,employees:l.employees.filter(e=>e.id!==d.id)},'employees'),optional),async b=>{await post(`employees/${d.id}/placements`,{...b,row_version:d.row_version});await saved('employees',d.id);},{note:'Penempatan utama sebelumnya ditutup pada hari sebelum tanggal efektif. Riwayat lama tetap disimpan.'});return true;
   }

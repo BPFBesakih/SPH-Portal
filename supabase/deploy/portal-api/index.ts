@@ -3293,6 +3293,53 @@ var readList = async (db, user, perm, rows) => {
   assert(await has(db, user, perm), "Akses ditolak.", 403);
   return await asyncFilter(rows, async (r) => await can(db, user, perm, r));
 };
+const trimmed = (v, label, max) => {
+  const s = optional2(v);
+  assert(s === null || s.length <= max, `${label} maksimal ${max} karakter.`);
+  return s;
+};
+const digitsOnly = (v, label, min, max) => {
+  const s = optional2(v);
+  if (s === null) return null;
+  const d = s.replace(/[^0-9]/g, '');
+  assert(d.length >= min && d.length <= max, `${label} harus ${min}–${max} digit angka.`);
+  return d;
+};
+const personalPayload = (b, prev = {}) => {
+  const keep = (key, parse) => {
+    if (b[key] === undefined) return prev[key] ?? null;
+    assert(b[key] === null || typeof b[key] === 'string', `Isian ${key} harus berupa teks atau null.`);
+    return parse();
+  };
+  const row = {
+    birth_date: keep('birth_date', () => optional2(b.birth_date) === null ? null : date(b.birth_date, 'Tanggal lahir')),
+    gender: keep('gender', () => optional2(b.gender) === null ? null : enumValue(String(b.gender).toUpperCase(), ['L', 'P'], 'Jenis kelamin')),
+    marital_status: keep('marital_status', () => trimmed(b.marital_status, 'Status kawin', 30)),
+    education: keep('education', () => trimmed(b.education, 'Pendidikan', 40)),
+    national_id: keep('national_id', () => digitsOnly(b.national_id, 'No. KTP', 15, 16)),
+    address: keep('address', () => trimmed(b.address, 'Alamat', 300)),
+    village: keep('village', () => trimmed(b.village, 'Kelurahan/Desa', 80)),
+    district: keep('district', () => trimmed(b.district, 'Kecamatan', 80)),
+    city: keep('city', () => trimmed(b.city, 'Kota/Kabupaten', 80)),
+    province: keep('province', () => trimmed(b.province, 'Provinsi', 80)),
+    tax_code: keep('tax_code', () => {
+      const s = trimmed(b.tax_code, 'Kode pajak', 5);
+      assert(s === null || (/^(TK|K|HB)\/[0-9]$/).test(s.toUpperCase()), 'Kode pajak harus berbentuk TK/0, K/1, atau HB/2.');
+      return s === null ? null : s.toUpperCase();
+    }),
+    bpjs_employment: keep('bpjs_employment', () => digitsOnly(b.bpjs_employment, 'BPJS Ketenagakerjaan', 8, 20)),
+    bpjs_health: keep('bpjs_health', () => digitsOnly(b.bpjs_health, 'BPJS Kesehatan', 8, 20)),
+    bank_name: keep('bank_name', () => trimmed(b.bank_name, 'Nama bank', 80)),
+    bank_account_no: keep('bank_account_no', () => {
+      const s = trimmed(b.bank_account_no, 'No. rekening', 40);
+      assert(s === null || (/^[0-9][0-9.\-]{3,39}$/).test(s), 'No. rekening hanya boleh angka, titik, dan tanda hubung.');
+      return s;
+    }),
+    notes: keep('notes', () => trimmed(b.notes, 'Catatan', 500))
+  };
+  assert(!(row.bank_account_no && !row.bank_name), 'Isi nama bank bila nomor rekening diisi.');
+  return row;
+};
 async function employees(db, asOf = today()) {
   return (await all(db, `SELECT e.*,ep.id placement_id,ep.valid_from,ep.supervisor_employee_id,p.name position_name,p.id position_id,p.org_unit_id,u.name unit_name FROM employees e LEFT JOIN employee_placements ep ON ep.employee_id=e.id AND ep.is_primary=1 AND ep.valid_from<=? AND (ep.valid_to IS NULL OR ep.valid_to>=?) LEFT JOIN positions p ON p.id=ep.position_id LEFT JOIN org_units u ON u.id=p.org_unit_id ORDER BY e.full_name`, asOf, asOf)).map((e) => ({
     ...e,
@@ -3391,7 +3438,9 @@ async function hrRoutes(c) {
           placements: await all(db, "SELECT ep.*,p.name position_name,o.name unit_name FROM employee_placements ep JOIN positions p ON p.id=ep.position_id JOIN org_units o ON o.id=p.org_unit_id WHERE ep.employee_id=? ORDER BY ep.valid_from DESC", id),
           contracts: await can(db, user, "hr.employee_files.read", ctx) ? await all(db, "SELECT * FROM employee_contracts WHERE employee_id=? ORDER BY starts_on DESC", id) : [],
           files: await can(db, user, "hr.employee_files.read", ctx) ? await linkedFiles(db, "employee", id) : [],
-          training: await asyncFilter(await all(db, "SELECT t.*,p.attendance_status FROM training_participants p JOIN training_events t ON t.id=p.training_event_id WHERE p.employee_id=?", id), async (t) => await trainingAllowed(db, user, "read", t))
+          training: await asyncFilter(await all(db, "SELECT t.*,p.attendance_status FROM training_participants p JOIN training_events t ON t.id=p.training_event_id WHERE p.employee_id=?", id), async (t) => await trainingAllowed(db, user, "read", t)),
+          personal: await can(db, user, 'hr.employee_personal.read', ctx) ? await one(db, 'SELECT * FROM employee_personal_details WHERE employee_id=?', id) || null : undefined,
+          can_manage_personal: await can(db, user, 'hr.employee_personal.manage', ctx)
         };
       }
       if (m === "PATCH" && !action) return await tx(db, async () => {
@@ -3414,6 +3463,25 @@ async function hrRoutes(c) {
           fields: Object.keys(b).filter((x) => x !== "row_version")
         });
         return row;
+      });
+      if (action === 'personal' && m === 'PATCH') return await tx(db, async () => {
+        await requireAccess(db, user, 'hr.employee_personal.manage', ctx);
+        const prev = await one(db, 'SELECT * FROM employee_personal_details WHERE employee_id=?', id);
+        const values = personalPayload(b, prev || ({}));
+        const fields = Object.keys(values).filter(k => (prev ? prev[k] ?? null : null) !== values[k]);
+        const row = prev ? await update(db, 'employee_personal_details', prev.id, Number(b.row_version), {
+          ...values,
+          updated_by: user.id
+        }) : await insert(db, 'employee_personal_details', {
+          employee_id: id,
+          ...values,
+          created_by: user.id,
+          updated_by: user.id
+        });
+        await audit(db, user, prev ? 'PERSONAL_UPDATED' : 'PERSONAL_CREATED', 'employees', id, {
+          fields
+        });
+        return {id: row.id, row_version: row.row_version};
       });
       if (action === "placements" && m === "POST") return await tx(db, async () => {
         await requireAccess(db, user, "hr.employees.update", ctx);

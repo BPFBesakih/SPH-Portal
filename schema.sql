@@ -49,6 +49,20 @@ CREATE TABLE IF NOT EXISTS employee_contracts (
 CREATE TABLE IF NOT EXISTS employee_files (
  id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id), file_id TEXT NOT NULL REFERENCES files(id), category TEXT NOT NULL, title TEXT NOT NULL, notes TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT REFERENCES users(id), UNIQUE(employee_id,file_id));
+-- Data pribadi pegawai, terpisah dari employees karena peran EMPLOYEE memegang hr.employees.read;
+-- tabel ini dijaga izin hr.employee_personal.* (Super Admin dan Pengelola SDM saja).
+CREATE TABLE IF NOT EXISTS employee_personal_details (
+ id TEXT PRIMARY KEY, employee_id TEXT NOT NULL UNIQUE REFERENCES employees(id),
+ birth_date TEXT, gender TEXT, marital_status TEXT, education TEXT, national_id TEXT,
+ address TEXT, village TEXT, district TEXT, city TEXT, province TEXT,
+ tax_code TEXT, bpjs_employment TEXT, bpjs_health TEXT, bank_name TEXT, bank_account_no TEXT, notes TEXT,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT REFERENCES users(id), updated_by TEXT REFERENCES users(id),
+ CHECK(gender IS NULL OR gender IN('L','P')),
+ CHECK(birth_date IS NULL OR birth_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+ CHECK(national_id IS NULL OR (length(national_id) BETWEEN 15 AND 16 AND national_id NOT GLOB '*[^0-9]*')),
+ CHECK(bpjs_employment IS NULL OR (length(bpjs_employment) BETWEEN 8 AND 20 AND bpjs_employment NOT GLOB '*[^0-9]*')),
+ CHECK(bpjs_health IS NULL OR (length(bpjs_health) BETWEEN 8 AND 20 AND bpjs_health NOT GLOB '*[^0-9]*')));
+CREATE UNIQUE INDEX IF NOT EXISTS employee_personal_national_id ON employee_personal_details(national_id) WHERE national_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS documents (
  id TEXT PRIMARY KEY, document_code TEXT NOT NULL COLLATE NOCASE UNIQUE, title TEXT NOT NULL, category TEXT NOT NULL, owner_org_unit_id TEXT NOT NULL REFERENCES org_units(id), audience_kind TEXT NOT NULL DEFAULT 'ALL_UNITS' CHECK(audience_kind IN('ALL_UNITS','SELECTED_UNITS')), is_archived INTEGER NOT NULL DEFAULT 0, description TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT REFERENCES users(id));
