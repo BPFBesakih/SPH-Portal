@@ -12,7 +12,7 @@ import {bindAttendancePage,resetAttendance,attendanceEligible,probeAttendance} f
 import {bindArchivesPage,resetArchives,archivesEligible,archivesReadyFor,archivesAllowed,loadArchiveSummary,archiveNotices,archiveNav,archiveRoutes,refreshArchivesForRoute} from './archives.js';
 import {loadLeaveNotifications,invalidateLeaveNotifications,resetLeaveNotifications,leaveNoticeCount,leaveNoticeKeys,leaveNotices} from './leave-notifications.js';
 import {openCoachingShareLink} from './coaching-link-management.js';
-import {openReportExport} from './report-exports.js';
+import {openReportExport,openTrainingExport} from './report-exports.js';
 import {openDetail,closeDetails} from './details.js';
 import {purchasingNav,purchasingRoutes,purchasingAllowed,loadPurchasingOverview,invalidatePurchasingOverview,handlePurchasingAction,bindPurchasingPage,afterPurchasingPage,purchasingNotices,resetPurchasingState} from './purchasing.js';
 import {merchandiseNav,merchandiseRoutes,bindMerchandisePage} from './merchandise.js';
@@ -227,6 +227,7 @@ document.addEventListener('click',async event=>{
       return;
     }
     if(action==='training-open-private'){el.closest('dialog')?.close();await openDetail('training',el.dataset.id);return;}
+    if(action==='export-training'){openTrainingExport();return;}
     if(action.startsWith('go-')){const route={'go-employees':'employees','go-roster':'roster','go-config':'roster-settings'}[action];if(route)location.hash=route;return;}
     if(await handleLeaveAction(action,el))return;
     if(await handleBriefingAction(action,el))return;

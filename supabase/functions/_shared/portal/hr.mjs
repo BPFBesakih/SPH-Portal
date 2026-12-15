@@ -21,7 +21,11 @@ const digitsOnly = (v, label, min, max) => {
   return d;
 };
 const personalPayload = (b, prev = {}) => {
-  const keep = (k, next) => b[k] === undefined ? prev[k] ?? null : next();
+  const keep = (key, parse) => {
+    if (b[key] === undefined) return prev[key] ?? null;
+    assert(b[key] === null || typeof b[key] === 'string', `Isian ${key} harus berupa teks atau null.`);
+    return parse();
+  };
   const row = {
     birth_date: keep('birth_date', () => optional(b.birth_date) === null ? null : date(b.birth_date, 'Tanggal lahir')),
     gender: keep('gender', () => optional(b.gender) === null ? null : enumValue(String(b.gender).toUpperCase(), ['L', 'P'], 'Jenis kelamin')),
@@ -192,7 +196,7 @@ export async function hrRoutes(c) {
         await audit(db, user, prev ? 'PERSONAL_UPDATED' : 'PERSONAL_CREATED', 'employees', id, {
           fields
         });
-        return row;
+        return {id: row.id, row_version: row.row_version};
       });
       if (action === 'placements' && m === 'POST') return await tx(db, async () => {
         await requireAccess(db, user, 'hr.employees.update', ctx);

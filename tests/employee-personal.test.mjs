@@ -34,19 +34,22 @@ const isi={birth_date:'1995-02-20',gender:'L',marital_status:'Menikah',education
 test('Super Admin dan Pengelola SDM bisa menyimpan lalu membaca data pribadi', async t => {
   const f=fixture(t);
   const saved=await f.call(f.admin,['employees',f.emp.id,'personal'],'PATCH',isi);
-  assert.equal(saved.national_id,'5107012002950001');
+  assert.deepEqual(Object.keys(saved).sort(), ['id','row_version']);
   assert.equal(saved.row_version,1);
-  for(const [k,v] of Object.entries(isi)) assert.equal(saved[k],v,`kolom ${k}`);
+
 
   const detail=await f.call(f.sdm,['employees',f.emp.id]);
   assert.equal(detail.personal.national_id,'5107012002950001');
+  for(const [k,v] of Object.entries(isi)) assert.equal(detail.personal[k],v,`kolom ${k}`);
   assert.equal(detail.can_manage_personal,true);
 
   const ubah=await f.call(f.sdm,['employees',f.emp.id,'personal'],'PATCH',{row_version:saved.row_version,education:'Sarjana (S1)'});
-  assert.equal(ubah.education,'Sarjana (S1)');
+  assert.deepEqual(Object.keys(ubah).sort(), ['id','row_version']);
+  const refreshed=(await f.call(f.sdm,['employees',f.emp.id])).personal;
+  assert.equal(refreshed.education,'Sarjana (S1)');
   assert.equal(ubah.row_version,2);
-  assert.equal(ubah.national_id,'5107012002950001','kolom yang tidak dikirim tidak boleh hilang');
-  assert.equal(ubah.address,'Banjar Besakih','kolom yang tidak dikirim tidak boleh hilang');
+  assert.equal(refreshed.national_id,'5107012002950001','kolom yang tidak dikirim tidak boleh hilang');
+  assert.equal(refreshed.address,'Banjar Besakih','kolom yang tidak dikirim tidak boleh hilang');
 });
 
 test('pegawai biasa tidak melihat dan tidak bisa menyimpan data pribadi', async t => {
@@ -102,4 +105,30 @@ test('versi data salah ditolak supaya dua penyunting tidak saling menimpa', asyn
   const f=fixture(t);
   await f.call(f.admin,['employees',f.emp.id,'personal'],'PATCH',isi);
   await assert.rejects(()=>f.call(f.admin,['employees',f.emp.id,'personal'],'PATCH',{row_version:99,education:'SMP'}),/Muat ulang/);
+});
+
+test('nomor JSON ditolak tanpa menghapus nomor tersimpan', async t => {
+  const f=fixture(t);
+  const route=['employees',f.emp.id,'personal'];
+  const saved=await f.call(f.sdm,route,'PATCH',isi);
+  for(const key of ['national_id','bpjs_health','bpjs_employment','bank_account_no']) {
+    await assert.rejects(f.call(f.sdm,route,'PATCH',{row_version:saved.row_version,[key]:12345678}), /harus berupa teks/);
+  }
+  const {personal}=await f.call(f.sdm,['employees',f.emp.id]);
+  assert.equal(personal.row_version,saved.row_version);
+  assert.equal(personal.bank_account_no,isi.bank_account_no);
+});
+
+test('upgrade SQLite memberikan izin sekali pada role lama', t => {
+  const {db}=fixture(t);
+  db.exec(`DELETE FROM schema_migrations WHERE version=14;
+    DELETE FROM role_permissions WHERE permission_id IN (SELECT id FROM permissions WHERE resource='hr.employee_personal');`);
+  const links=()=>all(db,`SELECT r.code role,p.action FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+    JOIN permissions p ON p.id=rp.permission_id WHERE p.resource='hr.employee_personal' ORDER BY r.code,p.action`)
+    .map(r=>[r.role,r.action]);
+  seedPermissions(db);
+  assert.deepEqual(links(),[['SDM','manage'],['SDM','read'],['SUPER_ADMIN','manage'],['SUPER_ADMIN','read']]);
+  db.exec("DELETE FROM role_permissions WHERE role_id=(SELECT id FROM roles WHERE code='SDM') AND permission_id=(SELECT id FROM permissions WHERE code='hr.employee_personal.manage')");
+  seedPermissions(db);
+  assert.equal(links().length,3);
 });

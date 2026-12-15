@@ -77,6 +77,8 @@ Ekspor Excel daftar pegawai (`hr.employees.export`) dibangun di sisi klien dari 
 `PATCH` bersifat sebagian: kolom yang tidak dikirim tidak berubah. Baris dibuat saat pertama kali
 disimpan; pembaruan berikutnya wajib menyertakan `row_version` supaya dua penyunting tidak saling
 menimpa.
+Respons simpan berisi `id` dan `row_version`. Untuk membaca nilai, gunakan rute profil dengan izin baca.
+Kirim nomor identitas, BPJS, dan rekening sebagai teks agar nol di depan tersimpan. Nilai JSON `null` mengosongkan kolom.
 
 ## Pengujian
 

@@ -103,7 +103,8 @@ try{
 
   await check('SDM bisa menyimpan lalu membacanya kembali',async()=>{
     const saved=await atomic(()=>call(sdm,['employees',satu.id,'personal'],'PATCH',isi));
-    assert.equal(saved.national_id,'5107012002950001');
+    assert.deepEqual(Object.keys(saved).sort(),['id','row_version']);
+    await assert.rejects(()=>atomic(()=>call(sdm,['employees',satu.id,'personal'],'PATCH',{row_version:saved.row_version,bank_account_no:12345})),/harus berupa teks/);
     const detail=await call(sdm,['employees',satu.id]);
     assert.equal(detail.personal.bank_account_no,'0123456789');
     assert.equal(detail.can_manage_personal,true);
@@ -149,6 +150,18 @@ try{
     assert.equal(dump.includes('5107012002950001'),false,'No. KTP tidak boleh masuk audit');
     assert.equal(dump.includes('0123456789'),false,'No. rekening tidak boleh masuk audit');
     assert.ok(dump.includes('national_id'),'nama kolom tetap tercatat');
+  });
+
+  await check('izin kelola tanpa izin baca hanya menerima bukti simpan',async()=>{
+    await pg.query(`DELETE FROM public.app_role_permissions
+      WHERE role_id=(SELECT id FROM public.app_roles WHERE code='SDM')
+        AND permission_id=(SELECT id FROM public.app_permissions WHERE code='hr.employee_personal.read')`);
+    const detail=await call(sdm,['employees',satu.id]);
+    assert.equal(detail.personal,undefined);
+    assert.equal(detail.can_manage_personal,true);
+    const receipt=await atomic(()=>call(sdm,['employees',satu.id,'personal'],'PATCH',{row_version:1,education:'S1'}));
+    assert.deepEqual(Object.keys(receipt).sort(),['id','row_version']);
+    assert.equal(receipt.row_version,2);
   });
 
   console.log(`\n${checks} pemeriksaan lulus.`);
