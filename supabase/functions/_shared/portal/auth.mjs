@@ -8,6 +8,7 @@ export const resourceActions = {
   'hr.organization': ['read', 'manage'],
   'hr.employee_files': ['read', 'manage'],
   'hr.documents': ['read', 'manage', 'publish', 'download'],
+  'hr.employee_personal': ['read', 'manage'],
   'hr.training': ['read', 'manage', 'participants', 'download'],
   'hr.coaching': ['read', 'create', 'update', 'manage'],
   'hr.briefings': ['read', 'manage'],
