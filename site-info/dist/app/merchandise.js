@@ -19,7 +19,7 @@ export const merchandiseNav=[
   ['merchandise-stock','Stok Barang','package','merchandise.stock.read'],
   ['merchandise-reports','Laporan','chart','merchandise.reports.read']
 ];
-const M={products:[],sales:[],movements:[],overview:null,today:null,report:null,query:'',owner:'ALL',umkm:{partners:[],docs:[]},from:localToday().slice(0,7)+'-01',to:localToday(),salesArtwork:null,salesTemplateName:''};
+const M={products:[],sales:[],movements:[],overview:null,today:null,report:null,query:'',owner:'ALL',stockMeta:null,umkm:{partners:[],docs:[]},from:localToday().slice(0,7)+'-01',to:localToday(),salesArtwork:null,salesTemplateName:''};
 const allowed=code=>state.permissions.includes(code);
 const money=n=>'Rp'+number(n);
 const exportModuleURL=name=>new URL((new URL(import.meta.url).pathname.startsWith('/portal-static/')?'../app/':'./')+name,import.meta.url).href;
@@ -146,10 +146,15 @@ function home(){
     ${r.products_warehouse_uncounted?`<div class="notice warning">${icon('incident')}<div><strong>Stok gudang belum dihitung</strong><p>${number(r.products_warehouse_uncounted)} barang aktif belum dicatat stok gudangnya. Hitung isi gudang, lalu catat lewat Daftar Barang → <strong>Stok</strong> → Stok awal gudang. Penjualan tetap berjalan dari stok display.</p></div></div>`:''}
     <section class="card"><div class="card-body"><p>Gunakan <strong>Daftar Barang</strong> untuk mengatur harga dan mencatat stok display maupun gudang. Penjualan mengurangi stok display; bila display kurang, catat <strong>Pindah ke display</strong> dari gudang lewat tombol Stok. Pembatalan memerlukan kewenangan manager.</p></div></section>`;
 }
+// Baris yang sedang tampil di Daftar Barang. Ekspor memakai daftar yang sama persis,
+// supaya isi file sama dengan yang dilihat petugas saat menekan tombol.
+function visibleProducts(){
+  const query=M.query.toLowerCase(),owned=p=>M.owner==='ALL'||(M.owner==='UMKM')===isUmkm(p);
+  return M.products.filter(p=>owned(p)&&(p.name.toLowerCase().includes(query)||p.sku.toLowerCase().includes(query)));
+}
 function products(){
-  const c=M.overview.capabilities,query=M.query.toLowerCase(),withUmkm=M.products.some(isUmkm);
-  const owned=p=>M.owner==='ALL'||(M.owner==='UMKM')===isUmkm(p);
-  const rows=M.products.filter(p=>owned(p)&&(p.name.toLowerCase().includes(query)||p.sku.toLowerCase().includes(query))).map(p=>`<tr>
+  const c=M.overview.capabilities,withUmkm=M.products.some(isUmkm);
+  const rows=visibleProducts().map(p=>`<tr>
     <td><strong>${esc(p.name)}</strong><small class="muted pg-block">${esc(p.sku)}</small>${isUmkm(p)?umkmTag(p.umkm_partner_name):''}</td>
     <td class="nowrap">${money(p.sell_price)}</td>
     ${c.costs?`<td class="nowrap">${money(p.buy_price)}</td>`:''}
@@ -159,7 +164,8 @@ function products(){
     <td>${p.is_active?'<span class="badge positive">Aktif</span>':'<span class="badge neutral">Nonaktif</span>'}</td>
     <td class="nowrap"><div class="actions">${c.stock_record?button('Stok','mm-stock','plus','outlined',`data-id="${esc(p.id)}"`):''}${c.catalog_manage?button('Ubah','mm-edit','edit','outlined',`data-id="${esc(p.id)}"`):''}</div></td></tr>`);
   const ownerFilter=withUmkm?`<label class="field"><span>Pemilik barang</span><select data-mm-owner>${[['ALL','Semua barang'],['BP','Milik BP'],['UMKM','Barang UMKM (titipan)']].map(([value,label])=>`<option value="${value}"${M.owner===value?' selected':''}>${label}</option>`).join('')}</select></label>`:'';
-  return `${pageHead('Daftar Merchandise','Katalog, harga, serta stok display dan gudang barang Bidang Bisnis.',c.catalog_manage?actions('Tambah Barang','mm-new'): '')}
+  const head=(allowed('merchandise.reports.export')?button('Ekspor Daftar Stok','mm-export-stock-list','download','outlined'):'')+(c.catalog_manage?actions('Tambah Barang','mm-new'):'');
+  return `${pageHead('Daftar Merchandise','Katalog, harga, serta stok display dan gudang barang Bidang Bisnis.',head)}
     <div class="toolbar mm-toolbar"><label class="field"><span>Cari barang</span><input data-mm-search placeholder="Nama barang atau SKU" value="${esc(M.query)}"></label>${ownerFilter}</div>
     <section class="card">${table(['Barang','Harga jual',...(c.costs?[withUmkm?'Harga beli / UMKM':'Harga beli']:[]),'Display','Gudang','Total','Status','Tindakan'],rows,'Barang tidak ditemukan.')}</section>`;
 }
@@ -172,9 +178,18 @@ export const STOCK_KIND_LABELS={INITIAL:'Stok awal',IN:'Barang masuk',ADJUST:'Ko
 // Keterangan mutasi dengan tanggungan koreksi barang UMKM.
 export const movementNote=m=>(m.reason||'')+(m.umkm_loss_borne_by==='BP'?' · selisih ditanggung BP':m.umkm_loss_borne_by==='UMKM'?' · selisih tidak ditanggung BP':'');
 export const locationLabel=value=>value==='GUDANG'?'Gudang':'Display';
+// Peringatan bila riwayat yang terambil belum tentu mencakup seluruh periode.
+function stockWindowNotice(){
+  const meta=M.stockMeta;
+  if(!meta)return '';
+  if(!meta.served)return `<div class="notice warning">${icon('incident')}<div><strong>Riwayat mungkin belum lengkap</strong><p>Gateway yang aktif belum menyaring riwayat per periode, jadi daftar ini diambil dari ${number(meta.fetched)} mutasi terbaru lalu disaring di perangkat ini. Mutasi yang lebih lama tidak ikut tampil maupun terekspor.</p></div></div>`;
+  if(meta.limit&&meta.fetched>=meta.limit)return `<div class="notice warning">${icon('incident')}<div><strong>Riwayat terpotong pada batas ${number(meta.limit)} baris</strong><p>Mutasi sejak ${esc(formatDate(M.from))} melebihi batas satu permintaan, sehingga mutasi paling lama tidak ikut terambil. Persempit periode supaya riwayat dan ekspornya lengkap.</p></div></div>`;
+  return '';
+}
 function stock(){
   const rows=M.movements.map(r=>`<tr><td class="nowrap">${formatDate(r.created_at)}</td><td>${esc(r.product_name)}<small class="muted pg-block">${esc(r.sku)}${r.umkm_partner_id?` · UMKM ${esc(r.umkm_partner_name)}`:''}</small></td><td>${esc(STOCK_KIND_LABELS[r.kind]||r.kind)}</td><td>${esc(locationLabel(r.location))}</td><td class="mm-num">${r.quantity_delta>0?'+':''}${number(r.quantity_delta)}</td><td class="mm-num">${number(r.balance_after)}</td><td>${esc(movementNote(r))}</td><td>${esc(r.actor_name||'')}</td></tr>`);
-  return `${pageHead('Riwayat Stok','Semua stok awal, barang masuk, pindah stok, penjualan, takeout barang UMKM, dan koreksi tercatat per lokasi. Saldo adalah sisa di lokasi itu.')}${table(['Waktu','Barang','Jenis','Lokasi','Perubahan','Saldo','Alasan','Petugas'],rows,'Belum ada mutasi stok.')}`;
+  const head=allowed('merchandise.reports.export')?button('Ekspor Riwayat Stok','mm-export-stock','download','outlined'):'';
+  return `${pageHead('Riwayat Stok','Semua stok awal, barang masuk, pindah stok, penjualan, takeout barang UMKM, dan koreksi tercatat per lokasi. Saldo adalah sisa di lokasi itu.',head)}${filterPeriod()}${stockWindowNotice()}${table(['Waktu','Barang','Jenis','Lokasi','Perubahan','Saldo','Alasan','Petugas'],rows,'Belum ada mutasi stok pada periode ini.')}`;
 }
 function umkmReportSection(rows,canCost){
   if(!rows.length)return '';
@@ -224,7 +239,14 @@ export async function loadMerchandisePage(route){
     M.products=products.items;M.umkm={partners:partners.items,docs:docs.items};return umkmPage();
   }
   if(route==='merchandise-sales'){M.sales=(await api(`merchandise/sales?from=${M.from}&to=${M.to}`)).items;return sales();}
-  if(route==='merchandise-stock'){M.movements=(await api('merchandise/stock')).items;return stock();}
+  if(route==='merchandise-stock'){
+    // Gateway menyaring batas bawah (00.00 WITA tanggal awal); batas atas disaring di sini.
+    const data=await api(`merchandise/stock?from=${M.from}`);
+    const items=data.items||[];
+    M.movements=stockWindow(items,M.from,M.to);
+    M.stockMeta={served:data.from||null,limit:Number(data.limit)||0,fetched:items.length};
+    return stock();
+  }
   if(route==='merchandise-reports'){M.report=await api(`merchandise/reports?from=${M.from}&to=${M.to}`);return reports();}
   return '';
 }
@@ -441,6 +463,109 @@ export function detailWorkbookSheets(r,canCost){
     {name:'Mutasi Stok',columns:[{key:'date',header:'Waktu',kind:'datetime'},{key:'sku',header:'SKU'},{key:'name',header:'Barang'},...(withUmkm?[{key:'owner',header:'Pemilik'}]:[]),{key:'kind',header:'Jenis'},{key:'location',header:'Lokasi'},{key:'delta',header:'Perubahan',kind:'number'},{key:'balance',header:'Saldo akhir lokasi',kind:'number'},{key:'reason',header:'Alasan'}],
       rows:r.movements.map(m=>({date:m.created_at,sku:m.sku,name:m.product_name,...(withUmkm?{owner:owner(m)}:{}),kind:STOCK_KIND_LABELS[m.kind]||m.kind,location:locationLabel(m.location),delta:m.quantity_delta,balance:m.balance_after,reason:withUmkm?movementNote(m):m.reason}))}
   ];
+}
+// Jendela periode untuk Riwayat Stok (WITA). Batas bawah sudah disaring gateway lewat
+// ?from; batas atas disaring di sini, sekaligus menjaga hasil tetap benar bila gateway
+// yang aktif belum mengenal parameter itu.
+export function stockWindow(items,from,to){
+  const start=Date.parse(from+'T00:00:00.000+08:00'),end=Date.parse(to+'T23:59:59.999+08:00');
+  if(!Number.isFinite(start)||!Number.isFinite(end))return items||[];
+  return (items||[]).filter(m=>{
+    const at=Date.parse(m.created_at);
+    return !Number.isFinite(at)||(at>=start&&at<=end);
+  });
+}
+// Catatan stok per barang di Ekspor Daftar Stok, mengikuti peringatan di Beranda.
+export function stockFlag(p){
+  if(!counted(p.stock_qty))return 'Stok awal belum dicatat';
+  const notes=[];
+  if(!isUmkm(p)&&!counted(p.warehouse_qty))notes.push('Stok gudang belum dihitung');
+  if(totalStock(p)<=LOW_STOCK_LIMIT)notes.push(`Stok ${LOW_STOCK_LIMIT} atau kurang`);
+  if(Number(p.stock_qty)<=LOW_STOCK_LIMIT&&Number(p.warehouse_qty??0)>0)notes.push('Display perlu diisi');
+  return notes.join(' · ');
+}
+const NOTE_COLUMNS=[{key:'label',header:'Keterangan',width:30},{key:'value',header:'Isi',width:72}];
+// Ekspor Daftar Stok: posisi stok saat file dibuat, satu baris per barang. Kolom pemilik
+// hanya muncul bila ada barang UMKM; harga beli dan nilai stok mengikuti hak akses.
+export function stockListSheets(products,{canCost=false,query='',owner='',today=''}={}){
+  const list=products||[],withUmkm=list.some(isUmkm);
+  const ownerOf=p=>isUmkm(p)?'UMKM '+(p.umkm_partner_name||''):'BP';
+  const stockValue=p=>counted(p.stock_qty)&&Number.isFinite(Number(p.buy_price))?totalStock(p)*Number(p.buy_price):null;
+  const columns=[
+    {key:'sku',header:'SKU'},{key:'name',header:'Nama barang',width:34},
+    ...(withUmkm?[{key:'owner',header:'Pemilik'}]:[]),
+    {key:'sell',header:'Harga jual',kind:'number'},
+    ...(canCost?[{key:'cost',header:withUmkm?'Harga beli / harga UMKM':'Harga beli',kind:'number'}]:[]),
+    {key:'display',header:'Stok display',kind:'number'},{key:'warehouse',header:'Stok gudang',kind:'number'},
+    {key:'total',header:'Total stok',kind:'number'},
+    ...(canCost?[{key:'value',header:'Nilai stok',kind:'number'}]:[]),
+    {key:'status',header:'Status'},{key:'note',header:'Catatan stok',width:30}
+  ];
+  const rows=list.map(p=>({
+    sku:p.sku,name:p.name,...(withUmkm?{owner:ownerOf(p)}:{}),sell:p.sell_price,
+    ...(canCost?{cost:p.buy_price??null}:{}),
+    display:counted(p.stock_qty)?Number(p.stock_qty):null,
+    warehouse:counted(p.warehouse_qty)?Number(p.warehouse_qty):null,
+    total:counted(p.stock_qty)?totalStock(p):null,
+    ...(canCost?{value:stockValue(p)}:{}),
+    status:p.is_active?'Aktif':'Nonaktif',note:stockFlag(p)
+  }));
+  const uncounted=list.filter(p=>!counted(p.stock_qty)).length;
+  const notes=[
+    {label:'Tanggal ekspor',value:today||'—'},
+    {label:'Isi',value:'Posisi stok saat file dibuat, bukan rekap periode. Rekap bulanan ada di Laporan → Ekspor Stok Bulanan.'},
+    {label:'Jumlah barang',value:String(list.length)},
+    {label:'Filter nama atau SKU',value:query||'Tanpa filter'},
+    {label:'Pemilik barang',value:owner||'Semua barang'},
+    {label:'Belum dicatat stok awalnya',value:String(uncounted)+' barang'},
+    {label:'Harga beli dan nilai stok',value:canCost?'Ditampilkan':'Tidak ditampilkan, mengikuti hak akses pengekspor'}
+  ];
+  return [{name:'Stok Barang',columns,rows},{name:'Keterangan',columns:NOTE_COLUMNS,rows:notes}];
+}
+// Ekspor Riwayat Stok: mutasi pada periode terpilih, urutan sama dengan layar (terbaru dulu).
+export function stockMovementSheets(movements,{from='',to='',meta=null,today=''}={}){
+  const list=movements||[],withUmkm=list.some(isUmkm);
+  const ownerOf=m=>isUmkm(m)?'UMKM '+(m.umkm_partner_name||''):'BP';
+  const columns=[
+    {key:'time',header:'Waktu',kind:'datetime'},{key:'sku',header:'SKU'},{key:'name',header:'Nama barang',width:34},
+    ...(withUmkm?[{key:'owner',header:'Pemilik'}]:[]),
+    {key:'kind',header:'Jenis'},{key:'location',header:'Lokasi'},
+    {key:'delta',header:'Perubahan',kind:'number'},{key:'balance',header:'Saldo akhir lokasi',kind:'number'},
+    {key:'reason',header:'Alasan',width:36},{key:'actor',header:'Petugas'}
+  ];
+  const rows=list.map(m=>({
+    time:m.created_at,sku:m.sku,name:m.product_name,...(withUmkm?{owner:ownerOf(m)}:{}),
+    kind:STOCK_KIND_LABELS[m.kind]||m.kind,location:locationLabel(m.location),
+    delta:m.quantity_delta,balance:m.balance_after,reason:movementNote(m),actor:m.actor_name||''
+  }));
+  const incomplete=Boolean(meta)&&(!meta.served||Boolean(meta.limit&&meta.fetched>=meta.limit));
+  const notes=[
+    {label:'Periode',value:from&&to?`${from} sampai ${to}`:'—'},
+    {label:'Tanggal ekspor',value:today||'—'},
+    {label:'Jumlah mutasi',value:String(list.length)},
+    {label:'Isi',value:'Semua perubahan stok per lokasi: stok awal, barang masuk, pindah stok, penjualan, takeout barang UMKM, dan koreksi. Saldo adalah sisa di lokasi itu sesudah mutasi.'},
+    {label:'Kelengkapan',value:incomplete?'Belum tentu lengkap: riwayat periode ini melebihi batas satu permintaan. Persempit periode lalu ekspor lagi.':'Lengkap untuk periode di atas.'}
+  ];
+  return [{name:'Mutasi Stok',columns,rows},{name:'Keterangan',columns:NOTE_COLUMNS,rows:notes}];
+}
+const OWNER_LABELS={ALL:'Semua barang',BP:'Milik BP',UMKM:'Barang UMKM (titipan)'};
+async function exportStockList(){
+  if(!allowed('merchandise.reports.export'))return;
+  const list=visibleProducts();
+  if(!list.length)throw new Error('Tidak ada barang untuk diekspor.');
+  const day=localToday();
+  const workbook=createXlsx(stockListSheets(list,{canCost:allowed('merchandise.catalog.costs'),query:M.query,owner:OWNER_LABELS[M.owner]||'',today:day}));
+  await post('merchandise/reports/export',{period:day,format:'STOCK_LIST'});
+  saveBlob(workbook,`stok-merchandise-${day}.xlsx`);
+  toast(`Daftar stok ${list.length} barang siap diunduh.`);
+}
+async function exportStockMovements(){
+  if(!allowed('merchandise.reports.export'))return;
+  if(!M.movements.length)throw new Error('Tidak ada mutasi stok pada periode ini.');
+  const workbook=createXlsx(stockMovementSheets(M.movements,{from:M.from,to:M.to,meta:M.stockMeta,today:localToday()}));
+  await post('merchandise/reports/export',{period:`${M.from}/${M.to}`,format:'STOCK_MOVEMENTS'});
+  saveBlob(workbook,`mutasi-stok-merchandise-${M.from}-${M.to}.xlsx`);
+  toast(`Riwayat ${M.movements.length} mutasi stok siap diunduh.`);
 }
 async function exportReport(){
   if(!allowed('merchandise.reports.export'))return;
@@ -672,6 +797,8 @@ export function bindMerchandisePage(){
       if(action==='mm-low-stock')await showLowStock();
       if(action==='mm-display-refill')await showDisplayRefill();
       if(action==='mm-export')await exportReport();
+      if(action==='mm-export-stock-list')await exportStockList();
+      if(action==='mm-export-stock')await exportStockMovements();
       if(action==='mm-export-monthly')await exportMonthlyReport();
       if(action==='mm-export-sales-monthly')await exportSalesMonthlyReport();
       if(action==='mm-umkm-receive')await receiveForm();
