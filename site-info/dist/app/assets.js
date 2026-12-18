@@ -2,6 +2,7 @@ import {permitted,post,patch,uploadFile} from './api.js';
 import {dialog,esc,formatDate,formDialog,icon,number,toast} from './ui.js';
 import {encodeQR} from './vendor/qr.js';
 import {action,changed,col,display,downloadExcel,filterForm,heading,holderBlank,holderKey,href,input,inputTime,latestFirst,link,money,monthNow,navigate,opts,orderSelect,pager,pill,printPreview,read,section,select,stat,table,textarea,today} from './asset-ui.js';
+import {barcodeReportPage,barcodeReportAction} from './asset-barcode-reports.js';
 import {stockPage,stockAction} from './asset-stock.js';
 import {financePage,financeAction,financialTable} from './asset-finance.js';
 
@@ -15,7 +16,7 @@ const areaMenu=(prefix,pemda)=>[
 ];
 export const assetNavGroups=[
   ['Aset · Inventory',[['assets','Beranda','dashboard','assets:any'],['asset-reports','Laporan','chart','assets.reports.read']]],
-  ['Asset',areaMenu('asset',false)],['Aset Pemda',areaMenu('pemda',true)],
+  ['Asset',[...areaMenu('asset',false).slice(0,1),['asset-barcode-reports','Hilang Barcode','tag','assets.events.read'],...areaMenu('asset',false).slice(1)]],['Aset Pemda',areaMenu('pemda',true)],
   ['Inventory',[['inventory-list','Daftar Inventory','package','inventory.items.read'],['inventory-movements','Mutasi','log','inventory.stock.read'],['inventory-recap','Rekap Mutasi','chart','inventory.reports.read'],['inventory-categories','Kategori','category','inventory.items.manage'],['inventory-groups','Group','folder','inventory.items.manage']]],
   ['Pengaturan',[['asset-locations','Lokasi','location','assets.registry.manage']]]
 ];
@@ -40,15 +41,17 @@ const detailLink=(ctx,id)=>link('Lihat Detail',assetPrefix(ctx,ctx.rows?.find(r=
 let latest,sequence=0;
 
 async function dashboard(ctx) {
-  const [register,low,finance,recent,stock]=await Promise.all([
+  const [register,low,finance,recent,stock,barcodeReports]=await Promise.all([
     regRead()?read('assets/overview'):null,
     permitted('inventory.items.read')?read('inventory/items',{low:1,limit:5}):null,
     permitted('assets.reports.read')?read('assets/reports',{month:monthNow()}):null,
     permitted('assets.events.read')?read('assets/events',{page_size:5}):null,
-    permitted('inventory.stock.read')?read('inventory/movements',{limit:5}):null
+    permitted('inventory.stock.read')?read('inventory/movements',{limit:5}):null,
+    permitted('assets.events.read')?read('assets/barcode-reports',{status:'OPEN',page_size:1}).catch(()=>null):null
   ]);
   const cards=[];
   if(register)cards.push(stat('Aset reguler',number(register.regular),'package','asset-list'),stat('Aset Pemda',number(register.pemda),'building','pemda-list'),stat('Belum dicek 12 bulan',number(register.overdue),'clock','asset-list',{overdue:1,scope:'all'}),stat('Aset rusak',number(register.damaged),'incident','asset-list',{damaged:1,scope:'all'}));
+  if(barcodeReports)cards.push(stat('Hilang Barcode · Menunggu',number(barcodeReports.open_count),'tag','asset-barcode-reports'));
   if(low)cards.push(stat('Stok menipis',number(low.total),'inbox','inventory-list',{low:1}));
   if(register?.return_due)cards.push(stat('Perlu pengembalian',number(register.return_due),'usercheck','asset-list',{return_due:1,scope:'all'}));
   return heading('Beranda Aset','',regRead()?link('Pengecekan Asset','asset-scan',{},'search','primary'):'')+
@@ -117,7 +120,7 @@ async function detailPage(ctx) {
     (data?section('History',eventTable(ctx,ctx.events),link('Semua riwayat',ctx.prefix+'-history',{asset_id:asset.id},'arrow','text')):'');
 }
 function scanPage(ctx) {
-  return `<div class="asset-scan">${heading(assetTitles[ctx.route],'Pindai label atau masukkan kode untuk membuka informasi aset.')}<form data-scan class="card"><label class="field"><span>Kode / barcode aset</span><input name="code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Kode aset atau isi QR" maxlength="2048" required></label><div class="actions"><button class="button primary" type="submit">${icon('search')} Cari</button>${action('Kamera','camera','','camera')}</div><p class="form-note">Scanner USB/Bluetooth dapat langsung digunakan. Tekan Enter setelah memasukkan kode.</p></form></div><div data-scan-result aria-live="polite"></div>`;
+  return `<div class="asset-scan">${heading(assetTitles[ctx.route],'Pindai label atau masukkan kode untuk membuka informasi aset.')}<form data-scan class="card"><label class="field"><span>Kode / barcode aset</span><input name="code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Kode aset atau isi QR" maxlength="2048" required></label><div class="actions"><button class="button primary" type="submit">${icon('search')} Cari</button>${action('Kamera','camera','','camera')}${eventWrite()&&permitted('assets.events.read')?link('Hilang Barcode','asset-barcode-reports',{},'tag'):''}</div><p class="form-note">Scanner USB/Bluetooth dapat langsung digunakan. Tekan Enter setelah memasukkan kode.</p></form></div><div data-scan-result aria-live="polite"></div>`;
 }
 async function runScan(ctx,form) {
   const panel=form.closest('.asset-workspace').querySelector('[data-scan-result]'),code=form.elements.code.value.trim();
@@ -155,6 +158,7 @@ export async function loadAssetsPage(route='assets') {
   let content;
   if(route==='assets')content=await dashboard(ctx);
   else if(route.startsWith('inventory-'))content=await stockPage(ctx);
+  else if(route==='asset-barcode-reports')content=await barcodeReportPage(ctx);
   else if(route==='asset-reports'||route.endsWith('-depreciation'))content=await financePage(ctx);
   else if(route.endsWith('-list'))content=params.id?await detailPage(ctx):await registerPage(ctx);
   else if(route.endsWith('-scan'))content=scanPage(ctx);
@@ -374,6 +378,7 @@ export function bindAssetsPage(main=document) {
     const type=button.dataset.asAction,id=button.dataset.id,asset=ctx.rows?.find(r=>r.id===id);button.disabled=true;
     try{
       if(ctx.route.startsWith('inventory-'))await stockAction(ctx,type,id);
+      else if(type.startsWith('barcode-'))await barcodeReportAction(ctx,type,id);
       else if(type.startsWith('finance-'))await financeAction(ctx,type,id);
       else if(type==='camera')await camera(scan);
       else if(type==='asset-new'||type==='asset-edit')await assetForm(ctx,asset);

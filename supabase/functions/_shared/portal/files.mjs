@@ -9,8 +9,11 @@ import {purchaseFileAllowed} from './purchasing.mjs';
 import {archiveFileLinked} from './archive-files.mjs';
 const attachments = [['briefing_files', 'briefing_id', 'briefing'], ['employee_files', 'employee_id', 'employee'], ['employee_contracts', 'employee_id', 'contract'], ['document_versions', 'document_id', 'document'], ['training_materials', 'training_event_id', 'material'], ['participant_certificates', 'training_participant_id', 'certificate'], ['logbook_files', 'logbook_entry_id', 'logbook'], ['incident_files', 'incident_id', 'incident'], ['announcement_files', 'announcement_id', 'announcement'], ['purchase_attachments', 'request_id', 'purchase'], ['coaching_files', 'coaching_session_id', 'coaching']];
 export async function assetFileLinked(db, id) {
-  const present = db.prepare ? await one(db, "SELECT 1 AS ready FROM sqlite_master WHERE type='table' AND name='asset_event_files'") : await one(db, "SELECT 1 AS ready FROM pg_catalog.pg_tables WHERE schemaname='portal' AND tablename='asset_event_files'");
-  return Boolean(present && await one(db, 'SELECT 1 AS linked FROM asset_event_files WHERE file_id=?', id));
+  for (const table of ['asset_event_files', 'asset_barcode_reports']) {
+    const present = db.prepare ? await one(db, "SELECT 1 AS ready FROM sqlite_master WHERE type='table' AND name=?", table) : await one(db, "SELECT 1 AS ready FROM pg_catalog.pg_tables WHERE schemaname='portal' AND tablename=?", table);
+    if (present && await one(db, `SELECT 1 AS linked FROM ${table} WHERE file_id=?`, id)) return true;
+  }
+  return false;
 }
 export async function claimFile(db, user, id) {
   const f = await get(db, 'files', id);

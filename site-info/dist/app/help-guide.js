@@ -15,6 +15,7 @@ export const ROUTE_HELP={
   assets:'<strong>Beranda Aset</strong> — pilih Asset untuk barang BP dan Aset Pemda untuk barang milik pemerintah daerah.',
   'asset-scan':'<strong>Pengecekan Asset</strong> — pindai label dengan scanner dan tekan Enter, atau buka Kamera di HP. Periksa nama dan kode sebelum menambah riwayat.',
   'pemda-scan':'<strong>Pengecekan Aset Pemda</strong> — pindai label Pemda untuk melihat unit yang sesuai.',
+  'asset-barcode-reports':'<strong>Hilang Barcode</strong> — laporkan barang tanpa label dengan foto, deskripsi, tempat dan nama pengguna (opsional). Pengelola Aset menindaklanjuti dan menandai laporan selesai.',
   'asset-list':'<strong>Daftar Aset</strong> — cari kode atau nama, periksa lokasi dan pemegang, atau pilih unit yang akan dicetak labelnya.',
   'asset-history':'<strong>History</strong> — catat pengecekan, penyerahan dan pengembalian. Laporan hilang dan penghapusan diteruskan kepada pengelola.',
   'inventory-movements':'<strong>Mutasi</strong> — pilih barang, arah mutasi dan jumlah, lalu periksa saldo sebelum menyimpan.',

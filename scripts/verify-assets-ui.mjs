@@ -193,6 +193,37 @@ try {
   assert(await mobile.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth),'Lebar tabel urutan terakhir diinput melampaui layar HP.');
   if(process.env.ASSET_UI_SHOTS)await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-aset.png',fullPage:true});
   await go(mobile,'asset-scan');
+  // Petugas menemukan barang tanpa label ketika sedang inventarisasi dari HP.
+  await mobile.locator('#main').getByRole('link',{name:'Hilang Barcode'}).click();
+  await mobile.locator('[data-asset-page="asset-barcode-reports"][data-bound]').waitFor();
+  await mobile.getByRole('button',{name:'Laporkan barang'}).click();
+  const finding=mobile.locator('dialog[open]');
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=','base64');
+  await finding.locator('[name=photo]').setInputFiles({name:'barang.png',mimeType:'image/png',buffer:png});
+  await finding.locator('[data-photo-preview]').waitFor();
+  await finding.locator('[name=description]').fill('Kursi tanpa label');
+  await finding.locator('[name=location]').fill('Ruang inventaris');
+  await finding.getByRole('button',{name:'Kirim laporan'}).click();
+  await finding.waitFor({state:'detached'});
+  await mobile.getByText('Kursi tanpa label',{exact:true}).waitFor();
+  await mobile.getByRole('button',{name:'Lihat laporan'}).click();
+  await finding.locator('[data-report-photo]').waitFor();
+  assert.equal(await finding.getByRole('button',{name:'Tandai selesai'}).count(),0);
+  assert(await finding.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Dialog laporan melampaui layar HP.');
+  await finding.getByRole('button',{name:'Tutup'}).click();
+  await go(manager,'assets');
+  await manager.getByText('Hilang Barcode · Menunggu',{exact:true}).waitFor();
+  await go(manager,'asset-barcode-reports');
+  await manager.getByRole('button',{name:'Lihat laporan'}).click();
+  await dialog.locator('[data-report-photo]').waitFor();
+  await dialog.getByRole('button',{name:'Tandai selesai'}).click();
+  await dialog.locator('[name=resolution_note]').fill('Barcode sudah dicetak ulang');
+  await submit('Tandai selesai');
+  await manager.getByLabel('Status',{exact:true}).selectOption('RESOLVED');
+  await manager.getByRole('button',{name:'Terapkan'}).click();
+  await manager.getByText('Kursi tanpa label',{exact:true}).waitFor();
+  assert.equal(one(db,'SELECT status FROM asset_barcode_reports').status,'RESOLVED');
+  await go(mobile,'asset-scan');
   // Feed an actual QR into a synthetic local camera stream; exercise the same decoder used by phones.
   await mobile.evaluate(async image=>{
     const canvas=document.createElement('canvas');canvas.width=360;canvas.height=360;

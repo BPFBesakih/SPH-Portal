@@ -82,6 +82,30 @@ try{
   console.log('PASS rute snapshot distribusi, QR lama dan akses tiga peran');
 
   const manager=await account('asset-manager','ASET_PENGELOLA');
+  // New feature uses the same deploy snapshot, private attachment checks and all migrations.
+  const barcodePath='assets/barcode-reports',photoBytes=Buffer.from([255,216,255,217]);
+  const photo=await insert(db,'files',{storage_key:randomUUID(),original_name:'barang.jpg',mime_type:'image/jpeg',size_bytes:photoBytes.length,checksum:createHash('sha256').update(photoBytes).digest('hex'),status:'AVAILABLE',uploaded_by:officer.id});
+  const beforeAsset=await one(db,"SELECT status,row_version FROM assets WHERE id='asset-1'");
+  const barcodeBody={description:'Kursi hitam',location:'Sekretariat',holder_name:'',file_id:photo.id};
+  const filed=(await route(officer,barcodePath,'','POST',barcodeBody)).report;
+  assert.equal(filed.status,'OPEN');
+  assert.equal((await route(officer,barcodePath,'','POST',barcodeBody)).report.id,filed.id);
+  assert.equal((await route(manager,barcodePath,'q=sekretariat')).rows[0].reporter_name,officer.username);
+  await assert.rejects(route(warehouse,barcodePath),e=>e.status===403);
+  await assert.rejects(route(officer,barcodePath+'/'+filed.id+'/resolve','','POST',{row_version:1,resolution_note:'Selesai'}),e=>e.status===403);
+  db.storage={get:async(key,module)=>{assert.equal(key,photo.storage_key);assert.equal(module,'aset');return photoBytes;},claim:()=>{}};
+  assert.equal((await route(manager,'files/'+photo.id,'inline=1')).data,photoBytes.toString('base64'));
+  await assert.rejects(route(warehouse,'files/'+photo.id,'inline=1'),e=>e.status===403);
+  const closed=(await route(manager,barcodePath+'/'+filed.id+'/resolve','','POST',{row_version:1,resolution_note:'Label dipasang'})).report;
+  assert.equal(closed.status,'RESOLVED');
+  assert.equal((await route(manager,barcodePath)).open_count,0);
+  assert.equal((await route(manager,barcodePath,'status=RESOLVED')).rows[0].resolver_name,manager.username);
+  assert.deepEqual(await one(db,"SELECT status,row_version FROM assets WHERE id='asset-1'"),beforeAsset);
+  assert.equal((await one(db,"SELECT relrowsecurity FROM pg_class WHERE oid='asset_barcode_reports'::regclass")).relrowsecurity,true);
+  assert.equal((await one(db,"SELECT has_table_privilege('authenticated','asset_barcode_reports','SELECT') AS allowed")).allowed,false);
+  delete db.storage;
+  console.log('PASS Hilang Barcode: snapshot PostgreSQL, laporan terpisah, akses foto privat, tindak lanjut, RLS');
+
   const close=month=>route(finance,'assets/depreciation/close','','POST',{month});
   const report=month=>route(finance,'assets/reports','month='+month);
   const pending=event_date=>insert(db,'asset_events',{asset_id:'asset-1',kind:'Hilang',event_date,decision:'PENDING',recorded_by:officer.id});

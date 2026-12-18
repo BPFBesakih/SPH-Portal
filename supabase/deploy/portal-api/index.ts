@@ -3142,8 +3142,11 @@ async function purchasingPendingCount(db, user) {
 }
 var attachments = [["briefing_files", "briefing_id", "briefing"], ["employee_files", "employee_id", "employee"], ["employee_contracts", "employee_id", "contract"], ["document_versions", "document_id", "document"], ["training_materials", "training_event_id", "material"], ["participant_certificates", "training_participant_id", "certificate"], ["logbook_files", "logbook_entry_id", "logbook"], ["incident_files", "incident_id", "incident"], ["announcement_files", "announcement_id", "announcement"], ["purchase_attachments", "request_id", "purchase"], ["coaching_files", "coaching_session_id", "coaching"]];
 async function assetFileLinked(db,id) {
-  const present = await one(db,"SELECT to_regclass('portal.asset_event_files') AS table_name");
-  return present?.table_name && await one(db,"SELECT 1 FROM asset_event_files WHERE file_id=?",id);
+  for(const table of ["asset_event_files","asset_barcode_reports"]){
+    const present=await one(db,"SELECT to_regclass(?) AS table_name","portal."+table);
+    if(present?.table_name && await one(db,`SELECT 1 FROM ${table} WHERE file_id=?`,id))return true;
+  }
+  return false;
 }
 async function claimFile(db, user, id) {
   assert(!await assetFileLinked(db,id),"Berkas sudah terhubung ke riwayat aset.",422);
@@ -14241,9 +14244,94 @@ async function assetLabels(db, user, ids) {
     rows: selected.map(id => byId.get(id))
   };
 }
+const barcodeReportTable = 'asset_barcode_reports';
+async function barcodeReportList(db, q) {
+  const {page, page_size} = pageSettings(q), status = q.get('status') || 'OPEN';
+  const where = [], args = [];
+  if (status !== 'ALL') {
+    where.push('r.status=?');
+    args.push(enumValue(status, ['OPEN', 'RESOLVED'], 'Status laporan'));
+  }
+  const search = q.get('q')?.trim();
+  if (search) {
+    const pattern = '%' + text(search, 'Pencarian', 200).toLowerCase() + '%';
+    where.push("(lower(r.description) LIKE ? OR lower(r.location) LIKE ? OR lower(coalesce(r.holder_name,'')) LIKE ?)");
+    args.push(pattern, pattern, pattern);
+  }
+  const filter = where.length ? ' WHERE ' + where.join(' AND ') : '';
+  const total = Number((await one(db, 'SELECT count(*) n FROM asset_barcode_reports r' + filter, ...args)).n);
+  const open_count = Number((await one(db, "SELECT count(*) n FROM asset_barcode_reports WHERE status='OPEN'")).n);
+  const rows = await all(db, `SELECT r.*,coalesce(e.full_name,u.username) reporter_name,coalesce(re.full_name,ru.username) resolver_name
+  FROM asset_barcode_reports r JOIN users u ON u.id=r.reported_by LEFT JOIN employees e ON e.id=u.employee_id
+  LEFT JOIN users ru ON ru.id=r.resolved_by LEFT JOIN employees re ON re.id=ru.employee_id` + filter + ' ORDER BY r.created_at DESC,r.id DESC LIMIT ? OFFSET ?', ...args, page_size, (page - 1) * page_size);
+  return {
+    rows,
+    total,
+    open_count
+  };
+}
+async function barcodeReportCreate(db, user, b) {
+  const fields = {
+    description: text(b.description, 'Deskripsi nama barang', 500),
+    location: text(b.location, 'Tempat', 200),
+    holder_name: optionalText(typeof b.holder_name === 'string' ? b.holder_name.trim() : b.holder_name, 'Nama pengguna', 200),
+    file_id: text(b.file_id, 'Foto barang', 100)
+  };
+  const previous = await one(db, 'SELECT * FROM asset_barcode_reports WHERE file_id=?', fields.file_id);
+  if (previous) {
+    assert(previous.reported_by === user.id, 'Foto sudah digunakan.', 403);
+    assert(Object.keys(fields).every(k => previous[k] === fields[k]), 'Foto sudah digunakan untuk laporan lain.', 409);
+    return {
+      report: previous
+    };
+  }
+  const photo = await claimFile(db, user, fields.file_id);
+  assert(['image/jpeg', 'image/png'].includes(photo.mime_type), 'Foto wajib berupa JPEG atau PNG.');
+  db.storage?.claim(photo.storage_key);
+  const report = await insert(db, barcodeReportTable, {
+    ...fields,
+    status: 'OPEN',
+    reported_by: user.id
+  });
+  await audit(db, user, 'CREATE', barcodeReportTable, report.id);
+  return {
+    report
+  };
+}
+async function barcodeReportResolve(db, user, id, b) {
+  const report = await get(db, barcodeReportTable, id);
+  assert(report.status === 'OPEN', 'Laporan sudah diselesaikan.', 409);
+  const resolution_note = text(b.resolution_note, 'Catatan tindak lanjut', 1000);
+  const updated = await update(db, barcodeReportTable, id, b.row_version, {
+    status: 'RESOLVED',
+    resolution_note,
+    resolved_by: user.id,
+    resolved_at: now()
+  });
+  await audit(db, user, 'RESOLVE', barcodeReportTable, id, {}, resolution_note);
+  return {
+    report: updated
+  };
+}
 async function assetRoutes({db, user, p, method, body = {}, url}) {
   if (p[0] !== 'assets') return;
   const [, resource, id, action] = p, q = url.searchParams;
+  if (resource === 'barcode-reports') {
+    if (method === 'GET' && p.length === 2) {
+      await requireAsset(db, user, 'assets.events.read');
+      return await barcodeReportList(db, q);
+    }
+    if (method === 'POST' && p.length === 2) {
+      await requireAsset(db, user, 'assets.events.read');
+      await requireAsset(db, user, 'assets.events.record');
+      return await tx(db, async () => await barcodeReportCreate(db, user, body));
+    }
+    if (method === 'POST' && p.length === 4 && action === 'resolve') {
+      await requireAsset(db, user, 'assets.events.read');
+      await requireAsset(db, user, 'assets.events.approve');
+      return await tx(db, async () => await barcodeReportResolve(db, user, id, body));
+    }
+  }
   if (method === 'GET' && p.length === 2 && resource === 'masters') {
     await requireAsset(db, user, 'assets.registry.read');
     return await assetMasters(db, q.get('ownership'));
