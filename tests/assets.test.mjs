@@ -248,3 +248,32 @@ test('Hilang Barcode: laporan terpisah dari aset, foto privat, tindak lanjut han
  assert.equal(one(db,'SELECT count(*) n FROM asset_events').n,0);
  assert.equal(one(db,"SELECT count(*) n FROM audit_events WHERE object_type='asset_barcode_reports'").n,2);
 });
+
+test('Hasil inventarisasi memiliki empat pilihan dan kehilangan tetap melalui persetujuan',t=>{
+ const {db,manager,officer,call,body,location}=fixture(t);
+ const asset=call(manager,'POST','assets/register',{...body,quantity:1,location_id:location.id}).rows[0];
+ const detail=()=>call(officer,'GET','assets/register/'+asset.id).asset;
+ const list=result=>call(officer,'GET','assets/register',{}, {inspection_result:result}).rows;
+ const event=(kind,condition)=>call(officer,'POST','assets/events',{asset_id:asset.id,kind,condition,event_date:today(),row_version:detail().row_version}).event;
+ assert.equal(detail().pending_loss,0);
+ assert.equal(list('Baik').length,1);
+ event('Pengecekan','Rusak Ringan');assert.equal(detail().condition,'Rusak Ringan');assert.equal(list('Rusak Ringan').length,1);
+ event('Pengecekan','Rusak Berat');assert.equal(detail().condition,'Rusak Berat');assert.equal(list('Rusak Berat').length,1);
+ const prior=detail();
+ const pending=event('Hilang',null);
+ assert.equal(pending.decision,'PENDING');assert.equal(pending.condition,null);
+ assert.equal(detail().pending_loss,1);
+ assert.equal(call(officer,'GET','assets/scan',{}, {code:asset.code}).asset.pending_loss,1);
+ assert.deepEqual([detail().status,detail().condition,detail().location_id,detail().retired_on],[prior.status,prior.condition,prior.location_id,prior.retired_on]);
+ assert.equal(list('Hilang')[0].id,asset.id);assert.equal(list('Rusak Berat').length,0);
+ assert.equal(call(officer,'GET','assets/register',{}, {condition:'Rusak Berat'}).total,1); // filter kondisi fisik lama
+ const decide=(h,decision,reason)=>call(manager,'POST','assets/events/'+h.id+'/decision',{decision,reason,row_version:h.row_version});
+ assert.throws(()=>call(officer,'POST','assets/events/'+pending.id+'/decision',{decision:'APPROVED',row_version:pending.row_version}),{status:403});
+ decide(pending,'REJECTED','Barang ditemukan');
+ assert.equal(detail().pending_loss,0);assert.equal(list('Hilang').length,0);assert.equal(list('Rusak Berat').length,1);
+ const second=event('Hilang',null);
+ decide(second,'APPROVED');
+ assert.equal(detail().status,'Hilang');assert.equal(detail().pending_loss,0);assert.equal(list('Hilang').length,1);
+ assert.equal(detail().condition,'Rusak Berat'); // histori kondisi fisik tidak disamarkan.
+ assert.equal(get(db,'assets',asset.id).retired_on,today());
+});

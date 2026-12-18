@@ -106,6 +106,19 @@ try{
   delete db.storage;
   console.log('PASS Hilang Barcode: snapshot PostgreSQL, laporan terpisah, akses foto privat, tindak lanjut, RLS');
 
+  // Usulan kehilangan tidak mengubah register sebelum disetujui; filter menampilkan temuan merah.
+  const registered=(await route(officer,'assets/register/asset-1')).asset;
+  assert.equal(registered.pending_loss,0);
+  const lost=(await route(officer,'assets/events','','POST',{asset_id:registered.id,kind:'Hilang',condition:null,event_date:today(),row_version:registered.row_version})).event;
+  assert.equal(lost.decision,'PENDING');
+  assert.equal((await route(officer,'assets/register/asset-1')).asset.pending_loss,1);
+  assert.equal((await route(officer,'assets/register','inspection_result=Hilang')).rows[0].id,registered.id);
+  assert.equal((await route(officer,'assets/register','inspection_result=Baik')).total,0);
+  await route(manager,'assets/events/'+lost.id+'/decision','','POST',{decision:'REJECTED',reason:'Barang ditemukan',row_version:lost.row_version});
+  assert.equal((await route(officer,'assets/register/asset-1')).asset.pending_loss,0);
+  assert.equal((await route(officer,'assets/register','inspection_result=Hilang')).total,0);
+  await pg.query('DELETE FROM portal.asset_events WHERE id=$1',[lost.id]); // fixture only: keep historical sequence for later depreciation checks
+  console.log('PASS hasil inventarisasi, penanda kehilangan tertunda dan filter PostgreSQL');
   const close=month=>route(finance,'assets/depreciation/close','','POST',{month});
   const report=month=>route(finance,'assets/reports','month='+month);
   const pending=event_date=>insert(db,'asset_events',{asset_id:'asset-1',kind:'Hilang',event_date,decision:'PENDING',recorded_by:officer.id});

@@ -11,11 +11,14 @@ const assetFrom = ` FROM assets a
  JOIN asset_categories c ON c.id=a.category_id JOIN asset_subcategories s ON s.id=a.subcategory_id
  LEFT JOIN asset_locations l ON l.id=a.location_id LEFT JOIN employees e ON e.id=a.employee_id LEFT JOIN org_units u ON u.id=a.org_unit_id`;
 const assetInputAt = `CASE WHEN a.legacy_id IS NOT NULL AND a.created_at NOT LIKE '____-__-__T%' THEN NULL ELSE a.created_at END`;
+const pendingLoss = "EXISTS (SELECT 1 FROM asset_events loss WHERE loss.asset_id=a.id AND loss.kind='Hilang' AND loss.decision='PENDING')";
+const missingAsset = `(a.status='Hilang' OR ${pendingLoss})`;
 const assetFields = `a.id,a.ownership,a.code,a.barcode,a.name,a.category_id,c.name category_name,a.subcategory_id,s.name subcategory_name,
  a.acquired_on,a.life_months,a.source,a.location_id,coalesce(l.name,a.legacy_location) location_name,
  a.org_unit_id,coalesce(u.name,a.legacy_unit) unit_name,a.employee_id,coalesce(e.full_name,a.legacy_employee) employee_name,
  e.ended_on employee_ended_on,a.status,a.condition,a.last_checked_on,a.retired_on,a.notes,a.created_at,${assetInputAt} input_at,a.row_version,
- (SELECT count(*) FROM asset_events h WHERE h.asset_id=a.id) histories_count`;
+ (SELECT count(*) FROM asset_events h WHERE h.asset_id=a.id) histories_count,
+ CASE WHEN ${pendingLoss} THEN 1 ELSE 0 END pending_loss`;
 const masterTables = Object.freeze({
   categories: 'asset_categories',
   subcategories: 'asset_subcategories',
@@ -181,6 +184,13 @@ async function assetRegister(db, user, q) {
     if (q.get(key)) {
       where.push('a.' + key + '=?');
       args.push(text(q.get(key), 'Filter', 100));
+    }
+  }
+  if (q.get('inspection_result')) {
+    const result = enumValue(q.get('inspection_result'), [...conditions, 'Hilang'], 'Hasil inventarisasi');
+    if (result === 'Hilang') where.push(missingAsset); else {
+      where.push('NOT ' + missingAsset, 'a.condition=?');
+      args.push(result);
     }
   }
   if (q.get('q')) {
