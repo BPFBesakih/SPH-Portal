@@ -11,11 +11,14 @@ const assetFrom = ` FROM assets a
  JOIN asset_categories c ON c.id=a.category_id JOIN asset_subcategories s ON s.id=a.subcategory_id
  LEFT JOIN asset_locations l ON l.id=a.location_id LEFT JOIN employees e ON e.id=a.employee_id LEFT JOIN org_units u ON u.id=a.org_unit_id`;
 const assetInputAt = `CASE WHEN a.legacy_id IS NOT NULL AND a.created_at NOT LIKE '____-__-__T%' THEN NULL ELSE a.created_at END`;
+const pendingLoss = "EXISTS (SELECT 1 FROM asset_events loss WHERE loss.asset_id=a.id AND loss.kind='Hilang' AND loss.decision='PENDING')";
+const missingAsset = `(a.status='Hilang' OR ${pendingLoss})`;
 const assetFields = `a.id,a.ownership,a.code,a.barcode,a.name,a.category_id,c.name category_name,a.subcategory_id,s.name subcategory_name,
  a.acquired_on,a.life_months,a.source,a.location_id,coalesce(l.name,a.legacy_location) location_name,
  a.org_unit_id,coalesce(u.name,a.legacy_unit) unit_name,a.employee_id,coalesce(e.full_name,a.legacy_employee) employee_name,
  e.ended_on employee_ended_on,a.status,a.condition,a.last_checked_on,a.retired_on,a.notes,a.created_at,${assetInputAt} input_at,a.row_version,
- (SELECT count(*) FROM asset_events h WHERE h.asset_id=a.id) histories_count`;
+ (SELECT count(*) FROM asset_events h WHERE h.asset_id=a.id) histories_count,
+ CASE WHEN ${pendingLoss} THEN 1 ELSE 0 END pending_loss`;
 const masterTables = Object.freeze({
   categories: 'asset_categories',
   subcategories: 'asset_subcategories',
@@ -181,6 +184,13 @@ async function assetRegister(db, user, q) {
     if (q.get(key)) {
       where.push('a.' + key + '=?');
       args.push(text(q.get(key), 'Filter', 100));
+    }
+  }
+  if (q.get('inspection_result')) {
+    const result = enumValue(q.get('inspection_result'), [...conditions, 'Hilang'], 'Hasil inventarisasi');
+    if (result === 'Hilang') where.push(missingAsset); else {
+      where.push('NOT ' + missingAsset, 'a.condition=?');
+      args.push(result);
     }
   }
   if (q.get('q')) {
@@ -516,9 +526,94 @@ async function assetLabels(db, user, ids) {
     rows: selected.map(id => byId.get(id))
   };
 }
+const barcodeReportTable = 'asset_barcode_reports';
+async function barcodeReportList(db, q) {
+  const {page, page_size} = pageSettings(q), status = q.get('status') || 'OPEN';
+  const where = [], args = [];
+  if (status !== 'ALL') {
+    where.push('r.status=?');
+    args.push(enumValue(status, ['OPEN', 'RESOLVED'], 'Status laporan'));
+  }
+  const search = q.get('q')?.trim();
+  if (search) {
+    const pattern = '%' + text(search, 'Pencarian', 200).toLowerCase() + '%';
+    where.push("(lower(r.description) LIKE ? OR lower(r.location) LIKE ? OR lower(coalesce(r.holder_name,'')) LIKE ?)");
+    args.push(pattern, pattern, pattern);
+  }
+  const filter = where.length ? ' WHERE ' + where.join(' AND ') : '';
+  const total = Number((await one(db, 'SELECT count(*) n FROM asset_barcode_reports r' + filter, ...args)).n);
+  const open_count = Number((await one(db, "SELECT count(*) n FROM asset_barcode_reports WHERE status='OPEN'")).n);
+  const rows = await all(db, `SELECT r.*,coalesce(e.full_name,u.username) reporter_name,coalesce(re.full_name,ru.username) resolver_name
+  FROM asset_barcode_reports r JOIN users u ON u.id=r.reported_by LEFT JOIN employees e ON e.id=u.employee_id
+  LEFT JOIN users ru ON ru.id=r.resolved_by LEFT JOIN employees re ON re.id=ru.employee_id` + filter + ' ORDER BY r.created_at DESC,r.id DESC LIMIT ? OFFSET ?', ...args, page_size, (page - 1) * page_size);
+  return {
+    rows,
+    total,
+    open_count
+  };
+}
+async function barcodeReportCreate(db, user, b) {
+  const fields = {
+    description: text(b.description, 'Deskripsi nama barang', 500),
+    location: text(b.location, 'Tempat', 200),
+    holder_name: optionalText(typeof b.holder_name === 'string' ? b.holder_name.trim() : b.holder_name, 'Nama pengguna', 200),
+    file_id: text(b.file_id, 'Foto barang', 100)
+  };
+  const previous = await one(db, 'SELECT * FROM asset_barcode_reports WHERE file_id=?', fields.file_id);
+  if (previous) {
+    assert(previous.reported_by === user.id, 'Foto sudah digunakan.', 403);
+    assert(Object.keys(fields).every(k => previous[k] === fields[k]), 'Foto sudah digunakan untuk laporan lain.', 409);
+    return {
+      report: previous
+    };
+  }
+  const photo = await claimFile(db, user, fields.file_id);
+  assert(['image/jpeg', 'image/png'].includes(photo.mime_type), 'Foto wajib berupa JPEG atau PNG.');
+  db.storage?.claim(photo.storage_key);
+  const report = await insert(db, barcodeReportTable, {
+    ...fields,
+    status: 'OPEN',
+    reported_by: user.id
+  });
+  await audit(db, user, 'CREATE', barcodeReportTable, report.id);
+  return {
+    report
+  };
+}
+async function barcodeReportResolve(db, user, id, b) {
+  const report = await get(db, barcodeReportTable, id);
+  assert(report.status === 'OPEN', 'Laporan sudah diselesaikan.', 409);
+  const resolution_note = text(b.resolution_note, 'Catatan tindak lanjut', 1000);
+  const updated = await update(db, barcodeReportTable, id, b.row_version, {
+    status: 'RESOLVED',
+    resolution_note,
+    resolved_by: user.id,
+    resolved_at: now()
+  });
+  await audit(db, user, 'RESOLVE', barcodeReportTable, id, {}, resolution_note);
+  return {
+    report: updated
+  };
+}
 export async function assetRoutes({db, user, p, method, body = {}, url}) {
   if (p[0] !== 'assets') return;
   const [, resource, id, action] = p, q = url.searchParams;
+  if (resource === 'barcode-reports') {
+    if (method === 'GET' && p.length === 2) {
+      await requireAsset(db, user, 'assets.events.read');
+      return await barcodeReportList(db, q);
+    }
+    if (method === 'POST' && p.length === 2) {
+      await requireAsset(db, user, 'assets.events.read');
+      await requireAsset(db, user, 'assets.events.record');
+      return await tx(db, async () => await barcodeReportCreate(db, user, body));
+    }
+    if (method === 'POST' && p.length === 4 && action === 'resolve') {
+      await requireAsset(db, user, 'assets.events.read');
+      await requireAsset(db, user, 'assets.events.approve');
+      return await tx(db, async () => await barcodeReportResolve(db, user, id, body));
+    }
+  }
   if (method === 'GET' && p.length === 2 && resource === 'masters') {
     await requireAsset(db, user, 'assets.registry.read');
     return await assetMasters(db, q.get('ownership'));

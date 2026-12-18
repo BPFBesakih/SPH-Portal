@@ -307,3 +307,63 @@ penugasan akun. Di SQLite lokal, `seedPermissions` (migrasi versi 11) melakukan 
   `http://127.0.0.1:4627`. Akun fiktif `manager.bisnis`, `koordinator.bisnis`,
   `petugas.bisnis`, `pimpinan.bisnis`, password `Preview2026!`. Data di `data/pratinjau-bisnis/`
   (diabaikan Git), tanpa Supabase. Jalankan `npm run test:merchandise` untuk tes modul di Node.js 24.
+
+## Ekspor stok: Daftar Barang dan Stok Barang
+
+Melengkapi **Ekspor Stok Bulanan** di halaman Laporan, yang berformat resmi dan
+terikat satu bulan. Dua ekspor di bawah ini berformat tabel biasa: satu lembar data
+dan satu lembar **Keterangan** yang mencatat isi, filter, periode, dan hak akses saat
+file dibuat. Keduanya dibuat di browser lewat `public/xlsx-export.js`, tanpa pustaka
+luar, dan hanya berisi data yang sudah boleh dibaca pengguna itu.
+
+### Aturan
+
+- **Daftar Barang → Ekspor Daftar Stok** (`stok-merchandise-<tanggal>.xlsx`): posisi
+  stok saat file dibuat, satu baris per barang, **persis baris yang sedang tampil**
+  sesuai pencarian nama/SKU dan filter pemilik barang. Kolom: SKU, nama barang,
+  pemilik (hanya bila ada barang UMKM), harga jual, harga beli/harga UMKM, stok
+  display, stok gudang, total stok, nilai stok, status, dan catatan stok.
+- **Stok Barang → Ekspor Riwayat Stok** (`mutasi-stok-merchandise-<dari>-<sampai>.xlsx`):
+  mutasi pada periode terpilih, urutan sama dengan layar (terbaru dulu). Kolom: waktu,
+  SKU, nama barang, pemilik (bila ada barang UMKM), jenis, lokasi, perubahan, saldo
+  akhir lokasi, alasan, dan petugas.
+- Halaman **Stok Barang** kini punya filter periode (bawaan: tanggal 1 bulan berjalan
+  sampai hari ini) dengan tombol **Terapkan periode**, seperti Penjualan dan Laporan.
+- Harga beli, harga UMKM, dan nilai stok hanya ikut bila pengguna memegang
+  `merchandise.catalog.costs`; kolomnya dihilangkan, bukan dikosongkan. Lembar
+  Keterangan menyebutkan hal ini supaya file yang diteruskan tidak disangka lengkap.
+- Stok yang belum pernah dihitung ditulis kosong, bukan 0, dan ditandai pada kolom
+  catatan stok ("Stok awal belum dicatat", "Stok gudang belum dihitung",
+  "Stok 5 atau kurang", "Display perlu diisi").
+- Angka disimpan sebagai angka, bukan teks, sehingga bisa langsung dijumlah di Excel.
+- Kedua tombol memerlukan `merchandise.reports.export` (Pimpinan, Manager, Koordinator;
+  **tidak** Petugas) dan tercatat di audit lewat `POST merchandise/reports/export`,
+  sama seperti ekspor di halaman Laporan.
+
+### Batas baris
+
+`GET merchandise/stock?from=<tanggal>` mengembalikan paling banyak
+`STOCK_EXPORT_LIMIT` (10.000) mutasi, terbaru dulu, sejak 00.00 WITA tanggal itu.
+Batas atas periode disaring di browser (`stockWindow`), jadi hasilnya tetap benar
+meski gateway yang aktif belum mengenal parameter `from`. Bila jumlah baris menyentuh
+batas, atau gateway lama tidak menyaring per periode, halaman menampilkan peringatan
+dan lembar Keterangan menulis "Belum tentu lengkap" — persempit periode lalu ekspor lagi.
+
+### Urutan rilis
+
+Frontend saja: tidak ada migrasi database dan **tidak ada tambalan portal-api**.
+Endpoint, izin, dan audit yang dipakai sudah ada di produksi. Cukup merge ke master,
+lalu Cloudflare Pages merilis `public/`.
+
+### Rollback
+
+Revert commit-nya; tidak ada data yang perlu dipulihkan.
+
+### Verifikasi
+
+- `node --test tests/merchandise-stock-export.test.mjs` — jendela periode WITA, catatan
+  stok, kolom bersyarat (UMKM dan izin biaya), isi lembar Keterangan, peringatan
+  kelengkapan, dan workbook yang terbaca Excel.
+- Pratinjau lokal `npm run preview:umkm` lalu buka `http://127.0.0.1:4627`: cek tombol
+  di Daftar Barang dan Stok Barang dengan akun `manager.bisnis` (melihat harga beli)
+  dan `petugas.bisnis` (tanpa tombol ekspor).

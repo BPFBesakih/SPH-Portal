@@ -38,12 +38,15 @@ if(source.includes(start)){
   replaceOnce('arsip: "SPH-Portal-Arsip"','arsip: "SPH-Portal-Arsip",\n  aset: "SPH-Portal-Aset"');
   replaceOnce('archives: "arsip" }[resource]','archives: "arsip", assets: "aset" }[resource]');
   replaceOnce('async function claimFile(db, user, id) {',
-    'async function assetFileLinked(db,id) {\n  const present = await one(db,"SELECT to_regclass(\'portal.asset_event_files\') AS table_name");\n  return present?.table_name && await one(db,"SELECT 1 FROM asset_event_files WHERE file_id=?",id);\n}\nasync function claimFile(db, user, id) {\n  assert(!await assetFileLinked(db,id),"Berkas sudah terhubung ke riwayat aset.",422);');
+    'async function assetFileLinked(db,id) {\n  for(const table of ["asset_event_files","asset_barcode_reports"]){\n    const present=await one(db,"SELECT to_regclass(?) AS table_name","portal."+table);\n    if(present?.table_name && await one(db,`SELECT 1 FROM ${table} WHERE file_id=?`,id))return true;\n  }\n  return false;\n}\nasync function claimFile(db, user, id) {\n  assert(!await assetFileLinked(db,id),"Berkas sudah terhubung ke riwayat aset.",422);');
   replaceOnce('async function fileStorageModule(db, id) {','async function fileStorageModule(db, id) {\n  if(await assetFileLinked(db,id))return "aset";');
   replaceOnce('async function fileAllowed(db, user, id) {','async function fileAllowed(db, user, id) {\n  if(await assetFileLinked(db,id))return await can(db,user,"assets.events.read");');
   replaceOnce('return await __archives.archiveUploadAllowed(db, user) ? storeUpload','return (await __archives.archiveUploadAllowed(db, user) || await can(db,user,"assets.events.record")) ? storeUpload');
   replaceOnce('b.method === "GET" && b.path === "merchandise/stock-export"','b.method === "GET" && (["merchandise/stock-export","assets/reports","assets/depreciation"].includes(b.path) || b.path?.startsWith("inventory/"))');
 }
+// Upgrade the previous feature snapshot's private file-link lookup if necessary.
+const oldFileLookup='  const present = await one(db,"SELECT to_regclass(\'portal.asset_event_files\') AS table_name");\n  return present?.table_name && await one(db,"SELECT 1 FROM asset_event_files WHERE file_id=?",id);';
+if(source.includes(oldFileLookup))replaceOnce(oldFileLookup,'  for(const table of ["asset_event_files","asset_barcode_reports"]){\n    const present=await one(db,"SELECT to_regclass(?) AS table_name","portal."+table);\n    if(present?.table_name && await one(db,`SELECT 1 FROM ${table} WHERE file_id=?`,id))return true;\n  }\n  return false;');
 parse(source,{ecmaVersion:'latest',sourceType:'module'});
 writeFileSync(file,source);
 console.log(digest(source)+'  '+file);

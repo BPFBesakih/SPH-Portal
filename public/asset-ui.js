@@ -38,6 +38,37 @@ export function stat(label,value,ico,route,params={}) {
   return `<a class="stat-card asset-stat" href="${esc(href(route,params))}"><span class="stat-top">${esc(label)}<span class="stat-icon">${icon(ico)}</span></span><strong class="stat-value">${esc(value)}</strong></a>`;
 }
 export const pill = value => `<span class="badge ${['Baik','Tersedia','Digunakan','Disetujui','Masuk','Aktif'].includes(value)?'positive':['Hilang','Rusak Berat','Ditolak','Dihapuskan'].includes(value)?'negative':['Perbaikan','Rusak Ringan','Menunggu persetujuan','Menipis'].includes(value)?'warm':'neutral'}">${esc(value)}</span>`;
+// Kode Hilang hanya untuk hasil pengecekan; kondisi fisik tetap tiga nilai.
+export const inspectionOptions = [
+  {id:'Baik',name:'Baik',tone:'good'},
+  {id:'Rusak Ringan',name:'Rusak ringan',tone:'warning'},
+  {id:'Rusak Berat',name:'Rusak berat',tone:'critical'},
+  {id:'Hilang',name:'Tidak ketemu/hilang',tone:'critical'}
+];
+export const inspectionResult = asset => asset.status==='Hilang'||Number(asset.pending_loss)===1?'Hilang':asset.condition;
+export function inspectionText(value,pending=false) {
+  const option=inspectionOptions.find(x=>x.id===value);
+  return option?option.name+(pending&&value==='Hilang'?' · Menunggu persetujuan':''):value||'—';
+}
+export function inspectionPill(value,pending=false) {
+  const option=inspectionOptions.find(x=>x.id===value);
+  return option?`<span class="badge asset-condition asset-condition--${option.tone}">${esc(inspectionText(value,pending))}</span>`:display(value);
+}
+export const assetInspectionPill = asset => inspectionPill(inspectionResult(asset),asset.status!=='Hilang'&&Number(asset.pending_loss)===1);
+export const historyInspectionPill = event => inspectionPill(event.kind==='Hilang'?'Hilang':event.condition,event.kind==='Hilang'&&event.decision==='PENDING');
+export function inspectionChoices(current) {
+  return `<fieldset class="asset-inspection full" data-inspection-choices><legend>Hasil inventarisasi</legend><div class="asset-inspection-options">${inspectionOptions.map(o=>
+    `<label class="asset-inspection-option asset-condition--${o.tone}"><input type="radio" name="inspection_result" value="${esc(o.id)}" required ${current===o.id?'checked':''}><span>${esc(o.name)}</span></label>`
+  ).join('')}</div></fieldset>`;
+}
+// Hasil tidak ketemu menjadi usulan kehilangan melalui alur persetujuan yang ada.
+export function inspectionEvent(kind,result,condition) {
+  if(kind==='Pengecekan'){
+    if(!inspectionOptions.some(o=>o.id===result))throw new Error('Pilih hasil inventarisasi.');
+    return result==='Hilang'?{kind:'Hilang',condition:null}:{kind,condition:result};
+  }
+  return {kind,condition:kind==='Hilang'?null:condition};
+}
 // A cell renderer returns trusted markup. Column values use escaping by default.
 export function table(columns,rows,empty='Belum ada data.',className='') {
   if (!rows.length) return `<p class="asset-empty">${esc(empty)}</p>`;

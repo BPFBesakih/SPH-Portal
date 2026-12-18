@@ -82,6 +82,43 @@ try{
   console.log('PASS rute snapshot distribusi, QR lama dan akses tiga peran');
 
   const manager=await account('asset-manager','ASET_PENGELOLA');
+  // New feature uses the same deploy snapshot, private attachment checks and all migrations.
+  const barcodePath='assets/barcode-reports',photoBytes=Buffer.from([255,216,255,217]);
+  const photo=await insert(db,'files',{storage_key:randomUUID(),original_name:'barang.jpg',mime_type:'image/jpeg',size_bytes:photoBytes.length,checksum:createHash('sha256').update(photoBytes).digest('hex'),status:'AVAILABLE',uploaded_by:officer.id});
+  const beforeAsset=await one(db,"SELECT status,row_version FROM assets WHERE id='asset-1'");
+  const barcodeBody={description:'Kursi hitam',location:'Sekretariat',holder_name:'',file_id:photo.id};
+  const filed=(await route(officer,barcodePath,'','POST',barcodeBody)).report;
+  assert.equal(filed.status,'OPEN');
+  assert.equal((await route(officer,barcodePath,'','POST',barcodeBody)).report.id,filed.id);
+  assert.equal((await route(manager,barcodePath,'q=sekretariat')).rows[0].reporter_name,officer.username);
+  await assert.rejects(route(warehouse,barcodePath),e=>e.status===403);
+  await assert.rejects(route(officer,barcodePath+'/'+filed.id+'/resolve','','POST',{row_version:1,resolution_note:'Selesai'}),e=>e.status===403);
+  db.storage={get:async(key,module)=>{assert.equal(key,photo.storage_key);assert.equal(module,'aset');return photoBytes;},claim:()=>{}};
+  assert.equal((await route(manager,'files/'+photo.id,'inline=1')).data,photoBytes.toString('base64'));
+  await assert.rejects(route(warehouse,'files/'+photo.id,'inline=1'),e=>e.status===403);
+  const closed=(await route(manager,barcodePath+'/'+filed.id+'/resolve','','POST',{row_version:1,resolution_note:'Label dipasang'})).report;
+  assert.equal(closed.status,'RESOLVED');
+  assert.equal((await route(manager,barcodePath)).open_count,0);
+  assert.equal((await route(manager,barcodePath,'status=RESOLVED')).rows[0].resolver_name,manager.username);
+  assert.deepEqual(await one(db,"SELECT status,row_version FROM assets WHERE id='asset-1'"),beforeAsset);
+  assert.equal((await one(db,"SELECT relrowsecurity FROM pg_class WHERE oid='asset_barcode_reports'::regclass")).relrowsecurity,true);
+  assert.equal((await one(db,"SELECT has_table_privilege('authenticated','asset_barcode_reports','SELECT') AS allowed")).allowed,false);
+  delete db.storage;
+  console.log('PASS Hilang Barcode: snapshot PostgreSQL, laporan terpisah, akses foto privat, tindak lanjut, RLS');
+
+  // Usulan kehilangan tidak mengubah register sebelum disetujui; filter menampilkan temuan merah.
+  const registered=(await route(officer,'assets/register/asset-1')).asset;
+  assert.equal(registered.pending_loss,0);
+  const lost=(await route(officer,'assets/events','','POST',{asset_id:registered.id,kind:'Hilang',condition:null,event_date:today(),row_version:registered.row_version})).event;
+  assert.equal(lost.decision,'PENDING');
+  assert.equal((await route(officer,'assets/register/asset-1')).asset.pending_loss,1);
+  assert.equal((await route(officer,'assets/register','inspection_result=Hilang')).rows[0].id,registered.id);
+  assert.equal((await route(officer,'assets/register','inspection_result=Baik')).total,0);
+  await route(manager,'assets/events/'+lost.id+'/decision','','POST',{decision:'REJECTED',reason:'Barang ditemukan',row_version:lost.row_version});
+  assert.equal((await route(officer,'assets/register/asset-1')).asset.pending_loss,0);
+  assert.equal((await route(officer,'assets/register','inspection_result=Hilang')).total,0);
+  await pg.query('DELETE FROM portal.asset_events WHERE id=$1',[lost.id]); // fixture only: keep historical sequence for later depreciation checks
+  console.log('PASS hasil inventarisasi, penanda kehilangan tertunda dan filter PostgreSQL');
   const close=month=>route(finance,'assets/depreciation/close','','POST',{month});
   const report=month=>route(finance,'assets/reports','month='+month);
   const pending=event_date=>insert(db,'asset_events',{asset_id:'asset-1',kind:'Hilang',event_date,decision:'PENDING',recorded_by:officer.id});

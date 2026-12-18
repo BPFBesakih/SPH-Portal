@@ -94,3 +94,28 @@
   .asset-label { outline: none; border-radius: 0; }
   .asset-label + .asset-label { break-before: page; }
 }
+
+/* Hilang Barcode */
+.asset-barcode-summary { padding: 0 22px 12px; }
+.asset-barcode-photo { margin: 12px 0; text-align: center; }
+.asset-barcode-photo img { display: block; max-width: 100%; max-height: 420px; height: auto; object-fit: contain; margin: 0 auto; border-radius: 8px; }
+.asset-barcode-photo[hidden], .asset-barcode-photo img[hidden] { display: none; }
+.asset-barcode-table td { overflow-wrap: anywhere; }
+
+/* Hasil inventarisasi: warna eksplisit, tidak bergantung pada palet modul lain. */
+.asset-condition--good { --asset-result-bg: #e3f2e7; --asset-result-fg: #185c31; --asset-result-border: #73ac83; }
+.asset-condition--warning { --asset-result-bg: #fff2b6; --asset-result-fg: #6e4e00; --asset-result-border: #c29c24; }
+.asset-condition--critical { --asset-result-bg: #fce4e3; --asset-result-fg: #a02428; --asset-result-border: #d58080; }
+:root[data-theme=dark] .asset-condition--good { --asset-result-bg: #203c29; --asset-result-fg: #bdebc8; --asset-result-border: #79b88b; }
+:root[data-theme=dark] .asset-condition--warning { --asset-result-bg: #493b13; --asset-result-fg: #ffe28a; --asset-result-border: #c9a74c; }
+:root[data-theme=dark] .asset-condition--critical { --asset-result-bg: #4b2528; --asset-result-fg: #ffbfc0; --asset-result-border: #d78b8e; }
+.badge.asset-condition { color: var(--asset-result-fg); background: var(--asset-result-bg); white-space: normal; }
+.asset-inspection { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.asset-inspection[hidden], .form-grid [data-loss-note][hidden] { display: none; }
+.asset-inspection legend { font-weight: 600; font-size: var(--md-sys-typescale-body-small-size); margin-bottom: 8px; }
+.asset-inspection-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+.asset-inspection-option { display: flex; align-items: center; gap: 9px; min-height: 48px; padding: 9px 12px; border: 1px solid var(--asset-result-border); border-radius: 8px; color: var(--asset-result-fg); background: var(--asset-result-bg); cursor: pointer; font-weight: 550; }
+.asset-inspection-option input { width: 18px; height: 18px; flex: none; accent-color: var(--asset-result-fg); }
+.asset-inspection-option:has(input:checked) { outline: 2px solid var(--asset-result-fg); outline-offset: -2px; }
+.asset-inspection-option:focus-within { outline: 2px solid var(--asset-result-fg); outline-offset: 2px; }
+@media screen and (max-width: 480px) { .asset-inspection-options { grid-template-columns: minmax(0,1fr); } }

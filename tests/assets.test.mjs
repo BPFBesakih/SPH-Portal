@@ -208,3 +208,72 @@ test('Nama Pengguna: nama pegawai berspasi ganda tetap cocok, tanda strip berart
  assert.deepEqual([back.employee_name,back.status],[null,'Tersedia']);
  assert.equal(histories(used.id)[0].notes,'Diubah lewat Edit Data Aset · Pengguna: Tamu → —');
 });
+
+test('Hilang Barcode: laporan terpisah dari aset, foto privat, tindak lanjut hanya Pengelola',t=>{
+ const {db,manager,officer,outsider,finance,call,body}=fixture(t);
+ const a=call(manager,'POST','assets/register',{...body,quantity:1}).rows[0];
+ const file=(owner,mime='image/jpeg')=>insert(db,'files',{storage_key:randomUUID(),original_name:'barang.jpg',mime_type:mime,size_bytes:32,checksum:'test',status:'AVAILABLE',uploaded_by:owner.id});
+ const photo=file(officer),path='assets/barcode-reports';
+ const b={description:'  Kursi kerja hitam  ',location:'  Sekretariat  ',holder_name:'',file_id:photo.id};
+ for(const invalid of [{description:' '},{location:''},{file_id:''},{file_id:file(officer,'application/pdf').id},{holder_name:'a'.repeat(201)}]){
+  assert.throws(()=>call(officer,'POST',path,{...b,...invalid}),{status:422});
+ }
+ assert.throws(()=>call(officer,'POST',path,{...b,file_id:file(manager).id}),{status:403});
+ assert.throws(()=>call(outsider,'GET',path),{status:403});
+ assert.throws(()=>call(finance,'POST',path,b),{status:403});
+ assert.equal(one(db,'SELECT count(*) n FROM asset_barcode_reports').n,0);
+ const report=call(officer,'POST',path,b).report;
+ assert.equal(report.status,'OPEN');
+ assert.deepEqual([report.description,report.location,report.holder_name,report.reported_by],['Kursi kerja hitam','Sekretariat',null,officer.id]);
+ assert.equal(call(officer,'POST',path,b).report.id,report.id);
+ assert.throws(()=>call(officer,'POST',path,{...b,description:'Lain'}),{status:409});
+ assert.equal(fileAllowed(db,manager,photo.id),true);
+ assert.equal(fileAllowed(db,officer,photo.id),true);
+ assert.equal(fileAllowed(db,outsider,photo.id),false);
+ assert.throws(()=>claimFile(db,officer,photo.id),{status:422});
+ const list=call(manager,'GET',path,{}, {q:'SEKRETARIAT'});
+ assert.deepEqual([list.total,list.open_count,list.rows[0].id,list.rows[0].reporter_name],[1,1,report.id,officer.username]);
+ assert.equal(call(manager,'GET',path,{}, {q:'tempat lain'}).total,0);
+ assert.throws(()=>call(officer,'POST',path+'/'+report.id+'/resolve',{row_version:1,resolution_note:'Cetak ulang'}),{status:403});
+ assert.throws(()=>call(manager,'POST',path+'/'+report.id+'/resolve',{row_version:1,resolution_note:''}),{status:422});
+ assert.throws(()=>call(manager,'POST',path+'/'+report.id+'/resolve',{row_version:99,resolution_note:'Cetak ulang'}),{status:409});
+ const resolved=call(manager,'POST',path+'/'+report.id+'/resolve',{row_version:1,resolution_note:'Label dicetak dan dipasang'}).report;
+ assert.equal(resolved.status,'RESOLVED');assert.equal(resolved.resolved_by,manager.id);assert.ok(resolved.resolved_at);
+ assert.equal(call(manager,'GET',path).total,0);
+ assert.equal(call(manager,'GET',path,{}, {status:'RESOLVED'}).rows[0].resolution_note,'Label dicetak dan dipasang');
+ assert.equal(call(manager,'GET',path,{}, {status:'ALL'}).total,1);
+ assert.throws(()=>call(manager,'POST',path+'/'+report.id+'/resolve',{row_version:2,resolution_note:'Ulang'}),{status:409});
+ assert.equal(get(db,'assets',a.id).status,a.status);
+ assert.equal(get(db,'assets',a.id).row_version,a.row_version);
+ assert.equal(one(db,'SELECT count(*) n FROM asset_events').n,0);
+ assert.equal(one(db,"SELECT count(*) n FROM audit_events WHERE object_type='asset_barcode_reports'").n,2);
+});
+
+test('Hasil inventarisasi memiliki empat pilihan dan kehilangan tetap melalui persetujuan',t=>{
+ const {db,manager,officer,call,body,location}=fixture(t);
+ const asset=call(manager,'POST','assets/register',{...body,quantity:1,location_id:location.id}).rows[0];
+ const detail=()=>call(officer,'GET','assets/register/'+asset.id).asset;
+ const list=result=>call(officer,'GET','assets/register',{}, {inspection_result:result}).rows;
+ const event=(kind,condition)=>call(officer,'POST','assets/events',{asset_id:asset.id,kind,condition,event_date:today(),row_version:detail().row_version}).event;
+ assert.equal(detail().pending_loss,0);
+ assert.equal(list('Baik').length,1);
+ event('Pengecekan','Rusak Ringan');assert.equal(detail().condition,'Rusak Ringan');assert.equal(list('Rusak Ringan').length,1);
+ event('Pengecekan','Rusak Berat');assert.equal(detail().condition,'Rusak Berat');assert.equal(list('Rusak Berat').length,1);
+ const prior=detail();
+ const pending=event('Hilang',null);
+ assert.equal(pending.decision,'PENDING');assert.equal(pending.condition,null);
+ assert.equal(detail().pending_loss,1);
+ assert.equal(call(officer,'GET','assets/scan',{}, {code:asset.code}).asset.pending_loss,1);
+ assert.deepEqual([detail().status,detail().condition,detail().location_id,detail().retired_on],[prior.status,prior.condition,prior.location_id,prior.retired_on]);
+ assert.equal(list('Hilang')[0].id,asset.id);assert.equal(list('Rusak Berat').length,0);
+ assert.equal(call(officer,'GET','assets/register',{}, {condition:'Rusak Berat'}).total,1); // filter kondisi fisik lama
+ const decide=(h,decision,reason)=>call(manager,'POST','assets/events/'+h.id+'/decision',{decision,reason,row_version:h.row_version});
+ assert.throws(()=>call(officer,'POST','assets/events/'+pending.id+'/decision',{decision:'APPROVED',row_version:pending.row_version}),{status:403});
+ decide(pending,'REJECTED','Barang ditemukan');
+ assert.equal(detail().pending_loss,0);assert.equal(list('Hilang').length,0);assert.equal(list('Rusak Berat').length,1);
+ const second=event('Hilang',null);
+ decide(second,'APPROVED');
+ assert.equal(detail().status,'Hilang');assert.equal(detail().pending_loss,0);assert.equal(list('Hilang').length,1);
+ assert.equal(detail().condition,'Rusak Berat'); // histori kondisi fisik tidak disamarkan.
+ assert.equal(get(db,'assets',asset.id).retired_on,today());
+});

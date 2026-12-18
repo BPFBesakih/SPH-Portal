@@ -34,5 +34,47 @@ try{
  await check('denied GPS still submits a named location with camera evidence and preserves place on retry',async()=>{const f=await pageFixture();await f.context.clearPermissions();await f.context.grantPermissions(['camera']);await choose(f.page);await f.page.getByRole('button',{name:'Ambil lokasi GPS (opsional)',exact:true}).click();await f.page.getByText('Izin GPS belum diberikan. Anda tetap bisa mengirim dengan mengisi nama tempat.',{exact:true}).waitFor();await evidence(f.page,false);await f.page.screenshot({path:resolve(output,'manual-place-mobile.png'),fullPage:true});const sent=f.page.waitForRequest(r=>r.url().endsWith('/submit'));await f.page.getByRole('button',{name:'Kirim laporan',exact:true}).click();const payload=(await sent).postDataJSON();assert.equal(payload.location,null);assert.equal(payload.location_name,'Parkir Kedungdung');await f.page.getByRole('heading',{name:'Laporan berhasil dikirim',exact:true}).waitFor();const row=one(db,'SELECT * FROM logbook_entries WHERE idempotency_key=?',payload.idempotency_key);assert.equal(row.location_name,'Parkir Kedungdung');assert.equal(row.latitude,null);});
  await check('desktop form fits and missing or revoked links show a useful message without a login page',async()=>{const f=await pageFixture({width:1280,height:960});await f.page.screenshot({path:resolve(output,'form-desktop.png'),fullPage:true});await f.page.goto(origin+'/laporan-cepat/');await f.page.getByRole('heading',{name:'Tautan belum lengkap',exact:true}).waitFor();manage('POST',{row_version:link.row_version},`report-links/${link.id}/revoke`);await f.page.goto(`${origin}/laporan-cepat/#${link.token}`);await f.page.getByRole('heading',{name:'Formulir belum dapat dibuka',exact:true}).waitFor();await f.page.getByText('Tautan laporan tidak aktif. Minta tautan terbaru kepada koordinator.',{exact:true}).waitFor();});
  await check('coordinator creates and disables the shared link through the portal and sees public identity provenance',async()=>{const context=await browser.newContext({viewport:{width:1440,height:960}});contexts.push(context);await context.request.post(origin+'/api/auth/login',{headers:{Origin:origin},data:{username:user.username,password}});const page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));await page.goto(origin+'/#logbook');await page.getByRole('heading',{name:'Logbook & Patroli',exact:true}).waitFor();await page.getByRole('button',{name:'Tautan laporan cepat',exact:true}).click();const settings=page.getByRole('dialog',{name:'Tautan laporan cepat',exact:true});await settings.waitFor();assert.equal(await settings.getByRole('checkbox').count(),2);await settings.getByRole('button',{name:'Buat tautan',exact:true}).click();const share=page.getByRole('dialog',{name:'Tautan laporan siap dibagikan',exact:true});await share.waitFor();const shared=await share.getByRole('textbox',{name:'Tautan Laporan Cepat',exact:true}).inputValue();assert.match(shared,/\/laporan-cepat\/#([a-f0-9]{64})$/);await page.screenshot({path:resolve(output,'share-link-desktop.png'),fullPage:true});await share.getByRole('button',{name:'Tutup',exact:true}).click();await page.getByRole('button',{name:'Lihat detail',exact:true}).first().click();await page.getByText('Laporan melalui tautan bersama. Nama petugas dipilih oleh pengirim dan tidak diverifikasi melalui login.',{exact:true}).waitFor();await page.getByRole('dialog').getByText('Parkir Kedungdung',{exact:true}).waitFor();await page.getByRole('dialog').getByRole('button',{name:'Tutup',exact:true}).click();await page.getByRole('button',{name:'Tautan laporan cepat',exact:true}).click();await page.getByRole('dialog',{name:'Tautan laporan cepat',exact:true}).getByRole('button',{name:'Nonaktifkan tautan',exact:true}).click();const confirmation=page.getByRole('dialog',{name:'Nonaktifkan tautan laporan?',exact:true});await confirmation.getByRole('button',{name:'Nonaktifkan tautan',exact:true}).click();await confirmation.waitFor({state:'hidden'});assert.equal(one(db,'SELECT count(*) n FROM quick_report_links WHERE is_active=1').n,0);});
+ await check('patrol gallery loads all five photos and recovers from a busy session',async()=>{
+   const report=one(db,"SELECT id FROM logbook_entries WHERE activity_type='PATROLI' ORDER BY created_at DESC LIMIT 1");
+   const files=Array.from({length:5},(_,i)=>({id:'fixture-photo-'+i,mime_type:'image/png'}));
+   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJWQAAAAASUVORK5CYII=','base64');
+   for(const width of [390,1280]){
+     const context=await browser.newContext({viewport:{width,height:900}});
+     contexts.push(context);
+     await context.request.post(origin+'/api/auth/login',{headers:{Origin:origin},data:{username:user.username,password}});
+     const page=await context.newPage();
+     page.on('pageerror',error=>errors.push(error.message));
+     await page.route('**/api/logbook/*',async route=>{
+       const response=await route.fetch();
+       await route.fulfill({response,json:{...await response.json(),activity_type:'PATROLI',files}});
+     });
+     let active=0,peak=0;
+     const requests=[];
+     await page.route('**/api/files/fixture-photo-*',async route=>{
+       const id=new URL(route.request().url()).pathname.split('/').pop();
+       const busy=id===files[1].id&&!requests.includes(id);
+       requests.push(id);
+       peak=Math.max(peak,++active);
+       await new Promise(resolve=>setTimeout(resolve,60));
+       active--;
+       if(busy)await route.fulfill({status:409,json:{error:'SESSION_BUSY'}});
+       else await route.fulfill({contentType:'image/png',body:png});
+     });
+     await page.goto(origin+'/#logbook');
+     await page.locator('[data-action="detail"][data-id="'+report.id+'"]').first().click();
+     await page.waitForFunction(()=>[...document.querySelectorAll('[data-patrol-gallery] img')].filter(img=>img.naturalWidth>0).length===5);
+     await page.getByRole('button',{name:'Perbesar foto 1',exact:true}).click();
+     const viewer=page.getByRole('dialog',{name:'Foto patroli',exact:true});
+     assert(await viewer.getByText('Foto 1 dari 5',{exact:true}).isVisible());
+     for(let i=1;i<5;i++)await viewer.getByRole('button',{name:'Berikutnya'}).click();
+     assert(await viewer.getByText('Foto 5 dari 5',{exact:true}).isVisible());
+     assert(await viewer.getByRole('button',{name:'Berikutnya'}).isDisabled());
+     await viewer.getByRole('button',{name:'Sebelumnya'}).click();
+     assert(await viewer.getByText('Foto 4 dari 5',{exact:true}).isVisible());
+     assert.deepEqual(requests,[files[0].id,files[1].id,files[1].id,...files.slice(2).map(file=>file.id)]);
+     assert.equal(peak,1);
+     await page.close();
+   }
+ });
  assert.deepEqual(errors,[]);console.log(`${checks} isolated quick-report browser checks passed.`);
 }finally{for(const context of contexts)await context.close();await browser.close();await new Promise(done=>app.server.close(done));db.close();assert(directory.startsWith(resolve(tmpdir())+sep)&&directory.split(sep).at(-1).startsWith('besakih-quick-ui-'));rmSync(directory,{recursive:true,force:true});}
