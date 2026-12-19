@@ -1,0 +1,182 @@
+BEGIN;
+
+CREATE TABLE IF NOT EXISTS portal.ojek_stops (
+  id text PRIMARY KEY CHECK (id ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
+  name text NOT NULL,
+  directions text NOT NULL DEFAULT '',
+  is_pickup smallint NOT NULL DEFAULT 1 CHECK (is_pickup IN (0,1)),
+  booking_open smallint NOT NULL DEFAULT 0 CHECK (booking_open IN (0,1)),
+  opens_at time NOT NULL DEFAULT '07:00',
+  closes_at time NOT NULL DEFAULT '17:00',
+  waiting_limit integer NOT NULL DEFAULT 10 CHECK (waiting_limit BETWEEN 1 AND 100),
+  merchant_name text,
+  qris_image text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  row_version integer NOT NULL DEFAULT 1,
+  CHECK (opens_at < closes_at),
+  CHECK (qris_image IS NULL OR octet_length(qris_image) <= 110000),
+  CHECK (booking_open = 0 OR (is_pickup = 1 AND merchant_name IS NOT NULL AND qris_image IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS portal.ojek_routes (
+  id text PRIMARY KEY,
+  from_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
+  to_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
+  instructions text NOT NULL DEFAULT '',
+  fare integer NOT NULL CHECK (fare BETWEEN 100 AND 1000000),
+  is_active smallint NOT NULL DEFAULT 0 CHECK (is_active IN (0,1)),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  row_version integer NOT NULL DEFAULT 1,
+  UNIQUE (from_stop_id,to_stop_id),
+  CHECK (from_stop_id <> to_stop_id)
+);
+
+CREATE TABLE IF NOT EXISTS portal.ojek_units (
+  id text PRIMARY KEY,
+  code text NOT NULL UNIQUE,
+  is_active smallint NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  row_version integer NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS portal.ojek_drivers (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  badge_code text NOT NULL UNIQUE,
+  unit_id text NOT NULL REFERENCES portal.ojek_units(id),
+  is_active smallint NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  stop_id text REFERENCES portal.ojek_stops(id),
+  state text NOT NULL DEFAULT 'OFF_DUTY' CHECK (state IN ('OFF_DUTY','READY','IN_TRIP','BREAK','CHARGING','SERVICE','RELOCATING')),
+  queued_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  row_version integer NOT NULL DEFAULT 1,
+  CHECK ((state = 'READY') = (queued_at IS NOT NULL)),
+  CHECK (state = 'OFF_DUTY' OR stop_id IS NOT NULL),
+  CHECK (is_active = 1 OR state = 'OFF_DUTY')
+);
+
+CREATE TABLE IF NOT EXISTS portal.ojek_orders (
+  id text PRIMARY KEY,
+  ticket_no bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+  token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[a-f0-9]{64}$'),
+  route_id text NOT NULL REFERENCES portal.ojek_routes(id),
+  from_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
+  to_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
+  from_name text NOT NULL,
+  to_name text NOT NULL,
+  fare integer NOT NULL CHECK (fare BETWEEN 100 AND 1000000),
+  expires_at timestamptz NOT NULL,
+  status text NOT NULL DEFAULT 'PENDING_PAYMENT' CHECK (status IN ('PENDING_PAYMENT','WAITING','IN_TRIP','COMPLETED','CANCELLED')),
+  payment_status text NOT NULL DEFAULT 'UNPAID' CHECK (payment_status IN ('UNPAID','PAID','REFUND_PENDING','REFUNDED')),
+  payment_ref text UNIQUE,
+  refund_ref text UNIQUE,
+  boarding_code text CHECK (boarding_code ~ '^[0-9]{6}$'),
+  paid_at timestamptz,
+  departed_at timestamptz,
+  completed_at timestamptz,
+  refunded_at timestamptz,
+  cancellation_reason text,
+  driver_id text REFERENCES portal.ojek_drivers(id),
+  driver_name text,
+  unit_id text REFERENCES portal.ojek_units(id),
+  unit_code text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  row_version integer NOT NULL DEFAULT 1,
+  CHECK (from_stop_id <> to_stop_id),
+  CHECK ((payment_status = 'UNPAID') = (payment_ref IS NULL)),
+  CHECK ((paid_at IS NOT NULL) = (payment_ref IS NOT NULL)),
+  CHECK ((payment_status = 'REFUNDED') = (refund_ref IS NOT NULL AND refunded_at IS NOT NULL)),
+  CHECK ((status IN ('WAITING','IN_TRIP','COMPLETED')) = (payment_status = 'PAID')),
+  CHECK ((status IN ('WAITING','IN_TRIP','COMPLETED')) = (boarding_code IS NOT NULL)),
+  CHECK (status IN ('IN_TRIP','COMPLETED') OR (driver_id IS NULL AND unit_id IS NULL AND departed_at IS NULL)),
+  CHECK (status NOT IN ('IN_TRIP','COMPLETED') OR (driver_id IS NOT NULL AND unit_id IS NOT NULL AND departed_at IS NOT NULL)),
+  CHECK ((status = 'COMPLETED') = (completed_at IS NOT NULL)),
+  CHECK ((status = 'CANCELLED') = (cancellation_reason IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS portal.ojek_moves (
+  id text PRIMARY KEY,
+  driver_id text NOT NULL REFERENCES portal.ojek_drivers(id),
+  unit_id text NOT NULL REFERENCES portal.ojek_units(id),
+  unit_code text NOT NULL,
+  from_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
+  to_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
+  reason text NOT NULL,
+  arrived_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  row_version integer NOT NULL DEFAULT 1,
+  CHECK (from_stop_id <> to_stop_id)
+);
+
+CREATE TABLE IF NOT EXISTS portal.ojek_booking_quota (
+  ip_hash text NOT NULL,
+  operation text NOT NULL,
+  bucket bigint NOT NULL,
+  hits integer NOT NULL CHECK (hits > 0),
+  PRIMARY KEY (ip_hash,operation,bucket)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_driver_per_motor ON portal.ojek_drivers(unit_id) WHERE is_active=1;
+CREATE INDEX IF NOT EXISTS ojek_ready_queue ON portal.ojek_drivers(stop_id,queued_at,id) WHERE state='READY';
+CREATE INDEX IF NOT EXISTS ojek_waiting_queue ON portal.ojek_orders(from_stop_id,paid_at,ticket_no) WHERE status='WAITING';
+CREATE INDEX IF NOT EXISTS ojek_order_created ON portal.ojek_orders(created_at DESC);
+CREATE INDEX IF NOT EXISTS ojek_order_paid ON portal.ojek_orders(paid_at) WHERE paid_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ojek_order_completed ON portal.ojek_orders(completed_at) WHERE completed_at IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_driver_trip ON portal.ojek_orders(driver_id) WHERE status='IN_TRIP';
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_unit_trip ON portal.ojek_orders(unit_id) WHERE status='IN_TRIP';
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_move ON portal.ojek_moves(driver_id) WHERE arrived_at IS NULL;
+CREATE INDEX IF NOT EXISTS ojek_move_created ON portal.ojek_moves(created_at DESC);
+CREATE INDEX IF NOT EXISTS ojek_quota_bucket ON portal.ojek_booking_quota(bucket);
+
+DO $rls$
+DECLARE table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY['ojek_stops','ojek_routes','ojek_units','ojek_drivers','ojek_orders','ojek_moves','ojek_booking_quota'] LOOP
+    EXECUTE format('ALTER TABLE portal.%I ENABLE ROW LEVEL SECURITY',table_name);
+    EXECUTE format('REVOKE ALL ON TABLE portal.%I FROM PUBLIC,anon,authenticated,service_role',table_name);
+  END LOOP;
+END
+$rls$;
+
+INSERT INTO portal.ojek_stops (id,name,directions,is_pickup) VALUES
+  ('manik-mas','Wantilan Manik Mas','Di sebelah halte shuttle bus Manik Mas.',1),
+  ('padma-bhuana','Padma Bhuana','Di tikungan pemberhentian shuttle bus depan Patung Padma Bhuana.',1),
+  ('batu-madeg','Batu Madeg','Titik turun.',0),
+  ('pedarman','Pedarman','Titik turun.',0)
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO portal.ojek_routes (id,from_stop_id,to_stop_id,instructions,fare,is_active) VALUES
+  ('manik-mas-padma-bhuana','manik-mas','padma-bhuana','',10000,1),
+  ('padma-bhuana-manik-mas','padma-bhuana','manik-mas','Melalui Margi Agung.',10000,1),
+  ('manik-mas-batu-madeg','manik-mas','batu-madeg','',15000,0),
+  ('manik-mas-pedarman','manik-mas','pedarman','',15000,0)
+ON CONFLICT(id) DO NOTHING;
+
+INSERT INTO public.app_permissions(code,module_code,resource,action) VALUES
+  ('ojek.operations.manage','ojek','ojek.operations','manage'),
+  ('ojek.settings.manage','ojek','ojek.settings','manage'),
+  ('ojek.finance.manage','ojek','ojek.finance','manage')
+ON CONFLICT(code) DO NOTHING;
+
+INSERT INTO public.app_roles(code,name) VALUES
+  ('OJEK_PENGELOLA','Pengelola Ojek Listrik'),
+  ('OJEK_PETUGAS','Petugas Halte Ojek Listrik'),
+  ('OJEK_KEUANGAN','Keuangan Ojek Listrik')
+ON CONFLICT(code) DO NOTHING;
+
+INSERT INTO public.app_role_permissions(role_id,permission_id)
+SELECT r.id,p.id FROM public.app_roles r CROSS JOIN public.app_permissions p
+WHERE p.module_code='ojek' AND (
+  r.code IN ('SUPER_ADMIN','OJEK_PENGELOLA') OR
+  (r.code='OJEK_PETUGAS' AND p.code='ojek.operations.manage') OR
+  (r.code='OJEK_KEUANGAN' AND p.code='ojek.finance.manage')
+)
+ON CONFLICT DO NOTHING;
+
+COMMIT;
