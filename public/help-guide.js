@@ -3,10 +3,15 @@
 // yang relevan. Tidak ada permintaan ke server; semua teks statis di berkas ini.
 import {icon} from './ui.js';
 
-const MODULE_ICONS={hr:'people',security:'shield',purchasing:'cart',merchandise:'briefcase',visits:'map',humas:'archive',assets:'warehouse'};
+const MODULE_ICONS={hr:'people',security:'shield',purchasing:'cart',merchandise:'briefcase',visits:'map',humas:'archive',assets:'warehouse',ojek:'scooter'};
 
 // Satu penjelasan singkat per menu. Kunci = rute menu di sidebar.
 export const ROUTE_HELP={
+  ojek:'<strong>Operasional Halte</strong> — pilih halte, scan identitas pengemudi, cocokkan transaksi QRIS, lalu konfirmasi berangkat dan tiba.',
+  'ojek-history':'<strong>Perjalanan</strong> — cari nomor tiket, lihat waktu tunggu dan perpindahan motor per arah.',
+  'ojek-fleet':'<strong>Pengemudi & Armada</strong> — pasangkan setiap mitra dengan satu motor dan tampilkan QR identitasnya.',
+  'ojek-settings':'<strong>Halte, Rute & Tarif</strong> — atur jam layanan, unggah QRIS merchant, aktifkan rute dan tampilkan QR pemesanan.',
+  'ojek-finance':'<strong>Pembayaran & Bagi Hasil</strong> — cek transaksi dan pengembalian, lihat bagian per mitra dan ekspor rekap.',
   // Menu umum
   announcements:'<strong>Informasi Internal</strong> — pengumuman resmi BP Besakih. Buka pengumuman, lalu tekan <strong>Tandai sudah dibaca</strong>. Jumlah yang belum dibaca tampil di menu dan di lonceng.',
   briefings:'<strong>Briefing Pagi</strong> — lihat rekap sesuai akses Anda. Tombol <strong>Isi briefing pagi</strong> tersedia jika akun terhubung ke pegawai dengan satu penempatan utama aktif. Jika penempatan perlu diperbarui, hubungi SDM. Pada formulir, isi tanggal, pemberi briefing, pegawai yang tidak hadir (isi Nihil bila semua hadir), materi dan kendala, lalu ambil satu foto.',
