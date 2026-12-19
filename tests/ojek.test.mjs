@@ -50,7 +50,7 @@ test('Ojek Listrik verifies QRIS, dispatches FIFO by halte, requeues at arrival,
         const allowed = await atomic(tx => __ojek.takeOjekBookingSlot(tx,input.operation,input.client_ip));
         assert(allowed);
         try {
-          const result = await atomic(tx => __ojek.publicOjekBooking(tx,input.operation,input.body));
+          const result = await atomic(tx => __ojek.publicOjekBooking(tx,input.operation,input.body,input.client_ip));
           return Response.json({ok:true,result});
         } catch(error) {
           return Response.json({ok:false,error:error.message},{status:error.status || 503});
@@ -174,5 +174,37 @@ test('Ojek Listrik verifies QRIS, dispatches FIFO by halte, requeues at arrival,
     assert.equal(Number(report.receipts.refunded),10000);
     assert.equal(report.refund_queue.length,1);
     assert.match((await privateCall(finance,'ojek/finance',null,'export=1')).csv,/"5500","500","4000"/);
+
+    // Perpindahan yang batal: motor kembali tercatat di halte asal dan bisa berpindah lagi.
+    const standby = (await ctx('manik-mas')).queue.find(driver => driver.id === wayan.id);
+    await operate({action:'relocate',stop_id:'manik-mas',to_stop_id:'padma-bhuana',driver_id:wayan.id,
+      row_version:standby.row_version,reason:'Uji pembatalan perpindahan'});
+    const pendingMove = (await ctx('manik-mas')).moves[0];
+    await denied(operate({action:'cancel-move',stop_id:'manik-mas',move_id:pendingMove.id,row_version:pendingMove.row_version}),422);
+    await operate({action:'cancel-move',stop_id:'padma-bhuana',move_id:pendingMove.id,
+      row_version:pendingMove.row_version,reason:'Motor mogok di jalan'});
+    const afterCancel = await ctx('manik-mas');
+    assert.equal(afterCancel.moves.length,0);
+    assert.equal(afterCancel.parked.find(driver => driver.id === wayan.id).state,'BREAK');
+    await denied(operate({action:'arrive-move',stop_id:'padma-bhuana',move_id:pendingMove.id,
+      row_version:pendingMove.row_version + 1,requeue:true}),409);
+    assert.equal((await privateCall(operator,'ojek/history')).move_counts.length,1);
+
+    // Berangkat tanpa kode naik: wajib beralasan dan tercatat di Riwayat Aktivitas.
+    const walkIn = {stop_id:'manik-mas',route_id:'manik-mas-padma-bhuana',token:randomUUID()};
+    const walkInTicket = (await guest('book',walkIn)).body;
+    await pay(pick(await ctx('manik-mas'),walkInTicket.ticket),'QR-WALKIN',12000);
+    const boarding = pick(await ctx('manik-mas'),walkInTicket.ticket);
+    const head = (await ctx('manik-mas')).queue[0];
+    await denied(operate(payload(boarding,'depart',{driver_id:head.id})),422);
+    await operate(payload(boarding,'depart',{driver_id:head.id,reason:'Tamu kehilangan tiket di HP'}));
+    const {rows:overrides} = await pg.query("SELECT reason FROM portal.audit_events WHERE action='DEPART_WITHOUT_CODE'");
+    assert.deepEqual(overrides.map(row => row.reason),['Tamu kehilangan tiket di HP']);
+
+    // Satu perangkat tidak bisa menahan banyak tiket yang belum dibayar sekaligus.
+    const hold = stopId => guest('book',{stop_id:stopId,token:randomUUID(),
+      route_id:stopId === 'manik-mas' ? 'manik-mas-padma-bhuana' : 'padma-bhuana-manik-mas'});
+    assert.deepEqual([(await hold('manik-mas')).status,(await hold('padma-bhuana')).status],[200,200]);
+    assert.equal((await hold('manik-mas')).status,429);
   } finally { await pg.close(); }
 });

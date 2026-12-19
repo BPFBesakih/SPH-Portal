@@ -2,7 +2,14 @@ import {createHash} from 'node:crypto';
 import {all, assert, insert, one, run} from './db.mjs';
 
 const operationLimits = {context: 360, book: 30, status: 600};
+// Satu perangkat hanya boleh menahan sedikit tiket yang belum dibayar, supaya
+// antrean halte tidak bisa dipenuhi dari satu alamat.
+const openTicketLimit = 2;
 const hash = value => createHash('sha256').update(value).digest('hex');
+const addressHash = ip => {
+  assert(typeof ip === 'string' && /^[a-f0-9:.]{1,45}$/i.test(ip), 'Alamat pengiriman tidak valid.', 400);
+  return hash(ip);
+};
 
 export function isOjekBookingOperation(operation) {
   return Object.hasOwn(operationLimits, operation);
@@ -69,7 +76,7 @@ function bookingKey(value) {
   return hash(value.toLowerCase());
 }
 
-export async function publicOjekBooking(db, operation, body) {
+export async function publicOjekBooking(db, operation, body, ip) {
   if (operation === 'context') {
     const stops = (await bookingStops(db)).map(stop => ({
       id: stop.id, name: stop.name, directions: stop.directions, status: stopCapacity(stop),
@@ -95,6 +102,7 @@ export async function publicOjekBooking(db, operation, body) {
       'Token ini sudah dipakai untuk pesanan lain.', 409);
     return publicOrder(db, existing);
   }
+  const fingerprint = addressHash(ip);
   const stop = (await bookingStops(db)).find(entry => entry.id === body.stop_id);
   assert(stop, 'Halte keberangkatan tidak ditemukan.', 404);
   const capacity = stopCapacity(stop);
@@ -102,8 +110,13 @@ export async function publicOjekBooking(db, operation, body) {
   const route = await one(db, `SELECT r.id,r.fare,r.to_stop_id,d.name to_name FROM ojek_routes r
     JOIN ojek_stops d ON d.id=r.to_stop_id WHERE r.id=? AND r.from_stop_id=? AND r.is_active=1`, body.route_id, stop.id);
   assert(route, 'Rute sudah tidak tersedia untuk halte ini.', 409);
+  const open = await one(db, `SELECT count(*)::integer total FROM ojek_orders
+    WHERE booking_ip_hash=? AND status='PENDING_PAYMENT' AND expires_at>now()`, fingerprint);
+  assert(open.total < openTicketLimit,
+    'Masih ada pesanan yang menunggu pembayaran dari perangkat ini. Selesaikan pembayarannya atau tunggu sampai kedaluwarsa.', 429);
   const order = await insert(db, 'ojek_orders', {
-    token_hash: key, route_id: route.id, from_stop_id: stop.id, to_stop_id: route.to_stop_id,
+    token_hash: key, booking_ip_hash: fingerprint,
+    route_id: route.id, from_stop_id: stop.id, to_stop_id: route.to_stop_id,
     from_name: stop.name, to_name: route.to_name, fare: route.fare,
     expires_at: new Date(Date.now() + 15 * 60000).toISOString()
   });

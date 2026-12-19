@@ -62,7 +62,8 @@ async function operations(db, url) {
     stops: stops.map(row => ({...row, booking_status: pickups.has(row.id) ? stopCapacity(pickups.get(row.id)) : null})),
     queue: await readyAt(db, stop),
     parked: await all(db, `${driverLookup} WHERE d.stop_id=? AND d.state IN ('BREAK','CHARGING','SERVICE') ORDER BY d.name`, stop),
-    moves: await all(db, `${moveLookup} WHERE m.arrived_at IS NULL AND (m.from_stop_id=? OR m.to_stop_id=?) ORDER BY m.created_at`, stop, stop),
+    moves: await all(db, `${moveLookup} WHERE m.arrived_at IS NULL AND m.cancelled_at IS NULL
+      AND (m.from_stop_id=? OR m.to_stop_id=?) ORDER BY m.created_at`, stop, stop),
     orders: orders.map(describe)
   };
 }
@@ -135,9 +136,9 @@ async function orderAction(db, user, action, body) {
     assert(!await one(db, 'SELECT id FROM ojek_orders WHERE payment_ref=?', paymentRef), 'Referensi QRIS ini sudah dipakai.', 409);
     const late = displayOrderStatus(order) === 'EXPIRED' || order.status === 'CANCELLED';
     const status = late ? 'CANCELLED' : 'WAITING';
-    await one(db, `UPDATE ojek_orders SET status=?,payment_status=?,payment_ref=?,paid_at=clock_timestamp(),
+    await one(db, `UPDATE ojek_orders SET status=?,payment_status=?,payment_ref=?,paid_at=?,
       boarding_code=?,cancellation_reason=?,row_version=row_version+1,updated_at=clock_timestamp() WHERE id=? RETURNING id`,
-    status, late ? 'REFUND_PENDING' : 'PAID', paymentRef, late ? null : String(randomInt(100000, 1000000)),
+    status, late ? 'REFUND_PENDING' : 'PAID', paymentRef, now(), late ? null : String(randomInt(100000, 1000000)),
     late ? order.cancellation_reason || 'Pembayaran diterima setelah tiket kedaluwarsa.' : null, order.id);
     await record(db, user, late ? 'LATE_PAYMENT' : 'CONFIRM_QRIS', 'orders', order.id, {fare: paid});
     return {ok: true, refund_pending: late};
@@ -156,7 +157,11 @@ async function orderAction(db, user, action, body) {
 
   if (action === 'depart') {
     assert(order.status === 'WAITING' && order.payment_status === 'PAID', 'Tiket belum siap berangkat.', 409);
-    assert(body.boarding_code === order.boarding_code, 'Kode naik tidak sesuai.');
+    // Kode naik hanya tersimpan di perangkat tamu. Bila tamu tidak dapat menunjukkannya,
+    // petugas tetap dapat memberangkatkan dengan alasan yang tercatat di audit.
+    const withoutCode = body.boarding_code === undefined || body.boarding_code === null || body.boarding_code === '';
+    const override = withoutCode ? text(body.reason, 'Alasan berangkat tanpa kode naik', 300) : '';
+    assert(withoutCode || body.boarding_code === order.boarding_code, 'Kode naik tidak sesuai.');
     const head = await one(db, "SELECT id FROM ojek_orders WHERE from_stop_id=? AND status='WAITING' ORDER BY paid_at,ticket_no LIMIT 1", stop);
     assert(head?.id === order.id, 'Layani tiket lunas yang berada paling depan dahulu.', 409);
     const [driver] = await readyAt(db, stop);
@@ -166,7 +171,8 @@ async function orderAction(db, user, action, body) {
       unit_code: driver.unit_code, departed_at: now()
     });
     await setDriverState(db, driver, 'IN_TRIP', stop);
-    await record(db, user, 'DEPART', 'orders', order.id, {driver: driver.id, unit: driver.unit_id, stop});
+    await record(db, user, withoutCode ? 'DEPART_WITHOUT_CODE' : 'DEPART', 'orders', order.id,
+      {driver: driver.id, unit: driver.unit_id, stop}, override);
     return {ok: true};
   }
 
@@ -178,13 +184,26 @@ async function orderAction(db, user, action, body) {
 
 async function operate(db, user, body) {
   const action = enumValue(body.action, [
-    'check-in','driver-state','relocate','arrive-move','confirm-qr','cancel','depart','arrive'
+    'check-in','driver-state','relocate','arrive-move','cancel-move','confirm-qr','cancel','depart','arrive'
   ], 'Tindakan');
   if (['check-in','driver-state','relocate'].includes(action)) return driverAction(db, user, action, body);
-  if (action === 'arrive-move') {
+  if (action === 'arrive-move' || action === 'cancel-move') {
     const move = await get(db, 'ojek_moves', body.move_id);
     revision(move, body);
-    assert(move.to_stop_id === body.stop_id && !move.arrived_at, 'Perpindahan ini sudah selesai atau menuju halte lain.', 409);
+    assert(!move.arrived_at && !move.cancelled_at, 'Perpindahan ini sudah selesai atau sudah dibatalkan.', 409);
+    if (action === 'cancel-move') {
+      // Motor yang mogok atau batal berpindah kembali tercatat di halte asal.
+      // Dapat dicatat dari halte asal maupun halte tujuan.
+      assert([move.from_stop_id, move.to_stop_id].includes(body.stop_id), 'Pilih halte asal atau halte tujuan perpindahan.', 409);
+      const reason = text(body.reason, 'Alasan pembatalan', 300);
+      const driver = await get(db, 'ojek_drivers', move.driver_id);
+      assert(driver.state === 'RELOCATING', 'Status motor sudah berubah.', 409);
+      await update(db, 'ojek_moves', move.id, move.row_version, {cancelled_at: now()});
+      await setDriverState(db, driver, 'BREAK', move.from_stop_id);
+      await record(db, user, 'CANCEL_MOVE', 'moves', move.id, {from: move.from_stop_id, to: move.to_stop_id}, reason);
+      return {ok: true};
+    }
+    assert(move.to_stop_id === body.stop_id, 'Perpindahan ini menuju halte lain.', 409);
     await update(db, 'ojek_moves', move.id, move.row_version, {arrived_at: now()});
     await arrived(db, user, 'moves', move.id, move.driver_id, move.to_stop_id, body.requeue);
     return {ok: true};
@@ -303,7 +322,7 @@ async function history(db, url) {
     moves: ticket ? [] : await all(db, `${moveLookup} WHERE m.created_at>=? AND m.created_at<? ORDER BY m.created_at DESC LIMIT 50`, start, end),
     move_counts: ticket ? [] : await all(db, `SELECT a.name from_name,b.name to_name,count(*)::integer total FROM ojek_moves m
       JOIN ojek_stops a ON a.id=m.from_stop_id JOIN ojek_stops b ON b.id=m.to_stop_id
-      WHERE m.created_at>=? AND m.created_at<? GROUP BY a.name,b.name ORDER BY a.name,b.name`, start, end),
+      WHERE m.cancelled_at IS NULL AND m.created_at>=? AND m.created_at<? GROUP BY a.name,b.name ORDER BY a.name,b.name`, start, end),
     wait_times: ticket ? [] : await all(db, `SELECT from_name,to_name,count(*)::integer total,
       round(avg(extract(epoch FROM (departed_at-paid_at))/60),1)::float8 minutes FROM ojek_orders
       WHERE departed_at>=? AND departed_at<? GROUP BY from_name,to_name ORDER BY from_name,to_name`, start, end)

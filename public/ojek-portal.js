@@ -71,7 +71,8 @@ function operationPage(data) {
   ]));
   const moveRows = data.moves.map(move => row([
     esc(move.driver_name) + ' · ' + esc(move.unit_code), routeLabel(move), esc(move.reason),
-    move.to_stop_id === stop.id ? act('Konfirmasi tiba','arrive-move',move.id,true) : status('RELOCATING')
+    actions(move.to_stop_id === stop.id ? act('Konfirmasi tiba','arrive-move',move.id,true) : status('RELOCATING'),
+      act('Batalkan','cancel-move',move.id))
   ]));
   const queueRows = data.queue.map((driver,index) => row([
     String(index+1), esc(driver.name), esc(driver.unit_code), formatTime(driver.queued_at),
@@ -117,7 +118,8 @@ function historyPage(data, params) {
       + section('Perpindahan per arah',table(['Arah','Jumlah unit berpindah'],
         data.move_counts.map(item => row([routeLabel(item),number(item.total)])), 'Belum ada perpindahan'))
       + section('50 perpindahan terbaru',table(['Arah','Motor','Waktu (WITA)','Alasan','Tiba (WITA)'],
-        data.moves.map(move => row([routeLabel(move),esc(move.unit_code),moment(move.created_at),esc(move.reason),moment(move.arrived_at)])),
+        data.moves.map(move => row([routeLabel(move),esc(move.unit_code),moment(move.created_at),esc(move.reason),
+          move.cancelled_at ? 'Dibatalkan ' + moment(move.cancelled_at) : moment(move.arrived_at)])),
         'Belum ada riwayat perpindahan')) : '');
 }
 
@@ -317,8 +319,14 @@ function tripDialog(data, action, id) {
     const driver = data.queue[0];
     if (!driver) throw new Error('Motor siap belum tersedia.');
     formDialog('Berangkat · ' + order.ticket,
-      field('Kode naik penumpang','boarding_code','text','','inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"'),
-    value => apply({...value,driver_id:driver.id}),{submit:'Berangkat',note:driver.name + ' · ' + driver.unit_code + ' · ' + order.to_name});
+      field('Kode naik penumpang','boarding_code','text','','optional inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"') +
+      field('Alasan bila penumpang tidak dapat menunjukkan kode','reason','textarea','','optional maxlength="300"'),
+    value => {
+      const code = String(value.boarding_code || '').trim(), reason = String(value.reason || '').trim();
+      if (!code && !reason) throw new Error('Isi kode naik, atau tulis alasan bila penumpang tidak dapat menunjukkannya.');
+      return apply({...value,boarding_code:code,reason,driver_id:driver.id});
+    },{submit:'Berangkat',note:driver.name + ' · ' + driver.unit_code + ' · ' + order.to_name +
+      '. Kode naik hanya ada di perangkat tamu; tanpa kode, alasannya tercatat di Riwayat Aktivitas.'});
   }
   if (action === 'arrive') {
     const canQueue = data.stops.find(stop => stop.id === to_stop_id)?.is_pickup;
@@ -391,6 +399,12 @@ export function bindOjekPage() {
         const move = data.moves.find(item => item.id === id);
         formDialog('Tiba · ' + move.unit_code,field('Pengemudi siap dan masuk antrean halte ini','requeue','checkbox',true),
           value => send('operations',{...value,action,move_id:id,stop_id:data.stop,row_version:move.row_version}),{submit:'Tandai tiba'});
+      }
+      if (action === 'cancel-move') {
+        const move = data.moves.find(item => item.id === id);
+        formDialog('Batalkan perpindahan · ' + move.unit_code,reasonField('Alasan pembatalan'),
+          value => send('operations',{...value,action,move_id:id,stop_id:data.stop,row_version:move.row_version},'Perpindahan dibatalkan.'),
+          {submit:'Batalkan perpindahan',note:'Motor kembali tercatat di ' + move.from_name + ' dengan status Istirahat.'});
       }
       if (action === 'refund') {
         const order = data.refund_queue.find(item => item.id === id);

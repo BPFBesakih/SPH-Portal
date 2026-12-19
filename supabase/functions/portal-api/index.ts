@@ -88,7 +88,7 @@ export default {
     assert(allowed,'Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.',429);
     const result=await transaction(client,identity,storage,async db=>{
      if(b.operation!=='book')await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-     return publicOjekBooking(db,b.operation,b.body);
+     return publicOjekBooking(db,b.operation,b.body,b.client_ip);
     },b.operation==='book');
     return Response.json({ok:true,result},{headers:{'Cache-Control':'no-store'}});
    }

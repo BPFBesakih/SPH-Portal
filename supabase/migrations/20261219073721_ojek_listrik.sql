@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS portal.ojek_orders (
   id text PRIMARY KEY,
   ticket_no bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
   token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[a-f0-9]{64}$'),
+  booking_ip_hash text CHECK (booking_ip_hash IS NULL OR booking_ip_hash ~ '^[a-f0-9]{64}$'),
   route_id text NOT NULL REFERENCES portal.ojek_routes(id),
   from_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
   to_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
@@ -108,10 +109,12 @@ CREATE TABLE IF NOT EXISTS portal.ojek_moves (
   to_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
   reason text NOT NULL,
   arrived_at timestamptz,
+  cancelled_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   row_version integer NOT NULL DEFAULT 1,
-  CHECK (from_stop_id <> to_stop_id)
+  CHECK (from_stop_id <> to_stop_id),
+  CHECK (arrived_at IS NULL OR cancelled_at IS NULL)
 );
 
 CREATE TABLE IF NOT EXISTS portal.ojek_booking_quota (
@@ -130,9 +133,17 @@ CREATE INDEX IF NOT EXISTS ojek_order_paid ON portal.ojek_orders(paid_at) WHERE 
 CREATE INDEX IF NOT EXISTS ojek_order_completed ON portal.ojek_orders(completed_at) WHERE completed_at IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_driver_trip ON portal.ojek_orders(driver_id) WHERE status='IN_TRIP';
 CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_unit_trip ON portal.ojek_orders(unit_id) WHERE status='IN_TRIP';
-CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_move ON portal.ojek_moves(driver_id) WHERE arrived_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_move ON portal.ojek_moves(driver_id) WHERE arrived_at IS NULL AND cancelled_at IS NULL;
+CREATE INDEX IF NOT EXISTS ojek_order_booking_ip ON portal.ojek_orders(booking_ip_hash) WHERE status='PENDING_PAYMENT';
 CREATE INDEX IF NOT EXISTS ojek_move_created ON portal.ojek_moves(created_at DESC);
 CREATE INDEX IF NOT EXISTS ojek_quota_bucket ON portal.ojek_booking_quota(bucket);
+
+-- Menyelaraskan basis data uji yang sempat memakai versi berkas ini sebelum
+-- pembatalan perpindahan dan batas pesanan per perangkat ditambahkan.
+ALTER TABLE portal.ojek_orders ADD COLUMN IF NOT EXISTS booking_ip_hash text;
+ALTER TABLE portal.ojek_moves ADD COLUMN IF NOT EXISTS cancelled_at timestamptz;
+DROP INDEX IF EXISTS portal.ojek_one_active_move;
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_move ON portal.ojek_moves(driver_id) WHERE arrived_at IS NULL AND cancelled_at IS NULL;
 
 DO $rls$
 DECLARE table_name text;

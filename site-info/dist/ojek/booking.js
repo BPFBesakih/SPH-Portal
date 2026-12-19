@@ -1,6 +1,9 @@
 const panel = document.querySelector('#booking-panel');
 const network = document.querySelector('#network-message');
 const storageKey = 'besakih-ojek-ticket';
+// Tiket bertahan walau tab ditutup atau HP mati, karena kode naik hanya ada di
+// perangkat tamu. Tiket lama dilupakan setelah 12 jam.
+const ticketMaxAge = 12 * 3600000;
 const closed = {
   CLOSED: 'Pemesanan di halte ini sedang ditutup.',
   OUTSIDE_HOURS: 'Pemesanan tersedia selama jam operasional halte.',
@@ -21,15 +24,16 @@ const selectedStop = new URLSearchParams(location.search).get('halte');
 
 let attempt = null, order = null, timer, busy = false;
 try {
-  const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
-  if (saved?.token && (!selectedStop || selectedStop === saved.stop_id)) attempt = saved;
-} catch { /* The current tab can still hold the ticket when storage is blocked. */ }
+  const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+  if (saved?.token && Date.now() - Number(saved.at || 0) < ticketMaxAge &&
+      (!selectedStop || selectedStop === saved.stop_id)) attempt = saved;
+} catch { /* The page still works when storage is blocked. */ }
 
 function save(value) {
-  attempt = value;
+  attempt = value && {...value, at: Number(value.at) || Date.now()};
   try {
-    if (value) sessionStorage.setItem(storageKey, JSON.stringify(value));
-    else sessionStorage.removeItem(storageKey);
+    if (attempt) localStorage.setItem(storageKey, JSON.stringify(attempt));
+    else localStorage.removeItem(storageKey);
   } catch { /* Keep the ticket in memory. */ }
 }
 
@@ -147,7 +151,7 @@ async function book(payload) {
   const button = panel.querySelector('button[type=submit], [data-action=retry]');
   if (button) button.disabled = true;
   try {
-    applyOrder(await request('book', payload));
+    applyOrder(await request('book', {token: payload.token, stop_id: payload.stop_id, route_id: payload.route_id}));
   } catch (error) {
     message(error.message);
     if (error.status === 409 || error.status === 404 || error.status === 422) {

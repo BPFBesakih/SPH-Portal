@@ -8,6 +8,8 @@ Tambahan 5 November 2026 (diperbarui 27 November): modul **Absensi** tahap 1 tay
 
 Tambahan 12 November 2026: modul **E-Arsip Humas** tahap 1 dibangun di cabang `claude/humas-e-arsip-tahap-1` dari PRD Final (Q01–Q40) dan **belum dirilis**. Arsip dokumen administrasi per bagian dengan pengawasan Humas: role baru Humas dan Pengawas Arsip, petugas arsip ditunjuk administrator, klasifikasi Biasa/Rahasia dengan penyamaran di server, izin unduh terpisah. Super Admin dan IT Admin hanya menunjuk petugas dan tidak otomatis membaca arsip Rahasia. Parameter RT pada PRD dipakai sebagai bawaan dan perlu disahkan sebelum rilis. Rincian, penyimpangan, urutan rilis, dan rollback: `docs/E-ARSIP.md`.
 
+Tambahan 19 Desember 2026: modul **Ojek Listrik** dibangun di cabang `codex/ojek-listrik` (PR #66) dan **belum dirilis**. Ruang kerja sendiri dengan menu Operasional Halte, Perjalanan, Pengemudi & Armada, Halte/Rute & Tarif, serta Pembayaran & Bagi Hasil; role baru Pengelola, Petugas Halte, dan Keuangan Ojek Listrik. Tamu memesan tanpa login di `/ojek/` lewat QR halte, membayar QRIS yang dicocokkan petugas di akun merchant, lalu menunjukkan kode naik. Antrean pengemudi per halte mengikuti urutan check-in. Bagi hasil perjalanan selesai 55% Badan Pengelola, 5% Koperasi, 40% mitra pengemudi. Empat halte dimigrasikan dengan pemesanan tertutup; rute Manik Mas ↔ Padma Bhuana Rp10.000 aktif, Batu Madeg dan Pedarman Rp15.000 satu arah belum aktif. Aturan domainnya ditulis manual di jalur cloud, bukan di `lib/`, sehingga modul ini tidak ada pada pemasangan lokal. Rincian, urutan rilis, dan rollback: [OJEK-LISTRIK.md](OJEK-LISTRIK.md).
+
 Tambahan 13 November 2026: E-Arsip dirilis lewat PR #32 dan #33 (12 November); PR #34 memperbarui kewenangan (Super Admin mengelola semua arsip, Kepala Urusan mencabut petugas bawahannya). Sesuai PRD 10.1, navigasinya dipindah dari menu bersama ke ruang kerja **Humas** (Humas → E-Arsip) di pemilih modul, termasuk Petugas Arsip.
 
 ## 1. Ringkasan terkini
@@ -288,6 +290,7 @@ Dokumen ini sengaja mandiri. Nama berikut membantu mencari rincian saat reposito
 | Formulir | `docs/LAPORAN-CEPAT-2026-10-23.md`, `docs/coaching-native.md`, arsip `integrations/coaching-google/README.md`. |
 | Absensi | `docs/ABSENSI.md` (tahap 1 tayang; absen untuk orang lain hanya oleh atasan langsung; MASUK/PULANG masing-masing sekali sehari sesuai urutan). |
 | E-Arsip Humas | `docs/E-ARSIP.md` (tahap 1, dirilis 12 November 2026). Ruang kerja **Humas → E-Arsip**. |
+| Ojek Listrik | `docs/OJEK-LISTRIK.md` (PR #66, belum dirilis). Ruang kerja **Ojek Listrik**; pemesanan tamu di `/ojek/`. |
 | Performa | `docs/PERFORMA-PORTAL-2026-10-19.md`, `docs/PERFORMA-PORTAL-2026-10-23.md`, `docs/PERFORMA-UNGGAHAN-2026-10-23.md`. |
 | Website lokal | `docs/BESAKIH-WEBSITE-LOCAL.md`, `docs/RISET-BESAKIH-ORG-2026-10-18.md`, `docs/BESAKIH-PHOTO-SOURCES.md`. |
 | Validasi / alternatif lokal | `docs/VERIFICATION.md`, `docs/DEPLOYMENT.md`; bukti rinci di `test-results/` yang tidak dipublikasikan ke Git. |
