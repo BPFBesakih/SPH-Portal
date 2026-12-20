@@ -1,5 +1,18 @@
 BEGIN;
 
+-- Versi uji lama berkas ini (alur petugas halte) memakai bentuk tabel yang berbeda.
+-- Hentikan migrasi supaya tidak setengah jadi; hapus dulu tabel lama (docs/OJEK-LISTRIK.md).
+DO $guard$
+BEGIN
+  IF to_regclass('portal.ojek_drivers') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'portal' AND table_name = 'ojek_drivers' AND column_name = 'employee_id'
+  ) THEN
+    RAISE EXCEPTION 'Tabel ojek_* versi uji lama masih ada. Hapus dulu (docs/OJEK-LISTRIK.md bagian Rollback), lalu jalankan ulang migrasi ini.';
+  END IF;
+END
+$guard$;
+
 CREATE TABLE IF NOT EXISTS portal.ojek_stops (
   id text PRIMARY KEY CHECK (id ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
   name text NOT NULL,
@@ -9,14 +22,25 @@ CREATE TABLE IF NOT EXISTS portal.ojek_stops (
   opens_at time NOT NULL DEFAULT '07:00',
   closes_at time NOT NULL DEFAULT '17:00',
   waiting_limit integer NOT NULL DEFAULT 10 CHECK (waiting_limit BETWEEN 1 AND 100),
+  pickup_timeout_min integer NOT NULL DEFAULT 10 CHECK (pickup_timeout_min BETWEEN 3 AND 60),
   merchant_name text,
   qris_image text,
+  latitude double precision CHECK (latitude BETWEEN -90 AND 90),
+  longitude double precision CHECK (longitude BETWEEN -180 AND 180),
+  radius_m integer NOT NULL DEFAULT 75 CHECK (radius_m BETWEEN 20 AND 500),
+  -- Kunci QR antre (berganti tiap hari WITA) dan QR selesai (tetap) halte ini.
+  qr_secret text NOT NULL DEFAULT encode(sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text,'UTF8')),'hex')
+    CHECK (qr_secret ~ '^[a-f0-9]{64}$'),
+  qr_version integer NOT NULL DEFAULT 1 CHECK (qr_version BETWEEN 1 AND 1000000),
+  display_key_hash text CHECK (display_key_hash ~ '^[a-f0-9]{64}$'),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   row_version integer NOT NULL DEFAULT 1,
   CHECK (opens_at < closes_at),
   CHECK (qris_image IS NULL OR octet_length(qris_image) <= 110000),
-  CHECK (booking_open = 0 OR (is_pickup = 1 AND merchant_name IS NOT NULL AND qris_image IS NOT NULL))
+  CHECK ((latitude IS NULL) = (longitude IS NULL)),
+  CHECK (display_key_hash IS NULL OR is_pickup = 1),
+  CHECK (booking_open = 0 OR (is_pickup = 1 AND merchant_name IS NOT NULL AND qris_image IS NOT NULL AND latitude IS NOT NULL))
 );
 
 CREATE TABLE IF NOT EXISTS portal.ojek_routes (
@@ -24,6 +48,7 @@ CREATE TABLE IF NOT EXISTS portal.ojek_routes (
   from_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
   to_stop_id text NOT NULL REFERENCES portal.ojek_stops(id),
   instructions text NOT NULL DEFAULT '',
+  est_minutes integer CHECK (est_minutes BETWEEN 1 AND 180),
   fare integer NOT NULL CHECK (fare BETWEEN 100 AND 1000000),
   is_active smallint NOT NULL DEFAULT 0 CHECK (is_active IN (0,1)),
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -36,25 +61,32 @@ CREATE TABLE IF NOT EXISTS portal.ojek_routes (
 CREATE TABLE IF NOT EXISTS portal.ojek_units (
   id text PRIMARY KEY,
   code text NOT NULL UNIQUE,
+  plate_no text NOT NULL UNIQUE CHECK (plate_no ~ '^[A-Z0-9]+( [A-Z0-9]+){0,3}$' AND length(plate_no) BETWEEN 3 AND 15),
   is_active smallint NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   row_version integer NOT NULL DEFAULT 1
 );
 
+-- Pengemudi adalah pegawai portal. Ia masuk ke SPH-Portal dengan akunnya sendiri
+-- (role Pengemudi Ojek Listrik) dan memakai satu motor tetap.
 CREATE TABLE IF NOT EXISTS portal.ojek_drivers (
   id text PRIMARY KEY,
+  employee_id text NOT NULL REFERENCES portal.employees(id),
   name text NOT NULL,
   badge_code text NOT NULL UNIQUE,
   unit_id text NOT NULL REFERENCES portal.ojek_units(id),
   is_active smallint NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
   stop_id text REFERENCES portal.ojek_stops(id),
-  state text NOT NULL DEFAULT 'OFF_DUTY' CHECK (state IN ('OFF_DUTY','READY','IN_TRIP','BREAK','CHARGING','SERVICE','RELOCATING')),
+  state text NOT NULL DEFAULT 'OFF_DUTY'
+    CHECK (state IN ('OFF_DUTY','READY','ASSIGNED','IN_TRIP','RETURNING','BREAK','CHARGING','SERVICE','RELOCATING')),
   queued_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   row_version integer NOT NULL DEFAULT 1,
-  CHECK ((state = 'READY') = (queued_at IS NOT NULL)),
+  -- Pengemudi yang sedang menjemput tetap memegang urutannya, supaya kembali ke
+  -- depan bila penumpangnya tidak datang.
+  CHECK ((state IN ('READY','ASSIGNED')) = (queued_at IS NOT NULL)),
   CHECK (state = 'OFF_DUTY' OR stop_id IS NOT NULL),
   CHECK (is_active = 1 OR state = 'OFF_DUTY')
 );
@@ -77,6 +109,8 @@ CREATE TABLE IF NOT EXISTS portal.ojek_orders (
   refund_ref text UNIQUE,
   boarding_code text CHECK (boarding_code ~ '^[0-9]{6}$'),
   paid_at timestamptz,
+  assigned_at timestamptz,
+  released_at timestamptz,
   departed_at timestamptz,
   completed_at timestamptz,
   refunded_at timestamptz,
@@ -85,6 +119,13 @@ CREATE TABLE IF NOT EXISTS portal.ojek_orders (
   driver_name text,
   unit_id text REFERENCES portal.ojek_units(id),
   unit_code text,
+  plate_no text,
+  pickup_method text CHECK (pickup_method IN ('SCAN','CODE','OVERRIDE')),
+  completion_method text CHECK (completion_method IN ('SCAN','OVERRIDE')),
+  completion_latitude double precision,
+  completion_longitude double precision,
+  completion_accuracy_m integer,
+  completion_distance_m integer,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   row_version integer NOT NULL DEFAULT 1,
@@ -94,9 +135,17 @@ CREATE TABLE IF NOT EXISTS portal.ojek_orders (
   CHECK ((payment_status = 'REFUNDED') = (refund_ref IS NOT NULL AND refunded_at IS NOT NULL)),
   CHECK ((status IN ('WAITING','IN_TRIP','COMPLETED')) = (payment_status = 'PAID')),
   CHECK ((status IN ('WAITING','IN_TRIP','COMPLETED')) = (boarding_code IS NOT NULL)),
-  CHECK (status IN ('IN_TRIP','COMPLETED') OR (driver_id IS NULL AND unit_id IS NULL AND departed_at IS NULL)),
-  CHECK (status NOT IN ('IN_TRIP','COMPLETED') OR (driver_id IS NOT NULL AND unit_id IS NOT NULL AND departed_at IS NOT NULL)),
+  -- Pengemudi ditugaskan saat tiket lunas (WAITING), lalu memindai QR penumpang (IN_TRIP).
+  CHECK (status IN ('WAITING','IN_TRIP','COMPLETED') OR (driver_id IS NULL AND unit_id IS NULL)),
+  CHECK ((driver_id IS NULL) = (unit_id IS NULL)),
+  CHECK ((driver_id IS NULL) = (assigned_at IS NULL)),
+  CHECK (status NOT IN ('IN_TRIP','COMPLETED') OR (driver_id IS NOT NULL AND departed_at IS NOT NULL AND pickup_method IS NOT NULL)),
+  CHECK (status IN ('IN_TRIP','COMPLETED') OR (departed_at IS NULL AND pickup_method IS NULL)),
+  CHECK (released_at IS NULL OR (status = 'WAITING' AND driver_id IS NULL)),
   CHECK ((status = 'COMPLETED') = (completed_at IS NOT NULL)),
+  CHECK ((status = 'COMPLETED') = (completion_method IS NOT NULL)),
+  CHECK (completion_method IS DISTINCT FROM 'SCAN' OR (completion_latitude IS NOT NULL AND completion_longitude IS NOT NULL
+    AND completion_accuracy_m IS NOT NULL AND completion_distance_m IS NOT NULL)),
   CHECK ((status = 'CANCELLED') = (cancellation_reason IS NOT NULL))
 );
 
@@ -126,24 +175,20 @@ CREATE TABLE IF NOT EXISTS portal.ojek_booking_quota (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_driver_per_motor ON portal.ojek_drivers(unit_id) WHERE is_active=1;
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_driver_per_employee ON portal.ojek_drivers(employee_id) WHERE is_active=1;
 CREATE INDEX IF NOT EXISTS ojek_ready_queue ON portal.ojek_drivers(stop_id,queued_at,id) WHERE state='READY';
 CREATE INDEX IF NOT EXISTS ojek_waiting_queue ON portal.ojek_orders(from_stop_id,paid_at,ticket_no) WHERE status='WAITING';
 CREATE INDEX IF NOT EXISTS ojek_order_created ON portal.ojek_orders(created_at DESC);
 CREATE INDEX IF NOT EXISTS ojek_order_paid ON portal.ojek_orders(paid_at) WHERE paid_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ojek_order_completed ON portal.ojek_orders(completed_at) WHERE completed_at IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_driver_trip ON portal.ojek_orders(driver_id) WHERE status='IN_TRIP';
-CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_unit_trip ON portal.ojek_orders(unit_id) WHERE status='IN_TRIP';
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_driver_order ON portal.ojek_orders(driver_id)
+  WHERE status IN ('WAITING','IN_TRIP') AND driver_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_unit_order ON portal.ojek_orders(unit_id)
+  WHERE status IN ('WAITING','IN_TRIP') AND unit_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_move ON portal.ojek_moves(driver_id) WHERE arrived_at IS NULL AND cancelled_at IS NULL;
 CREATE INDEX IF NOT EXISTS ojek_order_booking_ip ON portal.ojek_orders(booking_ip_hash) WHERE status='PENDING_PAYMENT';
 CREATE INDEX IF NOT EXISTS ojek_move_created ON portal.ojek_moves(created_at DESC);
 CREATE INDEX IF NOT EXISTS ojek_quota_bucket ON portal.ojek_booking_quota(bucket);
-
--- Menyelaraskan basis data uji yang sempat memakai versi berkas ini sebelum
--- pembatalan perpindahan dan batas pesanan per perangkat ditambahkan.
-ALTER TABLE portal.ojek_orders ADD COLUMN IF NOT EXISTS booking_ip_hash text;
-ALTER TABLE portal.ojek_moves ADD COLUMN IF NOT EXISTS cancelled_at timestamptz;
-DROP INDEX IF EXISTS portal.ojek_one_active_move;
-CREATE UNIQUE INDEX IF NOT EXISTS ojek_one_active_move ON portal.ojek_moves(driver_id) WHERE arrived_at IS NULL AND cancelled_at IS NULL;
 
 DO $rls$
 DECLARE table_name text;
@@ -155,16 +200,18 @@ BEGIN
 END
 $rls$;
 
+-- Satu rute dulu: Manik Mas → Padma Bhuana. Padma Bhuana menjadi titik selesai;
+-- rute baliknya disimpan nonaktif untuk pengembangan berikutnya.
 INSERT INTO portal.ojek_stops (id,name,directions,is_pickup) VALUES
   ('manik-mas','Wantilan Manik Mas','Di sebelah halte shuttle bus Manik Mas.',1),
-  ('padma-bhuana','Padma Bhuana','Di tikungan pemberhentian shuttle bus depan Patung Padma Bhuana.',1),
+  ('padma-bhuana','Padma Bhuana','Di tikungan pemberhentian shuttle bus depan Patung Padma Bhuana.',0),
   ('batu-madeg','Batu Madeg','Titik turun.',0),
   ('pedarman','Pedarman','Titik turun.',0)
 ON CONFLICT(id) DO NOTHING;
 
 INSERT INTO portal.ojek_routes (id,from_stop_id,to_stop_id,instructions,fare,is_active) VALUES
   ('manik-mas-padma-bhuana','manik-mas','padma-bhuana','',10000,1),
-  ('padma-bhuana-manik-mas','padma-bhuana','manik-mas','Melalui Margi Agung.',10000,1),
+  ('padma-bhuana-manik-mas','padma-bhuana','manik-mas','Melalui Margi Agung.',10000,0),
   ('manik-mas-batu-madeg','manik-mas','batu-madeg','',15000,0),
   ('manik-mas-pedarman','manik-mas','pedarman','',15000,0)
 ON CONFLICT(id) DO NOTHING;
@@ -172,21 +219,25 @@ ON CONFLICT(id) DO NOTHING;
 INSERT INTO public.app_permissions(code,module_code,resource,action) VALUES
   ('ojek.operations.manage','ojek','ojek.operations','manage'),
   ('ojek.settings.manage','ojek','ojek.settings','manage'),
-  ('ojek.finance.manage','ojek','ojek.finance','manage')
+  ('ojek.finance.manage','ojek','ojek.finance','manage'),
+  ('ojek.driver.use','ojek','ojek.driver','use')
 ON CONFLICT(code) DO NOTHING;
 
 INSERT INTO public.app_roles(code,name) VALUES
   ('OJEK_PENGELOLA','Pengelola Ojek Listrik'),
   ('OJEK_PETUGAS','Petugas Halte Ojek Listrik'),
-  ('OJEK_KEUANGAN','Keuangan Ojek Listrik')
+  ('OJEK_KEUANGAN','Keuangan Ojek Listrik'),
+  ('OJEK_PENGEMUDI','Pengemudi Ojek Listrik')
 ON CONFLICT(code) DO NOTHING;
 
 INSERT INTO public.app_role_permissions(role_id,permission_id)
 SELECT r.id,p.id FROM public.app_roles r CROSS JOIN public.app_permissions p
 WHERE p.module_code='ojek' AND (
-  r.code IN ('SUPER_ADMIN','OJEK_PENGELOLA') OR
+  r.code='SUPER_ADMIN' OR
+  (r.code='OJEK_PENGELOLA' AND p.code<>'ojek.driver.use') OR
   (r.code='OJEK_PETUGAS' AND p.code='ojek.operations.manage') OR
-  (r.code='OJEK_KEUANGAN' AND p.code='ojek.finance.manage')
+  (r.code='OJEK_KEUANGAN' AND p.code='ojek.finance.manage') OR
+  (r.code='OJEK_PENGEMUDI' AND p.code='ojek.driver.use')
 )
 ON CONFLICT DO NOTHING;
 

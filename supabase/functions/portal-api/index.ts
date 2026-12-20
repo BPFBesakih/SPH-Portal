@@ -6,7 +6,7 @@ import {AppError,assert,one,run,audit,now} from '../_shared/portal/db.mjs';
 import {createIdentity} from '../_shared/portal/identity.mjs';
 import {createDriveStorage,driveModuleForOperation} from '../_shared/portal/drive.mjs';
 import {routeOperation} from '../_shared/portal/router.mjs';
-import {isOjekBookingOperation,publicOjekBooking,takeOjekBookingSlot} from '../_shared/portal/ojek-booking.mjs';
+import {isOjekBookingOperation,isOjekBookingWrite,publicOjekBooking,takeOjekBookingSlot} from '../_shared/portal/ojek-booking.mjs';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -87,9 +87,9 @@ export default {
     const allowed=await transaction(client,identity,storage,db=>takeOjekBookingSlot(db,b.operation,b.client_ip),true,'ojek');
     assert(allowed,'Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.',429);
     const result=await transaction(client,identity,storage,async db=>{
-     if(b.operation!=='book')await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+     if(!isOjekBookingWrite(b.operation))await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
      return publicOjekBooking(db,b.operation,b.body,b.client_ip);
-    },b.operation==='book');
+    },isOjekBookingWrite(b.operation));
     return Response.json({ok:true,result},{headers:{'Cache-Control':'no-store'}});
    }
    if(b.action==='health'){

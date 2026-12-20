@@ -34,6 +34,36 @@
 .ojek-qr svg { width: min(14rem,100%); height: auto; background: #fff; }
 .ojek-qr code { overflow-wrap: anywhere; }
 .ojek-camera { width: 100%; max-height: 55vh; background: #202420; border-radius: .6rem; }
+.ojek-workspace .notice { margin-bottom: 0; }
+.ojek-workspace .notice p { margin: 0; }
+.ojek-nowrap { white-space: nowrap; }
+.ojek-hint { padding: 0 1rem .9rem; margin: 0; font-size: .85rem; }
+.ojek-updated { margin: 0; font-size: .82rem; text-align: end; }
+.ojek-stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap: .65rem; }
+.ojek-stat { display: grid; gap: .2rem; padding: .8rem 1rem; }
+.ojek-stat span { font-size: .82rem; color: var(--md-sys-color-on-surface-variant); }
+.ojek-stat strong { font-size: 1.6rem; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.ojek-stat small { font-size: .75rem; color: var(--md-sys-color-on-surface-variant); }
+.ojek-columns { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,26rem),1fr)); gap: 1rem; align-items: start; }
+.ojek-link { width: 100%; min-height: 2.6rem; padding: .5rem .7rem; border: 1px solid var(--md-sys-color-outline-variant); border-radius: .5rem;
+  background: var(--md-sys-color-surface-container-low); color: var(--md-sys-color-on-surface); font: inherit; font-size: .8rem; }
+/* Mode pengemudi: satu kolom, tombol besar untuk dipakai dengan satu tangan di halte. */
+.ojek-driver { display: grid; gap: .85rem; max-width: 34rem; }
+.ojek-driver-head { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; padding: .9rem 1rem; }
+.ojek-driver-head > div { display: grid; gap: .1rem; }
+.ojek-driver-head strong { font-size: 1.15rem; }
+.ojek-driver-state { justify-items: end; text-align: end; }
+.ojek-driver-state small { color: var(--md-sys-color-on-surface-variant); font-size: .78rem; }
+.ojek-driver-panel { display: grid; gap: .35rem; padding: 1rem 1.1rem; }
+.ojek-driver-panel p { margin: 0; }
+.ojek-alert { border-inline-start: .35rem solid var(--md-sys-color-primary); }
+.ojek-position { font-size: 2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ojek-mini-queue { margin: .35rem 0 0; padding-inline-start: 1.4rem; display: grid; gap: .15rem; }
+.ojek-mini-queue li.mine { font-weight: 700; color: var(--md-sys-color-primary); }
+.ojek-mini-queue small { color: var(--md-sys-color-on-surface-variant); }
+.ojek-big { width: 100%; min-height: 3.6rem; font-size: 1.05rem; white-space: normal; text-align: center; }
+.ojek-driver-tools { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.ojek-driver > p.muted { margin: -.35rem 0 0; font-size: .85rem; }
 @media (max-width: 44rem) {
   .ojek-workspace .card-header { padding: .7rem .8rem; }
   .ojek-date-filter { align-items: stretch; }

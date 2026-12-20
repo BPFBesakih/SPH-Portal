@@ -9,7 +9,7 @@ const respond = (body, status = 200) => Response.json(body, {status, headers});
 export async function handleOjekBooking(request, env, fetchImpl = globalThis.fetch) {
   try {
     const url = new URL(request.url);
-    const match = /^\/api\/ojek-booking\/(context|book|status)$/.exec(url.pathname);
+    const match = /^\/api\/ojek-booking\/(context|book|status|reassign|present|display)$/.exec(url.pathname);
     if (!match || url.search) return respond({error: 'Alamat tidak ditemukan.'}, 404);
     if (request.method !== 'POST') return respond({error: 'Metode tidak diizinkan.'}, 405);
     const origins = [env.PORTAL_ORIGIN, env.PORTAL_LEGACY_ORIGIN].filter(Boolean);

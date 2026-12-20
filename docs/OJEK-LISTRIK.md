@@ -1,73 +1,136 @@
 # Modul Ojek Listrik
 
-**Dibuat 19 Desember 2026, diperbarui 20 Desember 2026 (UTC+8).** Modul operasional ojek listrik di kawasan: pemesanan tamu lewat QR halte, antrean pengemudi per halte, pembayaran QRIS yang dicocokkan petugas, dan rekap bagi hasil. Dibangun pada cabang `codex/ojek-listrik` (PR #66) di atas master `40d811f`. **Belum dirilis.**
+**Dibuat 19 Desember 2026; alur diubah 20 Desember 2026 (UTC+8).** Layanan ojek motor listrik kawasan: 15 motor, masing-masing dipegang satu staf kantor sebagai pengemudi. Pengemudi masuk antrean dengan memindai QR di layar halte Manik Mas, penumpang membeli tiket lewat QR tetap, tiket lunas langsung mendapat pengemudi terdepan, dan perjalanan selesai dengan pindai QR di Padma Bhuana yang hanya sah di lokasi itu. Dibangun pada cabang `codex/ojek-listrik` (PR #66) di atas master `40d811f`. **Belum dirilis.**
 
-## 1. Ruang kerja dan hak akses
+## 1. Alur
 
-Ruang kerja **Ojek Listrik** berisi lima menu:
+**Pengemudi (staf kantor, akun SPH-Portal sendiri)**
+
+1. Buka SPH-Portal → Ojek Listrik → **Mode Pengemudi** → **Masuk antrean**, lalu pindai QR antre di layar halte Manik Mas. QR itu berganti otomatis tiap pukul 00.00 WITA. Server memeriksa QR hari ini, lokasi HP dalam radius halte, dan motor aktif. Urutan mengantar = urutan pindai. Ini terpisah dari Absensi pegawai.
+2. Begitu ada tiket lunas, pengemudi terdepan langsung ditugaskan. Nama dan nomor pelatnya tampil di HP penumpang dan di layar halte; HP pengemudi bergetar.
+3. Pengemudi memindai **QR tiket** di HP penumpang (cadangan: ketik nomor tiket + kode naik 6 angka). Server memeriksa tiket lunas, belum dipakai, dan memang ditugaskan kepadanya. QR tiket hanya sekali pakai.
+4. Di Padma Bhuana pengemudi memindai **QR selesai** yang ditempel di halte. Selesai hanya sah bila QR benar **dan** lokasi HP dalam radius halte; jarak dan akurasinya tercatat.
+5. Pengemudi kembali ke Manik Mas lalu memindai QR antre lagi. Ia tidak otomatis masuk antrean saat selesai, supaya penumpang tidak ditugaskan ke pengemudi yang masih di jalan.
+6. Pengemudi dapat mengubah statusnya sendiri: Istirahat, Isi daya, Servis, Selesai bertugas (keluar antrean).
+
+**Penumpang (tanpa login, `/ojek/`)**
+
+1. Memindai QR tetap pemesanan di self-kiosk dan titik strategis. QR ini tidak berganti.
+2. Melihat satu kartu rute: Manik Mas → Padma Bhuana, tarif, perkiraan waktu, titik jemput dan turun, jumlah motor siap, dan aturan singkat. Halaman dwibahasa (Indonesia/Inggris, otomatis mengikuti bahasa HP).
+3. Membayar. **Sementara** masih QRIS statis yang dicocokkan petugas (bagian 3); integrasi pembayaran otomatis menyusul (bagian 9).
+4. Setelah lunas: QR sekali pakai, kode naik, nama pengemudi, dan nomor pelat. Satu tiket untuk satu penumpang dan satu motor; rombongan membeli tiket masing-masing.
+
+**Layar halte dan dasbor**
+
+- **Layar halte** (`/ojek/layar.html`, tablet/TV di Manik Mas, tanpa login): QR antre hari ini, antrean pengemudi, penjemputan, perjalanan, pengemudi yang kembali, dan QR pemesanan untuk penumpang. Tanpa data uang. Dimuat ulang tiap 10 detik dan menjaga layar tetap menyala.
+- **Dasbor** (portal): jumlah motor per status, antrean per halte, penjemputan dengan batas waktu, perjalanan berjalan dengan durasi, tiket lunas tanpa pengemudi, rekap pengemudi hari ini, dan peringatan. Angka uang (tarif selesai dan bagi hasil hari ini) hanya untuk akun dengan izin keuangan. Dimuat ulang tiap 10 detik.
+
+## 2. Ruang kerja dan hak akses
 
 | Menu | Rute | Izin |
 |---|---|---|
+| Dasbor | `ojek-dashboard` | `ojek.operations.manage` atau `ojek.finance.manage` |
+| Mode Pengemudi | `ojek-driver` | `ojek.driver.use` |
 | Operasional Halte | `ojek` | `ojek.operations.manage` |
 | Perjalanan | `ojek-history` | `ojek.operations.manage` |
 | Pengemudi & Armada | `ojek-fleet` | `ojek.settings.manage` |
 | Halte, Rute & Tarif | `ojek-settings` | `ojek.settings.manage` |
 | Pembayaran & Bagi Hasil | `ojek-finance` | `ojek.finance.manage` |
 
-Role baru: **Pengelola Ojek Listrik** (`OJEK_PENGELOLA`, ketiga izin), **Petugas Halte Ojek Listrik** (`OJEK_PETUGAS`, izin operasional), **Keuangan Ojek Listrik** (`OJEK_KEUANGAN`, izin keuangan). Super Admin menerima ketiganya sesuai keputusan 19 Oktober 2026.
+Role: **Pengelola Ojek Listrik** (`OJEK_PENGELOLA`: operasional, pengaturan, keuangan), **Petugas Halte Ojek Listrik** (`OJEK_PETUGAS`: operasional), **Keuangan Ojek Listrik** (`OJEK_KEUANGAN`: keuangan), **Pengemudi Ojek Listrik** (`OJEK_PENGEMUDI`: `ojek.driver.use`). Super Admin menerima keempat izin sesuai keputusan 19 Oktober 2026.
 
-Izin `ojek.*` hanya berlaku pada cakupan **ALL**. Pemberian dengan cakupan lain tidak muncul di `/portal/me` dan ditolak server, supaya menu tidak pernah tampil tanpa akses sebenarnya.
+Izin `ojek.*` hanya berlaku pada cakupan **ALL**, kecuali `ojek.driver.use` yang boleh juga **SELF** (Diri sendiri): pengemudi hanya bekerja dengan motor yang dipasangkan ke pegawainya. Pemberian dengan cakupan lain tidak muncul di `/portal/me` dan ditolak server.
 
-## 2. Data dan aturan
+## 3. Data dan aturan
 
-Tabel (semua di skema `portal`, RLS aktif, tanpa grant langsung ke klien): `ojek_stops`, `ojek_routes`, `ojek_units`, `ojek_drivers`, `ojek_orders`, `ojek_moves`, `ojek_booking_quota`.
+Tabel (skema `portal`, RLS aktif, tanpa grant ke klien): `ojek_stops`, `ojek_routes`, `ojek_units`, `ojek_drivers`, `ojek_orders`, `ojek_moves`, `ojek_booking_quota`.
 
-**Halte.** Dimigrasikan empat: Wantilan Manik Mas dan Padma Bhuana sebagai halte keberangkatan, Batu Madeg dan Pedarman sebagai titik turun. Semua masuk dengan pemesanan **tertutup** (`booking_open=0`). Pemesanan hanya dapat dibuka setelah gambar QRIS resmi dan nama merchant diisi; aturan ini juga dijaga constraint basis data. Menambah halte atau rute baru masih lewat SQL.
+**Halte.** Wantilan Manik Mas = halte keberangkatan; Padma Bhuana, Batu Madeg, Pedarman = titik turun. Setiap halte punya titik lokasi (lintang, bujur) dan radius pindai (bawaan 75 m), diatur di menu Halte, Rute & Tarif → **Titik & jenis** (tombol "Pakai lokasi HP saya sekarang" saat berdiri di halte). Halte keberangkatan juga punya jam layanan, QRIS, kapasitas penumpang menunggu pengemudi, dan **batas waktu menjemput** (bawaan 10 menit). Pemesanan baru bisa dibuka bila QRIS, nama merchant, dan titik lokasi sudah diisi (juga dijaga constraint basis data). Menambah halte atau rute baru masih lewat SQL.
 
-**Rute dan tarif.** Manik Mas ↔ Padma Bhuana Rp10.000 aktif; Manik Mas → Batu Madeg dan → Pedarman Rp15.000 satu arah, belum aktif. Tiket menyimpan tarif saat dipesan, jadi perubahan tarif tidak mengubah tiket yang sudah terbit.
+**Rute dan tarif.** Aktif: Manik Mas → Padma Bhuana Rp10.000. Rute balik Padma Bhuana → Manik Mas disimpan nonaktif; Manik Mas → Batu Madeg/Pedarman Rp15.000 nonaktif. Rute hanya bisa aktif bila halte asalnya halte keberangkatan dan titik lokasi halte tujuannya sudah diatur. Tiket menyimpan tarif saat dipesan.
 
-**Antrean pengemudi.** Satu pengemudi aktif dipasangkan dengan satu motor. Urutan giliran mengikuti waktu check-in (FIFO) per halte keberangkatan. Setelah tiba di halte tujuan, pengemudi yang siap masuk giliran paling belakang di halte itu. Status lain: Istirahat, Isi daya, Servis, Pindah halte, Selesai bertugas.
+**Motor dan pengemudi.** Motor punya kode dan nomor pelat (unik; tampil di tiket). Pengemudi = pegawai portal (satu pegawai satu motor aktif, satu motor satu pengemudi aktif), dengan nama tampil opsional. Pegawai itu juga perlu role Pengemudi Ojek Listrik di Akun Pengguna. Kartu QR identitas pengemudi tetap ada sebagai cadangan bila HP-nya bermasalah.
 
-**Pemesanan tamu.** Tamu memindai QR halte, memilih tujuan, lalu membayar QRIS. Tiket berlaku 15 menit. Petugas mencocokkan transaksi masuk di akun merchant, mengisi nominal dan referensi; referensi yang sama ditolak. Setelah cocok, tiket menjadi **Menunggu berangkat** dan kode naik enam angka muncul di perangkat tamu.
+**QR.** Semua QR berawalan `SPHOJEK|`:
 
-**Kode naik.** Kode hanya tersimpan di perangkat tamu dan tidak pernah dikirim ke portal. Tiket bertahan di perangkat sampai 12 jam, juga bila tab ditutup. Bila tamu tetap tidak dapat menunjukkannya, petugas dapat memberangkatkan tanpa kode dengan **alasan wajib**, yang tercatat di Riwayat Aktivitas sebagai `DEPART_WITHOUT_CODE`. Urutan tiket lunas paling depan dan giliran pengemudi tetap diperiksa.
+| QR | Isi | Berlaku |
+|---|---|---|
+| Antre | `SPHOJEK\|ANTRE\|<halte>\|<tanggal WITA>\|<segel>` | hari itu saja; tampil di layar halte |
+| Selesai | `SPHOJEK\|SELESAI\|<halte>\|<segel>` | tetap; dicetak dan ditempel di halte tujuan |
+| Tiket | `SPHOJEK\|TIKET\|OJ-00001\|<kode naik>` | sekali pakai, hanya untuk pengemudi yang ditugaskan |
 
-**Pembayaran terlambat.** Pembayaran yang masuk setelah tiket kedaluwarsa dicatat lewat menu Perjalanan; tiket menjadi batal dan masuk antrean pengembalian dana.
+Segel = HMAC-SHA256 dari kunci rahasia acak per halte (`qr_secret`, dibuat migrasi) dan versi QR. **Ganti kode QR** menaikkan versi sehingga QR selesai yang tercetak dan QR antre hari ini halte itu langsung tidak berlaku.
 
-**Perpindahan motor.** Petugas mencatat perpindahan antar halte keberangkatan. Petugas halte asal maupun halte tujuan dapat **membatalkan** perpindahan dengan alasan (motor mogok atau batal berangkat); motor kembali tercatat di halte asal dengan status Istirahat. Perpindahan yang dibatalkan tidak dihitung pada rekap arah.
+**Lokasi.** Pindai antre dan pindai selesai wajib menyertakan lokasi HP: akurasi paling buruk ±100 m, umur lokasi paling lama 2 menit, dan jarak ke titik halte tidak lebih dari radiusnya. Bila GPS tetap gagal, petugas dapat menyelesaikan dengan alasan wajib.
 
-**Batas penyalahgunaan.** Kuota per alamat IP per lima menit: context 360, book 30, status 600. Selain itu satu perangkat hanya boleh menahan **dua** tiket yang belum dibayar sekaligus, supaya antrean halte tidak dapat dipenuhi dari satu alamat. Alamat disimpan sebagai sidik jari SHA-256 pada `ojek_orders.booking_ip_hash`.
+**Antrean dan penugasan.** Setiap perubahan menjalankan penugasan: tiket lunas paling awal (yang belum mendapat pengemudi) dipasangkan dengan pengemudi terdepan di halte keberangkatannya. Pengemudi yang sedang menjemput tetap memegang urutannya.
+- **Penumpang tidak datang:** setelah batas waktu menjemput, pengemudi menekan "Penumpang tidak datang". Tiket menunggu penumpang menekan "Saya sudah di titik jemput" (atau petugas), dan pengemudi kembali ke urutan terdepan.
+- **Pengemudi tidak ada:** setelah batas waktu yang sama, penumpang dapat menekan "Minta pengemudi lain" (atau petugas: Alihkan pengemudi). Tiket pindah ke pengemudi berikutnya; pengemudi yang tidak ada menjadi Istirahat dan harus memindai QR antre lagi.
+- **Pembatalan** tiket yang sudah ditugaskan mengembalikan pengemudi ke urutannya.
 
-**Bagi hasil.** Perjalanan **selesai** dibagi 55% Badan Pengelola, 5% Koperasi, 40% mitra pengemudi, dibulatkan ke bawah untuk Koperasi dan mitra sehingga sisanya menjadi bagian Badan Pengelola. Perjalanan yang batal atau dikembalikan dananya tidak dibagi. Ekspor CSV maksimal 10.000 transaksi per periode.
+**Hari baru.** Perubahan pertama setiap hari WITA mengosongkan antrean dan status pengemudi kemarin (menjadi Selesai bertugas). Tiket lunas kemarin yang tidak pernah dijemput dibatalkan dan masuk antrean pengembalian dana. Perjalanan kemarin yang belum selesai tetap tampil di dasbor sampai diselesaikan petugas.
 
-## 3. Halaman tamu `/ojek/`
+**Pemesanan tamu.** Tiket berlaku 15 menit untuk dibayar. Kapasitas halte menghitung penumpang lunas yang belum mendapat pengemudi; tiket belum dibayar tidak menahan antrean. Satu jaringan (alamat IP) boleh menahan paling banyak empat tiket belum dibayar.
 
-Halaman tanpa login di `/ojek/?halte=<id>`, diproksikan Cloudflare Pages lewat `site-info/functions/api/ojek-booking/[action].js` ke `portal-api` (`action: ojek-booking`). Header `no-store`, `noindex`, `no-referrer`; permintaan dibatasi 2 KB, hanya POST, hanya dari origin portal. Tiket, kode naik, dan posisi antrean dibaca ulang dengan token acak yang dibuat perangkat tamu.
+**Pembayaran (sementara).** Penumpang membayar QRIS statis halte; petugas mencocokkan transaksi di akun merchant dan mengisi nominal serta referensi (referensi ganda ditolak). Pembayaran yang masuk setelah tiket kedaluwarsa dicatat lewat menu Perjalanan dan masuk antrean pengembalian dana.
 
-## 4. Sumber dan pembangunan
+**Pengecualian petugas** (semua wajib alasan dan tercatat di Riwayat Aktivitas): masukkan antrean dengan kartu QR (`CHECK_IN_BY_OFFICER`), berangkatkan tanpa pindai (`DEPART_WITHOUT_CODE`), selesaikan tanpa pindai (`COMPLETE_WITHOUT_SCAN`), alihkan pengemudi (`REASSIGN`), penumpang sudah di halte (`PASSENGER_PRESENT`). Tindakan pengemudi dan penumpang tercatat sebagai `CHECK_IN`, `ASSIGN`, `DEPART`, `COMPLETE`, `PASSENGER_NO_SHOW`, `DRIVER_NO_SHOW`; pengosongan harian `DAILY_RESET`.
 
-Aturan domain modul ini ditulis langsung di `supabase/functions/_shared/portal/ojek.mjs` dan `ojek-booking.mjs` — **tidak** di `lib/`, berbeda dengan modul lain, sehingga keduanya **dirawat manual** dan tidak pernah disentuh `scripts/generate-cloud-modules.mjs`. Akibatnya modul ini hanya ada di jalur cloud; pemasangan lokal Node/SQLite tidak memilikinya. Snapshot `portal-api` dibangun dengan `scripts/build-ojek-deploy.mjs <snapshot> <sha256>` di atas snapshot gateway aktif, dan `scripts/build-cloud-deploy.mjs --frontend-only` membangun aset `/app/` serta halaman `/ojek/`.
+**Perpindahan motor** antar halte keberangkatan tetap tersedia (dan dapat dibatalkan) bila kelak ada lebih dari satu halte keberangkatan.
 
-## 5. Urutan rilis
+**Bagi hasil.** Perjalanan **selesai** dibagi 55% Badan Pengelola, 5% Koperasi, 40% mitra pengemudi, dibulatkan ke bawah untuk Koperasi dan mitra sehingga sisanya menjadi bagian Badan Pengelola. Perjalanan batal atau dikembalikan dananya tidak dibagi. Ekspor CSV (dengan nomor pelat) maksimal 10.000 transaksi per periode.
 
-1. Terapkan `supabase/migrations/20261219073721_ojek_listrik.sql`. Aman dijalankan lebih dulu karena semua halte masuk dengan pemesanan tertutup. Berkas ini juga aman dijalankan ulang bila versi sebelumnya sempat dicoba di lingkungan uji.
+## 4. Halaman tanpa login
+
+- `/ojek/?halte=<id>` — pemesanan dan tiket. Token tiket dibuat perangkat tamu dan disimpan 12 jam di perangkat.
+- `/ojek/layar.html?halte=<id>#k=<kunci>` — layar halte. Kunci dibuat pengelola (menu Halte, Rute & Tarif → **Layar halte**), hanya ditampilkan sekali, dan portal hanya menyimpan sidik jari SHA-256-nya. Membuat tautan baru langsung mematikan tautan lama. Kunci berada setelah `#` sehingga tidak terkirim sebagai alamat; layar menyimpannya di perangkat.
+
+Keduanya diproksikan Cloudflare Pages lewat `site-info/functions/api/ojek-booking/[action].js` (`context`, `book`, `status`, `reassign`, `present`, `display`) ke `portal-api` (`action: ojek-booking`). Header `no-store`, `noindex`, `no-referrer`; hanya POST JSON ≤ 2 KB dari origin portal. Kuota per IP per lima menit: context 720, book 60, status 1200, reassign 30, present 30, display 360.
+
+**Beban permintaan.** Semua panggilan `/api/` lewat Cloudflare Pages Functions. Halaman pemuat ulang: layar halte dan dasbor tiap 10 detik, Mode Pengemudi tiap 15 detik, tiket tamu tiap 10 detik; semuanya berhenti saat layar/tab tidak terlihat. Pada paket gratis Workers, jatah Functions 100.000 permintaan per hari untuk seluruh portal; bila kelak perlu lebih cepat, naikkan paket atau ganti dengan sinyal perubahan.
+
+## 5. Sumber dan pembangunan
+
+Aturan domain ditulis langsung di `supabase/functions/_shared/portal/ojek.mjs` dan `ojek-booking.mjs` — **tidak** di `lib/`, berbeda dengan modul lain, sehingga keduanya **dirawat manual** dan tidak pernah disentuh `scripts/generate-cloud-modules.mjs`. Modul ini hanya ada di jalur cloud; pemasangan lokal Node/SQLite tidak memilikinya. Snapshot `portal-api` dibangun dengan `node scripts/build-ojek-deploy.mjs <snapshot> <sha256>` di atas snapshot gateway aktif; `node scripts/build-cloud-deploy.mjs --frontend-only` membangun aset `/app/` serta halaman `/ojek/`. Uji: `tests/ojek.test.mjs` (PGlite).
+
+## 6. Persiapan sebelum layanan dibuka
+
+1. Rilis (bagian 7).
+2. **Pengemudi & Armada:** daftarkan 15 motor dengan nomor pelatnya, lalu pasangkan setiap pegawai pengemudi dengan satu motor.
+3. **Akun Pengguna:** berikan role Pengemudi Ojek Listrik (cakupan Diri sendiri) ke akun ke-15 pegawai itu; buat akun bagi yang belum punya.
+4. **Halte, Rute & Tarif → Titik & jenis:** berdiri di halte Manik Mas lalu Padma Bhuana, tekan "Pakai lokasi HP saya sekarang", simpan. Uji dengan beberapa HP pengemudi bahwa pindai di sekitar halte lolos; perbesar radius bila perlu.
+5. **Ubah rute:** isi perkiraan waktu tempuh dan detail perjalanan Manik Mas → Padma Bhuana.
+6. **Layanan Manik Mas:** jam layanan, QRIS resmi dan nama merchant, kapasitas, batas waktu menjemput, petunjuk titik jemput.
+7. **Layar halte:** buat tautan, buka sekali di tablet/TV halte (Chrome), tekan "Layar penuh".
+8. Cetak **QR pemesanan** untuk self-kiosk dan titik strategis, serta **QR selesai** Padma Bhuana untuk ditempel di halte itu.
+9. Uji satu perjalanan penuh, lalu buka pemesanan.
+
+## 7. Urutan rilis
+
+1. Terapkan `supabase/migrations/20261219073721_ojek_listrik.sql`. Aman dijalankan lebih dulu: semua halte masuk dengan pemesanan tertutup. Bila versi uji lama berkas ini (alur petugas halte, sebelum 20 Desember) pernah dijalankan di lingkungan uji, migrasi berhenti dengan pesan; hapus dulu tabel lama (bagian 8).
 2. Simpan salinan snapshot `portal-api` aktif, lalu deploy `supabase/deploy/portal-api/index.ts`.
 3. Terbitkan frontend Pages (merge).
 
 Urutan ini penting. Pages lebih dulu membuat menu Ojek Listrik muncul sementara API masih menolak.
 
-Sesudah deploy, di portal: tetapkan role sesuai tugas, pasangkan tiap mitra dengan satu motor, unggah QRIS resmi dan isi nama merchant serta jam layanan tiap halte, baru buka pemesanan. QR pemesanan dicetak dari menu Halte, Rute & Tarif; QR identitas pengemudi dari menu Pengemudi & Armada. Kios MKP dan RFID menunggu spesifikasi integrasi dan perangkat lapangan.
-
-## 6. Rollback
+## 8. Rollback
 
 Menutup layanan tamu cukup dari menu Halte, Rute & Tarif (pemesanan tertutup) tanpa deploy. Rollback penuh: deploy ulang salinan `portal-api` lama, lalu revert merge. Tabel `ojek_*` boleh ditinggal karena tidak ada modul lain yang merujuknya.
 
-## 7. Belum selesai
+Menghapus tabel versi uji lama (hanya lingkungan uji, data ikut hilang):
+
+```sql
+DROP TABLE IF EXISTS portal.ojek_moves, portal.ojek_orders, portal.ojek_drivers, portal.ojek_units,
+  portal.ojek_routes, portal.ojek_booking_quota, portal.ojek_stops;
+```
+
+## 9. Belum selesai
 
 | Hal | Status |
 |---|---|
+| Pembayaran otomatis (merchant/payment gateway atau MKP) | PR terpisah setelah penyedia dipilih. Syarat: QR/tautan bayar per tiket dengan nominal pas, pemberitahuan lunas otomatis (webhook bertanda tangan) dan API cek status, batas waktu bayar ±15 menit, sandbox, pengembalian dana, laporan settlement, metode untuk wisatawan asing. Sesudahnya tiket lunas langsung tanpa petugas. |
+| Rombongan (beberapa penumpang dalam satu pembayaran) | Tidak untuk sekarang (keputusan 20 Desember): satu transaksi untuk satu penumpang. |
 | Halte dan rute baru dari portal | Belum ada; masih lewat SQL. |
-| Service worker `/ojek/` | Belum ada, berbeda dengan `/absen/` dan `/penilaian-guide/`. Manifest menyatakan `display: standalone` yang baru dihormati browser bila ada service worker. |
-| Sumber `lib/` | Modul masih ditulis tangan di jalur cloud (bagian 4). |
-| Kios MKP dan RFID | Menunggu spesifikasi dan perangkat. |
-| Uji lapangan | Antrean, pencocokan QRIS, dan pembatalan perpindahan belum diuji petugas di halte. |
+| Service worker `/ojek/` | Belum ada, berbeda dengan `/absen/` dan `/penilaian-guide/`. |
+| Sumber `lib/` | Modul masih ditulis tangan di jalur cloud (bagian 5). |
+| Uji lapangan | Akurasi GPS di kedua halte, pemindaian QR dengan HP pengemudi, dan layar halte belum diuji di lokasi. |

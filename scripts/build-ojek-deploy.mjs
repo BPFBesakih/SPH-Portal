@@ -15,7 +15,7 @@ for (const declaration of parseModule(source).body) {
   if (declaration.id) bindings.add(declaration.id.name);
   for (const variable of declaration.declarations || []) bindings.add(variable.id.name);
 }
-for (const helper of ['all','assert','audit','date','enumValue','get','insert','integer','now','one','requireAccess','run','text','today','update']) {
+for (const helper of ['all','assert','audit','can','date','enumValue','get','insert','integer','now','one','requireAccess','run','text','today','update']) {
   if (!bindings.has(helper)) throw new Error('Snapshot belum memiliki fungsi ' + helper);
 }
 
@@ -32,21 +32,21 @@ function domain(name) {
 
 const section = `// BEGIN Ojek Listrik
 const __ojek = (() => {
-const { Buffer, createHash, randomInt, randomUUID } = __ojekDeps;
+const { Buffer, createHash, createHmac, randomBytes, randomInt, randomUUID } = __ojekDeps;
 ${domain('ojek-booking')}
 ${domain('ojek')}
-return {isOjekBookingOperation,publicOjekBooking,takeOjekBookingSlot,ojekRoutes};
+return {isOjekBookingOperation,isOjekBookingWrite,publicOjekBooking,takeOjekBookingSlot,ojekRoutes};
 })();
 // END Ojek Listrik
 `;
 
 const deps = `import { Buffer as __ojekBuffer } from "node:buffer";
-import { createHash as __ojekHash, randomInt as __ojekRandomInt, randomUUID as __ojekRandomUUID } from "node:crypto";
-const __ojekDeps = {Buffer:__ojekBuffer,createHash:__ojekHash,randomInt:__ojekRandomInt,randomUUID:__ojekRandomUUID};
+import { createHash as __ojekHash, createHmac as __ojekHmac, randomBytes as __ojekRandomBytes, randomInt as __ojekRandomInt, randomUUID as __ojekRandomUUID } from "node:crypto";
+const __ojekDeps = {Buffer:__ojekBuffer,createHash:__ojekHash,createHmac:__ojekHmac,randomBytes:__ojekRandomBytes,randomInt:__ojekRandomInt,randomUUID:__ojekRandomUUID};
 `;
 source = deps + source;
 replaceOnce('async function routeOperation(',section + 'async function routeOperation(');
-replaceOnce('(await grants(db, user)).map((g) => g.code)', '(await grants(db, user)).filter((g) => !g.code.startsWith("ojek.") || g.scope_kind === "ALL").map((g) => g.code)');
+replaceOnce('(await grants(db, user)).map((g) => g.code)', '(await grants(db, user)).filter((g) => !g.code.startsWith("ojek.") || g.scope_kind === "ALL" || (g.code === "ojek.driver.use" && g.scope_kind === "SELF")).map((g) => g.code)');
 const guard = '  await guardLeaveRoleChanges({ db, user, p, method, body }, assert);';
 replaceOnce(guard, guard + '\n  if (p[0] === "ojek") return __ojek.ojekRoutes({ db, user, p, method, body, url });');
 replaceOnce('quota ? "SELECT pg_advisory_xact_lock(734829610160010)"', 'quota === "ojek" ? "SELECT pg_advisory_xact_lock(734829610160011)" : quota ? "SELECT pg_advisory_xact_lock(734829610160010)"');
@@ -57,9 +57,9 @@ replaceOnce(health,`      if (b.action === "ojek-booking") {
         const allowed = await transaction(client, identity, storage, (db) => __ojek.takeOjekBookingSlot(db, b.operation, b.client_ip), true, "ojek");
         assert(allowed, "Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.", 429);
         const result = await transaction(client, identity, storage, async (db) => {
-          if (b.operation !== "book") await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+          if (!__ojek.isOjekBookingWrite(b.operation)) await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
           return __ojek.publicOjekBooking(db, b.operation, b.body, b.client_ip);
-        }, b.operation === "book");
+        }, __ojek.isOjekBookingWrite(b.operation));
         return Response.json({ok:true,result}, {headers:{"Cache-Control":"no-store"}});
       }
 ` + health);

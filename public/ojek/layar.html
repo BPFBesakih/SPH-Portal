@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#142c24">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Layar Halte · Ojek Listrik Besakih</title>
+  <link rel="icon" href="/app/assets/favicon.svg">
+  <link rel="stylesheet" href="./layar.css">
+  <script type="module" src="./layar.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><img src="/app/assets/mark.svg" alt="" width="44" height="44"><div><strong>Ojek Listrik</strong><span id="stop-name">Memuat layar halte…</span></div></div>
+    <div class="clock"><strong id="clock">--.--</strong><span id="date"></span></div>
+  </header>
+  <p id="connection" class="connection" role="status" hidden></p>
+  <main id="board">
+    <section class="lists">
+      <div class="panel"><h2>Antrean pengemudi</h2><ol id="queue" class="queue"></ol><p id="queue-empty" class="empty" hidden>Belum ada motor yang antre.</p></div>
+      <div class="panel"><h2>Menjemput penumpang</h2><ul id="pickups" class="rows"></ul><p id="pickups-empty" class="empty" hidden>Belum ada penjemputan.</p></div>
+      <div class="panel two">
+        <div><h2>Mengantar</h2><ul id="trips" class="rows"></ul><p id="trips-empty" class="empty" hidden>—</p></div>
+        <div><h2>Kembali ke halte</h2><ul id="returning" class="rows"></ul><p id="returning-empty" class="empty" hidden>—</p></div>
+      </div>
+    </section>
+    <aside class="codes">
+      <section class="code driver">
+        <h2>Masuk antrean <small>khusus pengemudi</small></h2>
+        <div id="checkin-qr" class="qr" aria-label="QR antre pengemudi"></div>
+        <p>SPH-Portal → Ojek Listrik → <strong>Mode Pengemudi</strong> → Masuk antrean. Lokasi HP harus di sekitar halte.</p>
+        <p class="valid" id="valid"></p>
+      </section>
+      <section class="code guest">
+        <h2>Pesan ojek <small>penumpang · passengers</small></h2>
+        <div id="booking-qr" class="qr small" aria-label="QR pemesanan tiket"></div>
+        <p>Pindai untuk membeli tiket. Scan to buy a ticket.</p>
+      </section>
+    </aside>
+  </main>
+  <footer class="totals">
+    <span>Motor antre <strong id="count-queue">0</strong></span>
+    <span>Menjemput <strong id="count-pickups">0</strong></span>
+    <span>Mengantar <strong id="count-trips">0</strong></span>
+    <span>Tiket menunggu pengemudi <strong id="count-waiting">0</strong></span>
+    <button type="button" id="fullscreen">Layar penuh</button>
+  </footer>
+</body>
+</html>

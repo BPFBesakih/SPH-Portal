@@ -15,16 +15,19 @@
 </head>
 <body>
   <header class="masthead">
-    <a href="./" class="identity"><img src="/app/assets/mark.svg" alt="" width="42" height="42"><span>Badan Pengelola Besakih</span></a>
+    <div class="identity-row">
+      <a href="./" class="identity"><img src="/app/assets/mark.svg" alt="" width="42" height="42"><span data-i18n="org">Badan Pengelola Besakih</span></a>
+      <button type="button" id="language" class="language" aria-label="Switch to English">EN</button>
+    </div>
   </header>
   <main>
     <section class="hero" aria-labelledby="title">
-      <div><h1 id="title">Ojek Listrik Besakih</h1><p>Pilih tujuan dan tunjukkan tiket di halte keberangkatan.</p></div>
+      <div><h1 id="title" data-i18n="title">Ojek Listrik Besakih</h1><p data-i18n="tagline">Beli tiket, temui pengemudi Anda, lalu berangkat.</p></div>
     </section>
     <section class="booking" aria-label="Pemesanan Ojek Listrik">
       <p id="network-message" role="alert" hidden></p>
-      <div id="booking-panel"><p role="status">Memuat layanan…</p></div>
-      <p class="help">Perlu bantuan? Hubungi petugas di halte.</p>
+      <div id="booking-panel"><p role="status" data-i18n="loading">Memuat layanan…</p></div>
+      <p class="help" data-i18n="help">Perlu bantuan? Hubungi petugas di halte.</p>
     </section>
   </main>
 </body>
