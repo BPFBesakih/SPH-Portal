@@ -45,11 +45,11 @@ Izin `ojek.*` hanya berlaku pada cakupan **ALL**, kecuali `ojek.driver.use` yang
 
 Tabel (skema `portal`, RLS aktif, tanpa grant ke klien): `ojek_stops`, `ojek_routes`, `ojek_units`, `ojek_drivers`, `ojek_orders`, `ojek_moves`, `ojek_booking_quota`.
 
-**Halte.** Wantilan Manik Mas = halte keberangkatan; Padma Bhuana, Batu Madeg, Pedarman = titik turun. Setiap halte punya titik lokasi (lintang, bujur) dan radius pindai (bawaan 75 m), diatur di menu Halte, Rute & Tarif → **Titik & jenis** (tombol "Pakai lokasi HP saya sekarang" saat berdiri di halte). Halte keberangkatan juga punya jam layanan, QRIS, kapasitas penumpang menunggu pengemudi, dan **batas waktu menjemput** (bawaan 10 menit). Pemesanan baru bisa dibuka bila QRIS, nama merchant, dan titik lokasi sudah diisi (juga dijaga constraint basis data). Menambah halte atau rute baru masih lewat SQL.
+**Halte.** Wantilan Manik Mas = halte keberangkatan; Padma Bhuana, Batu Madeg, Pedarman = titik turun. Setiap halte punya titik lokasi (lintang, bujur) dan radius pindai (bawaan 75 m), diatur di menu Halte, Rute & Tarif → **Titik & jenis** (tombol "Pakai lokasi HP saya sekarang" saat berdiri di halte). Halte keberangkatan juga punya jam layanan, QRIS, kapasitas penumpang menunggu pengemudi, dan **batas waktu menjemput** (bawaan 10 menit). Pemesanan baru bisa dibuka bila QRIS, nama merchant, dan titik lokasi sudah diisi (juga dijaga constraint basis data), dan ada rute aktif yang titik halte tujuannya sudah diatur. Menambah halte atau rute baru masih lewat SQL.
 
-**Rute dan tarif.** Aktif: Manik Mas → Padma Bhuana Rp10.000. Rute balik Padma Bhuana → Manik Mas disimpan nonaktif; Manik Mas → Batu Madeg/Pedarman Rp15.000 nonaktif. Rute hanya bisa aktif bila halte asalnya halte keberangkatan dan titik lokasi halte tujuannya sudah diatur. Tiket menyimpan tarif saat dipesan.
+**Rute dan tarif.** Aktif: Manik Mas → Padma Bhuana Rp10.000. Rute balik Padma Bhuana → Manik Mas disimpan nonaktif; Manik Mas → Batu Madeg/Pedarman Rp15.000 nonaktif. Rute hanya bisa aktif bila halte asalnya halte keberangkatan dan titik lokasi halte tujuannya sudah diatur. Rute aktif bawaan menuju Padma Bhuana tidak dijual sebelum titik Padma Bhuana diatur; halaman tamu dan pemesanan juga menyaring rute yang halte tujuannya tanpa titik lokasi. Tiket menyimpan tarif saat dipesan.
 
-**Motor dan pengemudi.** Motor punya kode dan nomor pelat (unik; tampil di tiket). Pengemudi = pegawai portal (satu pegawai satu motor aktif, satu motor satu pengemudi aktif), dengan nama tampil opsional. Pegawai itu juga perlu role Pengemudi Ojek Listrik di Akun Pengguna. Kartu QR identitas pengemudi tetap ada sebagai cadangan bila HP-nya bermasalah.
+**Motor dan pengemudi.** Motor punya kode dan nomor pelat (unik; tampil di tiket). Pengemudi = pegawai portal (satu pegawai satu motor aktif, satu motor satu pengemudi aktif), dengan nama tampil opsional. Pegawai pada data pengemudi **tidak dapat diganti** (dijaga aplikasi dan trigger `ojek_driver_identity`): untuk mengganti orang pada sebuah motor, nonaktifkan pengemudi lama lalu tambahkan pengemudi baru. Dengan begitu rekap bagi hasil per data pengemudi selalu milik satu orang. Pegawai itu juga perlu role Pengemudi Ojek Listrik di Akun Pengguna. Kartu QR identitas pengemudi tetap ada sebagai cadangan bila HP-nya bermasalah.
 
 **QR.** Semua QR berawalan `SPHOJEK|`:
 
@@ -68,9 +68,9 @@ Segel = HMAC-SHA256 dari kunci rahasia acak per halte (`qr_secret`, dibuat migra
 - **Pengemudi tidak ada:** setelah batas waktu yang sama, penumpang dapat menekan "Minta pengemudi lain" (atau petugas: Alihkan pengemudi). Tiket pindah ke pengemudi berikutnya; pengemudi yang tidak ada menjadi Istirahat dan harus memindai QR antre lagi.
 - **Pembatalan** tiket yang sudah ditugaskan mengembalikan pengemudi ke urutannya.
 
-**Hari baru.** Perubahan pertama setiap hari WITA mengosongkan antrean dan status pengemudi kemarin (menjadi Selesai bertugas). Tiket lunas kemarin yang tidak pernah dijemput dibatalkan dan masuk antrean pengembalian dana. Perjalanan kemarin yang belum selesai tetap tampil di dasbor sampai diselesaikan petugas.
+**Hari baru.** Perubahan pertama setiap hari WITA (termasuk pemesanan tamu) mengosongkan antrean dan status pengemudi kemarin (menjadi Selesai bertugas). Tiket lunas kemarin yang tidak pernah dijemput dibatalkan dan masuk antrean pengembalian dana. Sebelum itu terjadi pun, tiket kemarin tidak dihitung pada kapasitas, posisi antrean tamu, penugasan, maupun layar halte. Perjalanan kemarin yang belum selesai tetap tampil di dasbor sampai diselesaikan petugas.
 
-**Pemesanan tamu.** Tiket berlaku 15 menit untuk dibayar. Kapasitas halte menghitung penumpang lunas yang belum mendapat pengemudi; tiket belum dibayar tidak menahan antrean. Satu jaringan (alamat IP) boleh menahan paling banyak empat tiket belum dibayar.
+**Pemesanan tamu.** Tiket berlaku 15 menit untuk dibayar. Kapasitas antrean halte = tiket yang sedang dibayar (belum kedaluwarsa) ditambah penumpang lunas hari ini yang belum mendapat pengemudi; penumpang yang sedang dijemput tidak dihitung. Karena tiket yang sedang dibayar memegang kursi, beberapa pembayaran yang masuk berdekatan tidak dapat melampaui kapasitas. Satu jaringan (alamat IP) boleh menahan paling banyak empat tiket belum dibayar.
 
 **Pembayaran (sementara).** Penumpang membayar QRIS statis halte; petugas mencocokkan transaksi di akun merchant dan mengisi nominal serta referensi (referensi ganda ditolak). Pembayaran yang masuk setelah tiket kedaluwarsa dicatat lewat menu Perjalanan dan masuk antrean pengembalian dana.
 
@@ -78,7 +78,7 @@ Segel = HMAC-SHA256 dari kunci rahasia acak per halte (`qr_secret`, dibuat migra
 
 **Perpindahan motor** antar halte keberangkatan tetap tersedia (dan dapat dibatalkan) bila kelak ada lebih dari satu halte keberangkatan.
 
-**Bagi hasil.** Perjalanan **selesai** dibagi 55% Badan Pengelola, 5% Koperasi, 40% mitra pengemudi, dibulatkan ke bawah untuk Koperasi dan mitra sehingga sisanya menjadi bagian Badan Pengelola. Perjalanan batal atau dikembalikan dananya tidak dibagi. Ekspor CSV (dengan nomor pelat) maksimal 10.000 transaksi per periode.
+**Bagi hasil.** Perjalanan **selesai** dibagi 55% Badan Pengelola, 5% Koperasi, 40% mitra pengemudi (rekap per data pengemudi, dengan nama dan nomor pegawai penerimanya), dibulatkan ke bawah untuk Koperasi dan mitra sehingga sisanya menjadi bagian Badan Pengelola. Perjalanan batal atau dikembalikan dananya tidak dibagi. Ekspor CSV (dengan nomor pelat) maksimal 10.000 transaksi per periode.
 
 ## 4. Halaman tanpa login
 

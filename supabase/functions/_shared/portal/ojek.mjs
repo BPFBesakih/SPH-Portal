@@ -416,11 +416,12 @@ async function dashboard(db, user) {
       drivers: (await readyDrivers(db, stop.id)).map(driver => ({id: driver.id, name: driver.name, plate_no: driver.plate_no,
         unit_code: driver.unit_code, queued_at: driver.queued_at}))});
   }
-  const pickups = orders.filter(order => order.status === 'WAITING' && order.driver_id).map(order => {
+  const current = order => order.status !== 'WAITING' || at(order.paid_at) >= at(start);
+  const pickups = orders.filter(order => order.status === 'WAITING' && order.driver_id && current(order)).map(order => {
     const due = at(order.assigned_at) + (timeout.get(order.from_stop_id) || 10) * 60000;
     return {...order, pickup_due: new Date(due).toISOString(), overdue: time >= due};
   });
-  const waiting = orders.filter(order => order.status === 'WAITING' && !order.driver_id);
+  const waiting = orders.filter(order => order.status === 'WAITING' && !order.driver_id && current(order));
   const trips = orders.filter(order => order.status === 'IN_TRIP').map(order => ({
     ...order, elapsed_min: Math.floor(minutes(order.departed_at, time)), stale: at(order.departed_at) < at(start)
   }));
@@ -513,7 +514,11 @@ async function fleet(db, user, method, body) {
   assert(employee, 'Pilih pegawai yang menjadi pengemudi.', 404);
   assert(employee.is_active || !isActive, 'Pegawai ini sudah tidak aktif.', 409);
   const driver = body.id ? await get(db, 'ojek_drivers', body.id) : null;
-  if (driver && (!isActive || driver.unit_id !== unit.id || driver.employee_id !== employee.id)) {
+  // Rekap bagi hasil dikelompokkan per data pengemudi, jadi pegawainya tidak boleh diganti:
+  // perjalanan lama dan baru dua orang berbeda akan tercampur dalam satu baris.
+  assert(!driver || driver.employee_id === employee.id,
+    'Pegawai pada data pengemudi tidak dapat diganti supaya bagi hasilnya tidak tercampur. Nonaktifkan pengemudi ini, lalu tambahkan pengemudi baru untuk pegawai lain.', 409);
+  if (driver && (!isActive || driver.unit_id !== unit.id)) {
     assert(driver.state === 'OFF_DUTY', 'Akhiri giliran pengemudi sebelum mengubah penugasan.', 409);
   }
   if (isActive) {
@@ -614,6 +619,9 @@ async function settings(db, user, method, body) {
   const merchant = body.merchant_name ? text(body.merchant_name, 'Nama merchant', 100) : null;
   assert(!isOpen || (image && merchant), 'Unggah QRIS resmi dan isi nama merchant sebelum membuka pemesanan.');
   assert(!isOpen || row.latitude !== null, 'Atur titik lokasi halte sebelum membuka pemesanan.');
+  assert(!isOpen || await one(db, `SELECT r.id FROM ojek_routes r JOIN ojek_stops d ON d.id=r.to_stop_id
+    WHERE r.from_stop_id=? AND r.is_active=1 AND d.latitude IS NOT NULL LIMIT 1`, row.id),
+  'Atur titik lokasi halte tujuan dan aktifkan rutenya sebelum membuka pemesanan.');
   if (image !== row.qris_image || merchant !== row.merchant_name) {
     assert(!await one(db, "SELECT id FROM ojek_orders WHERE from_stop_id=? AND status='PENDING_PAYMENT' AND expires_at>now() LIMIT 1", row.id),
       'Tunggu tiket yang sedang dibayar selesai atau kedaluwarsa sebelum mengubah QRIS.', 409);
@@ -700,9 +708,13 @@ async function finance(db, user, method, body, url) {
     const cell = value => '"' + String(value ?? '').replace(/^[=+\-@\t\r]/, "'$&").replaceAll('"', '""') + '"';
     return {filename: 'rekap-ojek-listrik.csv', csv: data.map(row => row.map(cell).join(',')).join('\r\n')};
   }
-  const drivers = await all(db, `SELECT driver_id,max(driver_name) driver_name,count(*)::integer trips,
-    sum(fare)::bigint gross,sum(floor(fare*40/100.0))::bigint driver,sum(floor(fare*5/100.0))::bigint koperasi
-    FROM ojek_orders WHERE status='COMPLETED' AND completed_at>=? AND completed_at<? GROUP BY driver_id ORDER BY driver_name`, start, end);
+  // Satu data pengemudi selalu satu pegawai (dijaga aplikasi dan trigger basis data),
+  // sehingga baris rekap = penerima bagi hasil.
+  const drivers = await all(db, `SELECT o.driver_id,d.name driver_name,e.full_name employee_name,e.employee_no,
+    count(*)::integer trips,sum(o.fare)::bigint gross,sum(floor(o.fare*40/100.0))::bigint driver,
+    sum(floor(o.fare*5/100.0))::bigint koperasi FROM ojek_orders o JOIN ojek_drivers d ON d.id=o.driver_id
+    JOIN employees e ON e.id=d.employee_id WHERE o.status='COMPLETED' AND o.completed_at>=? AND o.completed_at<?
+    GROUP BY o.driver_id,d.name,e.full_name,e.employee_no ORDER BY d.name,e.employee_no`, start, end);
   const receipts = await one(db, `SELECT coalesce(sum(fare) FILTER(WHERE paid_at>=? AND paid_at<?),0)::bigint received,
     coalesce(sum(fare) FILTER(WHERE refunded_at>=? AND refunded_at<?),0)::bigint refunded
     FROM ojek_orders WHERE paid_at IS NOT NULL`, start, end, start, end);

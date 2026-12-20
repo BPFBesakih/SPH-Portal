@@ -55,11 +55,16 @@ export function bookingStops(db) {
     to_char(s.opens_at,'HH24:MI') opens_at,to_char(s.closes_at,'HH24:MI') closes_at,
     s.qris_image IS NOT NULL configured,s.latitude IS NOT NULL located,
     (timezone('Asia/Makassar',now())::time >= s.opens_at AND timezone('Asia/Makassar',now())::time < s.closes_at) within_hours,
-    -- Kapasitas = penumpang lunas yang belum mendapat pengemudi (yang sedang dijemput tidak dihitung).
-    (SELECT count(*)::integer FROM ojek_orders o WHERE o.from_stop_id=s.id AND o.status='WAITING' AND o.driver_id IS NULL) waiting_count,
+    -- Kursi antrean: tiket yang sedang dibayar (belum kedaluwarsa) ditambah penumpang lunas hari ini
+    -- yang belum mendapat pengemudi. Tiket yang sedang dibayar ikut dihitung supaya beberapa
+    -- pembayaran yang masuk berdekatan tidak melampaui kapasitas; tiket lunas kemarin tidak
+    -- dihitung karena dibatalkan pada perubahan pertama hari ini.
+    (SELECT count(*)::integer FROM ojek_orders o WHERE o.from_stop_id=s.id AND (
+      (o.status='PENDING_PAYMENT' AND o.expires_at>now()) OR
+      (o.status='WAITING' AND o.driver_id IS NULL AND o.paid_at>=?))) waiting_count,
     (SELECT count(*)::integer FROM ojek_drivers d JOIN ojek_units u ON u.id=d.unit_id WHERE d.stop_id=s.id
       AND d.state='READY' AND d.is_active=1 AND u.is_active=1 AND d.queued_at>=?) ready_count
-    FROM ojek_stops s WHERE s.is_pickup=1 ORDER BY s.id`, dayStart());
+    FROM ojek_stops s WHERE s.is_pickup=1 ORDER BY s.id`, dayStart(), dayStart());
 }
 
 // --- QR ---------------------------------------------------------------------
@@ -132,7 +137,7 @@ export async function dispatch(db, actor) {
   for (const {id} of await all(db, 'SELECT id FROM ojek_stops WHERE is_pickup=1 ORDER BY id')) {
     for (;;) {
       const order = await one(db, `SELECT id FROM ojek_orders WHERE from_stop_id=? AND status='WAITING'
-        AND driver_id IS NULL AND released_at IS NULL ORDER BY paid_at,ticket_no LIMIT 1`, id);
+        AND driver_id IS NULL AND released_at IS NULL AND paid_at>=? ORDER BY paid_at,ticket_no LIMIT 1`, id, dayStart());
       if (!order) break;
       const [driver] = await readyDrivers(db, id);
       if (!driver) break;
@@ -185,8 +190,8 @@ async function publicOrder(db, order, includePayment = true) {
     }
     if (order.released_at) return {...waiting, released: true};
     const position = await one(db, `SELECT count(*)::integer + 1 position FROM ojek_orders
-      WHERE from_stop_id=? AND status='WAITING' AND driver_id IS NULL AND released_at IS NULL
-      AND (paid_at,ticket_no) < (SELECT paid_at,ticket_no FROM ojek_orders WHERE id=?)`, order.from_stop_id, order.id);
+      WHERE from_stop_id=? AND status='WAITING' AND driver_id IS NULL AND released_at IS NULL AND paid_at>=?
+      AND (paid_at,ticket_no) < (SELECT paid_at,ticket_no FROM ojek_orders WHERE id=?)`, order.from_stop_id, dayStart(), order.id);
     return {...waiting, position: position.position};
   }
   if (status === 'IN_TRIP' || status === 'COMPLETED') {
@@ -212,14 +217,15 @@ async function displayBoard(db, body) {
     'Tautan layar halte tidak berlaku. Buat tautan baru di menu Halte, Rute & Tarif.', 403);
   const service = (await bookingStops(db)).find(entry => entry.id === stop.id);
   const queue = await readyDrivers(db, stop.id);
+  const start = dayStart();
   const pickups = await all(db, `SELECT ticket_no,driver_name,plate_no,assigned_at FROM ojek_orders
-    WHERE from_stop_id=? AND status='WAITING' AND driver_id IS NOT NULL ORDER BY assigned_at,ticket_no`, stop.id);
+    WHERE from_stop_id=? AND status='WAITING' AND driver_id IS NOT NULL AND paid_at>=? ORDER BY assigned_at,ticket_no`, stop.id, start);
   const trips = await all(db, `SELECT ticket_no,driver_name,plate_no,to_name,departed_at FROM ojek_orders
-    WHERE from_stop_id=? AND status='IN_TRIP' ORDER BY departed_at,ticket_no`, stop.id);
+    WHERE from_stop_id=? AND status='IN_TRIP' AND departed_at>=? ORDER BY departed_at,ticket_no`, stop.id, start);
   const returning = await all(db, `SELECT d.name,u.plate_no,d.updated_at FROM ojek_drivers d JOIN ojek_units u ON u.id=d.unit_id
-    WHERE d.state='RETURNING' AND d.is_active=1 AND d.updated_at>=? ORDER BY d.updated_at,d.name`, dayStart());
+    WHERE d.state='RETURNING' AND d.is_active=1 AND d.updated_at>=? ORDER BY d.updated_at,d.name`, start);
   const waiting = await one(db, `SELECT count(*)::integer total FROM ojek_orders
-    WHERE from_stop_id=? AND status='WAITING' AND driver_id IS NULL`, stop.id);
+    WHERE from_stop_id=? AND status='WAITING' AND driver_id IS NULL AND paid_at>=?`, stop.id, start);
   return {
     stop: {id: stop.id, name: stop.name, status: stopCapacity(service), opens_at: service.opens_at, closes_at: service.closes_at},
     day: today(), server_time: now(), checkin_qr: checkInQr(stop),
@@ -242,12 +248,14 @@ export async function publicOjekBooking(db, operation, body, ip) {
     const stop = stops.find(entry => entry.id === body.stop_id);
     const routes = stop ? await all(db, `SELECT r.id,r.fare,r.instructions,r.est_minutes,d.name destination,
       d.directions destination_directions FROM ojek_routes r JOIN ojek_stops d ON d.id=r.to_stop_id
-      WHERE r.from_stop_id=? AND r.is_active=1 ORDER BY r.fare,d.name`, stop.id) : [];
+      WHERE r.from_stop_id=? AND r.is_active=1 AND d.latitude IS NOT NULL ORDER BY r.fare,d.name`, stop.id) : [];
     return {stops, routes};
   }
   if (operation === 'display') return displayBoard(db, body);
 
   const key = bookingKey(body.token);
+  // Pemesanan adalah perubahan, jadi sisa antrean kemarin dikosongkan dulu (seperti tindakan lain).
+  if (operation === 'book') await resetStaleDay(db, null);
   const existing = await one(db, 'SELECT * FROM ojek_orders WHERE token_hash=?', key);
   if (operation === 'status') {
     assert(existing, 'Pesanan belum ditemukan.', 404);
@@ -288,8 +296,11 @@ export async function publicOjekBooking(db, operation, body, ip) {
   assert(stop, 'Halte keberangkatan tidak ditemukan.', 404);
   const capacity = stopCapacity(stop);
   assert(capacity === 'OPEN', capacity === 'FULL' ? 'Antrean penuh. Silakan coba lagi sebentar.' : 'Halte sedang tutup.', 409);
+  // Rute yang halte tujuannya belum punya titik lokasi tidak dijual: pengemudi tidak akan bisa
+  // menyelesaikan perjalanan dengan pindai QR + GPS di sana.
   const route = await one(db, `SELECT r.id,r.fare,r.to_stop_id,d.name to_name FROM ojek_routes r
-    JOIN ojek_stops d ON d.id=r.to_stop_id WHERE r.id=? AND r.from_stop_id=? AND r.is_active=1`, body.route_id, stop.id);
+    JOIN ojek_stops d ON d.id=r.to_stop_id WHERE r.id=? AND r.from_stop_id=? AND r.is_active=1
+    AND d.latitude IS NOT NULL`, body.route_id, stop.id);
   assert(route, 'Rute sudah tidak tersedia untuk halte ini.', 409);
   const open = await one(db, `SELECT count(*)::integer total FROM ojek_orders
     WHERE booking_ip_hash=? AND status='PENDING_PAYMENT' AND expires_at>now()`, fingerprint);

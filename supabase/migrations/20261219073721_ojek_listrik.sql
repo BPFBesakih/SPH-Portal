@@ -91,6 +91,19 @@ CREATE TABLE IF NOT EXISTS portal.ojek_drivers (
   CHECK (is_active = 1 OR state = 'OFF_DUTY')
 );
 
+-- Satu data pengemudi selamanya milik satu pegawai. Rekap bagi hasil dikelompokkan per data
+-- pengemudi, jadi mengganti pegawainya akan mencampur perjalanan dua orang dalam satu baris.
+CREATE OR REPLACE FUNCTION portal.ojek_driver_identity_guard() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $guard$
+BEGIN
+  IF NEW.employee_id IS DISTINCT FROM OLD.employee_id THEN
+    RAISE EXCEPTION 'Pegawai pada data pengemudi Ojek Listrik tidak boleh diganti. Nonaktifkan lalu tambahkan pengemudi baru.';
+  END IF;
+  RETURN NEW;
+END $guard$;
+REVOKE ALL ON FUNCTION portal.ojek_driver_identity_guard() FROM PUBLIC,anon,authenticated,service_role;
+CREATE OR REPLACE TRIGGER ojek_driver_identity BEFORE UPDATE OF employee_id ON portal.ojek_drivers
+  FOR EACH ROW EXECUTE FUNCTION portal.ojek_driver_identity_guard();
+
 CREATE TABLE IF NOT EXISTS portal.ojek_orders (
   id text PRIMARY KEY,
   ticket_no bigint GENERATED ALWAYS AS IDENTITY UNIQUE,

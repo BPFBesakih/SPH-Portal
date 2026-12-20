@@ -270,7 +270,8 @@ function financePage(data, params) {
   return dateFilter(params) + `<div class="ojek-finance-summary">${summary.map(([label,value]) =>
     `<div class="card"><span>${label}</span><strong>${rupiah(value)}</strong></div>`).join('')}</div>`
     + section('Rekap bagi hasil',table(['Mitra','Perjalanan','Tarif bruto','Badan Pengelola 55%','Koperasi 5%','Mitra 40%'],
-      [...data.drivers.map(item => row([esc(item.driver_name),number(item.trips),rupiah(item.gross),rupiah(item.badan_pengelola),rupiah(item.koperasi),rupiah(item.driver)])),
+      [...data.drivers.map(item => row([esc(item.driver_name) + `<p class="muted">${esc(item.employee_name)} · ${esc(item.employee_no)}</p>`,
+        number(item.trips),rupiah(item.gross),rupiah(item.badan_pengelola),rupiah(item.koperasi),rupiah(item.driver)])),
       ...(data.drivers.length ? [row(['<strong>Total</strong>',number(data.drivers.reduce((total,d) => total + Number(d.trips),0)),
         rupiah(totals.gross),rupiah(totals.badan),rupiah(totals.koperasi),rupiah(totals.driver)])] : [])],
       'Belum ada perjalanan selesai'))
@@ -475,13 +476,19 @@ function fleetDialog(data, action, id) {
   const busy = new Set(data.drivers.filter(item => item.is_active && item.id !== id).map(item => item.employee_id));
   const people = data.employees.filter(person => person.id === driver?.employee_id || !busy.has(person.id))
     .map(person => ({...person, label: person.full_name + ' · ' + person.employee_no}));
-  formDialog(driver ? 'Ubah pengemudi' : 'Tambah pengemudi',
-    field('Pegawai','employee_id','select',options(people,'id','label',driver?.employee_id)) +
+  // Pegawai pada data pengemudi tidak dapat diganti, supaya rekap bagi hasil per pengemudi
+  // tidak mencampur dua orang. Ganti orang = nonaktifkan, lalu tambah pengemudi baru.
+  const person = driver ? `<div class="field full"><span>Pegawai</span><strong>${esc(driver.employee_name)}</strong>
+    <small class="muted">${esc(driver.employee_no)} · tidak dapat diganti</small></div>`
+    : field('Pegawai','employee_id','select',options(people,'id','label'));
+  formDialog(driver ? 'Ubah pengemudi' : 'Tambah pengemudi', person +
     field('Nama tampil di tiket (opsional)','name','text',driver && driver.name !== driver.employee_name ? driver.name : '','optional maxlength="100"') +
     field('Motor tetap','unit_id','select',options(units,'id','label',driver?.unit_id)) +
     field('Pengemudi aktif','is_active','checkbox',driver?.is_active ?? true),
   value => send('fleet',{...value,kind:'driver',id,row_version:driver?.row_version}),
-  {note:'Kosongkan nama tampil untuk memakai nama pegawai. Pegawai ini juga perlu role Pengemudi Ojek Listrik di Akun Pengguna.'});
+  {initial: driver ? {employee_id: driver.employee_id} : {},
+    note: driver ? 'Untuk mengganti orang pada motor ini, nonaktifkan pengemudi ini (setelah ia selesai bertugas), lalu tambahkan pengemudi baru. Bagi hasil keduanya tetap terpisah.'
+      : 'Kosongkan nama tampil untuk memakai nama pegawai. Pegawai ini juga perlu role Pengemudi Ojek Listrik di Akun Pengguna.'});
 }
 
 function fileData(file) {
@@ -741,12 +748,12 @@ function stopDialog(data, id) {
   const stop = data.stops.find(item => item.id === id);
   formDialog('Layanan ' + stop.name,
     field('Jam buka WITA','opens_at','time',stop.opens_at) + field('Jam tutup WITA','closes_at','time',stop.closes_at) +
-    field('Kapasitas penumpang menunggu pengemudi','waiting_limit','number',stop.waiting_limit,'min="1" max="100"') +
+    field('Kapasitas antrean penumpang','waiting_limit','number',stop.waiting_limit,'min="1" max="100"') +
     field('Batas waktu menjemput (menit)','pickup_timeout_min','number',stop.pickup_timeout_min,'min="3" max="60"') +
     field('Nama merchant QRIS','merchant_name','text',stop.merchant_name,'optional maxlength="100"') +
     field('Gambar QRIS resmi (PNG/JPEG, maks. 80 KB)','image','file','','optional accept="image/png,image/jpeg"') +
     field('Petunjuk titik jemput untuk penumpang','directions','textarea',stop.directions,'maxlength="300"') +
     field('Buka pemesanan','booking_open','checkbox',stop.booking_open) + reasonField(),
   async ({image,...value}) => send('settings',{...value,id,kind:'stop',qris_image:await fileData(image),row_version:stop.row_version}),
-  {note:'Lewat batas waktu menjemput, penumpang dapat meminta pengemudi lain dan pengemudi dapat menandai penumpang tidak datang. Tiket yang sudah terbit menyimpan tarif saat pemesanan.'});
+  {note:'Kapasitas antrean = tiket yang sedang dibayar ditambah penumpang lunas yang belum mendapat pengemudi; bila penuh, tiket baru tidak dijual. Lewat batas waktu menjemput, penumpang dapat meminta pengemudi lain dan pengemudi dapat menandai penumpang tidak datang. Tiket yang sudah terbit menyimpan tarif saat pemesanan.'});
 }
