@@ -55,7 +55,8 @@ const blocked = state => ({
   RELOCATING: 'Selesaikan atau batalkan perpindahan halte terlebih dahulu.',
   READY: 'Anda sudah berada di antrean.'
 })[state] || 'Status pengemudi tidak memungkinkan tindakan ini.';
-// Status kemarin dianggap selesai bertugas sampai perubahan berikutnya mengosongkannya.
+// Status kemarin ditampilkan Selesai bertugas sampai pengosongan harian berjalan
+// (00.00 WITA lewat pg_cron, atau perubahan Ojek berikutnya bila jadwal terlambat).
 const today_ = () => at(dayStart());
 const freshState = driver => {
   if (['READY','ASSIGNED'].includes(driver.state) && at(driver.queued_at) < today_()) return 'OFF_DUTY';
@@ -98,7 +99,7 @@ async function driverView(db, user) {
     result.position = queue.findIndex(row => row.id === driver.id) + 1;
     result.queue = queue.slice(0, 8).map(row => ({name: row.name, plate_no: row.plate_no, mine: row.id === driver.id}));
     result.waiting = (await one(db, `SELECT count(*)::integer total FROM ojek_orders WHERE from_stop_id=? AND status='WAITING'
-      AND driver_id IS NULL AND released_at IS NULL`, driver.stop_id)).total;
+      AND driver_id IS NULL AND released_at IS NULL AND paid_at>=?`, driver.stop_id, dayStart())).total;
   }
   if (state === 'ASSIGNED' || state === 'IN_TRIP') {
     const order = await one(db, `SELECT ${orderFields} FROM ojek_orders o WHERE o.driver_id=? AND o.status IN ('WAITING','IN_TRIP')`,
@@ -116,7 +117,6 @@ async function driverView(db, user) {
 
 async function driverAct(db, user, body) {
   const action = enumValue(body.action, ['check-in','state','pickup','release','finish'], 'Tindakan');
-  await resetStaleDay(db, user);
   const driver = await myDriver(db, user);
   assert(driver, 'Akun Anda belum dipasangkan dengan motor. Hubungi pengelola Ojek Listrik.', 409);
   assert(driver.unit_active, 'Motor Anda sedang dinonaktifkan. Hubungi pengelola Ojek Listrik.', 409);
@@ -212,18 +212,23 @@ async function operations(db, url) {
   const pickups = new Map((await bookingStops(db)).map(stop => [stop.id, stop]));
   const stops = await all(db, `SELECT s.id,s.name,s.is_pickup,s.pickup_timeout_min,
     (SELECT count(*)::integer FROM ojek_drivers d WHERE d.stop_id=s.id AND d.state='READY' AND d.queued_at>=?) ready,
-    (SELECT count(*)::integer FROM ojek_orders o WHERE o.from_stop_id=s.id AND o.status='WAITING' AND o.driver_id IS NULL) waiting,
-    (SELECT count(*)::integer FROM ojek_orders o WHERE o.from_stop_id=s.id AND o.status='WAITING' AND o.driver_id IS NOT NULL) assigned,
+    (SELECT count(*)::integer FROM ojek_orders o WHERE o.from_stop_id=s.id AND o.status='WAITING' AND o.driver_id IS NULL
+      AND o.paid_at>=?) waiting,
+    (SELECT count(*)::integer FROM ojek_orders o WHERE o.from_stop_id=s.id AND o.status='WAITING' AND o.driver_id IS NOT NULL
+      AND o.paid_at>=?) assigned,
     (SELECT count(*)::integer FROM ojek_orders o WHERE o.to_stop_id=s.id AND o.status='IN_TRIP') +
     (SELECT count(*)::integer FROM ojek_moves m WHERE m.to_stop_id=s.id AND m.arrived_at IS NULL AND m.cancelled_at IS NULL) arriving
-    FROM ojek_stops s ORDER BY s.is_pickup DESC,s.id`, start);
+    FROM ojek_stops s ORDER BY s.is_pickup DESC,s.id`, start, start, start);
   const stop = url.searchParams.get('stop') || stops[0]?.id;
   const current = stops.find(row => row.id === stop);
   assert(current, 'Halte tidak ditemukan.', 404);
+  // Tiket lunas kemarin yang belum dijemput tidak ditampilkan (sama dengan Dasbor): pengosongan
+  // harian membatalkannya dan memasukkannya ke antrean pengembalian dana. Perjalanan kemarin yang
+  // belum selesai tetap tampil supaya bisa diselesaikan.
   const orders = await all(db, `SELECT ${orderFields} FROM ojek_orders o WHERE
-    (o.status IN ('WAITING','PENDING_PAYMENT') AND o.from_stop_id=? AND (o.status='WAITING' OR o.expires_at>now()))
+    (o.from_stop_id=? AND ((o.status='WAITING' AND o.paid_at>=?) OR (o.status='PENDING_PAYMENT' AND o.expires_at>now())))
     OR (o.status='IN_TRIP' AND (o.from_stop_id=? OR o.to_stop_id=?))
-    ORDER BY o.paid_at NULLS LAST,o.ticket_no`, stop, stop, stop);
+    ORDER BY o.paid_at NULLS LAST,o.ticket_no`, stop, start, stop, stop);
   return {
     stop, server_time: now(),
     stops: stops.map(row => ({...row, booking_status: pickups.has(row.id) ? stopCapacity(pickups.get(row.id)) : null})),
@@ -380,7 +385,6 @@ async function operate(db, user, body) {
   const action = enumValue(body.action, [
     'check-in','driver-state','relocate','arrive-move','cancel-move','confirm-qr','cancel','depart','reassign','present','arrive'
   ], 'Tindakan');
-  await resetStaleDay(db, user);
   const result = ['check-in','driver-state','relocate'].includes(action) ? await driverAction(db, user, action, body)
     : ['arrive-move','cancel-move'].includes(action) ? await moveAction(db, user, action, body)
       : await orderAction(db, user, action, body);
@@ -589,8 +593,9 @@ async function settings(db, user, method, body) {
     if (row.is_pickup && !pickup) {
       assert(!await one(db, "SELECT id FROM ojek_drivers WHERE stop_id=? AND state IN ('READY','ASSIGNED','RELOCATING') LIMIT 1", row.id),
         'Masih ada pengemudi di antrean halte ini.', 409);
-      assert(!await one(db, "SELECT id FROM ojek_orders WHERE from_stop_id=? AND status IN ('PENDING_PAYMENT','WAITING') LIMIT 1", row.id),
-        'Masih ada tiket aktif dari halte ini.', 409);
+      // Tiket yang belum dibayar tetap berstatus PENDING_PAYMENT setelah kedaluwarsa, jadi hanya yang masih berlaku dihitung.
+      assert(!await one(db, `SELECT id FROM ojek_orders WHERE from_stop_id=? AND (status='WAITING'
+        OR (status='PENDING_PAYMENT' AND expires_at>now())) LIMIT 1`, row.id), 'Masih ada tiket aktif dari halte ini.', 409);
       assert(!await one(db, 'SELECT id FROM ojek_routes WHERE from_stop_id=? AND is_active=1 LIMIT 1', row.id),
         'Nonaktifkan dahulu rute yang berangkat dari halte ini.', 409);
     }
@@ -741,6 +746,9 @@ export async function ojekRoutes({db,user,p,method,body,url}) {
     await requireAccess(db, user, permission, section === 'driver' ? {employee_id: user.employee_id} : {});
   }
   assert(methods.includes(method), 'Metode tidak diizinkan.', 405);
+  // Setiap perubahan dimulai dari data hari ini, termasuk Pengemudi & Armada dan pengaturan,
+  // walau jadwal pengosongan tengah malam terlambat.
+  if (method === 'POST') await resetStaleDay(db, user);
   if (section === 'dashboard') return dashboard(db, user);
   if (section === 'driver') return method === 'GET' ? driverView(db, user) : driverAct(db, user, body);
   if (section === 'operations') return method === 'GET' ? operations(db, url) : operate(db, user, body);

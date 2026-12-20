@@ -213,6 +213,47 @@ BEGIN
 END
 $rls$;
 
+-- Pengosongan harian (hari WITA). pg_cron menjalankannya tepat 00.00 WITA; portal-api juga
+-- memanggilnya di awal setiap perubahan Ojek sebagai cadangan bila jadwal terlambat.
+-- Antrean dan status pengemudi kemarin dikosongkan, tiket lunas kemarin yang tidak pernah
+-- dijemput dibatalkan dan masuk antrean pengembalian dana. Perjalanan dan perpindahan yang
+-- masih berjalan tidak disentuh. Versi baris pengemudi sengaja tidak dinaikkan: tampilan portal
+-- sudah menampilkan status kemarin sebagai Selesai bertugas, jadi isian yang dibuka dari
+-- tampilan itu tidak boleh ditolak sebagai "data sudah berubah".
+CREATE OR REPLACE FUNCTION portal.ojek_reset_stale_day(p_actor uuid DEFAULT NULL) RETURNS integer
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path='' AS $reset$
+DECLARE
+  v_now timestamptz := statement_timestamp();
+  v_day date := (v_now AT TIME ZONE 'Asia/Makassar')::date;
+  v_start timestamptz := v_day::timestamp AT TIME ZONE 'Asia/Makassar';
+  v_stamp text := to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  v_orders integer;
+  v_drivers integer;
+BEGIN
+  -- Kunci yang sama dengan setiap perubahan portal-api, supaya jadwal tidak berjalan di tengah perubahan lain.
+  PERFORM pg_advisory_xact_lock(734829610160009);
+  UPDATE portal.ojek_orders SET status='CANCELLED',payment_status='REFUND_PENDING',boarding_code=NULL,
+    driver_id=NULL,driver_name=NULL,unit_id=NULL,unit_code=NULL,plate_no=NULL,assigned_at=NULL,released_at=NULL,
+    cancellation_reason='Tidak dijemput sampai hari layanan berakhir.',updated_at=v_now,row_version=row_version+1
+  WHERE status='WAITING' AND paid_at<v_start;
+  GET DIAGNOSTICS v_orders = ROW_COUNT;
+  UPDATE portal.ojek_drivers SET state='OFF_DUTY',stop_id=NULL,queued_at=NULL,updated_at=v_now
+  WHERE (state IN ('READY','ASSIGNED') AND queued_at<v_start)
+     OR (state IN ('RETURNING','BREAK','CHARGING','SERVICE') AND updated_at<v_start);
+  GET DIAGNOSTICS v_drivers = ROW_COUNT;
+  IF v_orders > 0 OR v_drivers > 0 THEN
+    INSERT INTO portal.audit_events(id,actor_user_id,action,object_type,object_key,occurred_at,outcome,request_id,reason,
+      change_summary,created_at,updated_at,row_version)
+    VALUES (gen_random_uuid()::text,p_actor,'DAILY_RESET','ojek_drivers',v_day::text,v_stamp,'SUCCESS',gen_random_uuid()::text,'',
+      jsonb_build_object('cancelled_orders',v_orders,'drivers_off_duty',v_drivers)::text,v_stamp,v_stamp,1);
+  END IF;
+  RETURN v_orders + v_drivers;
+END
+$reset$;
+REVOKE ALL ON FUNCTION portal.ojek_reset_stale_day(uuid) FROM PUBLIC,anon,authenticated,service_role;
+-- 16.00 UTC = 00.00 WITA.
+SELECT cron.schedule('portal-ojek-daily-reset','0 16 * * *','SELECT portal.ojek_reset_stale_day()');
+
 -- Satu rute dulu: Manik Mas → Padma Bhuana. Padma Bhuana menjadi titik selesai;
 -- rute baliknya disimpan nonaktif untuk pengembangan berikutnya.
 INSERT INTO portal.ojek_stops (id,name,directions,is_pickup) VALUES

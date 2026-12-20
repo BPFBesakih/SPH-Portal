@@ -755,5 +755,5 @@ function stopDialog(data, id) {
     field('Petunjuk titik jemput untuk penumpang','directions','textarea',stop.directions,'maxlength="300"') +
     field('Buka pemesanan','booking_open','checkbox',stop.booking_open) + reasonField(),
   async ({image,...value}) => send('settings',{...value,id,kind:'stop',qris_image:await fileData(image),row_version:stop.row_version}),
-  {note:'Kapasitas antrean = tiket yang sedang dibayar ditambah penumpang lunas yang belum mendapat pengemudi; bila penuh, tiket baru tidak dijual. Lewat batas waktu menjemput, penumpang dapat meminta pengemudi lain dan pengemudi dapat menandai penumpang tidak datang. Tiket yang sudah terbit menyimpan tarif saat pemesanan.'});
+  {note:'Kapasitas antrean = penumpang yang belum berangkat: tiket yang sedang dibayar, penumpang lunas yang menunggu pengemudi, dan yang sedang dijemput. Bila penuh, tiket baru tidak dijual. Lewat batas waktu menjemput, penumpang dapat meminta pengemudi lain dan pengemudi dapat menandai penumpang tidak datang. Tiket yang sudah terbit menyimpan tarif saat pemesanan.'});
 }

@@ -229,8 +229,8 @@ test('Ojek Listrik: pengemudi antre lewat QR + GPS, tiket lunas langsung dapat p
     screen = await ctx('manik-mas');
     assert.equal(pick(screen,first.ticket).boarding_code,undefined);
     assert.equal(screen.queue.length,0);
-    // Penumpang yang sedang dijemput tidak lagi memegang kursi antrean.
-    assert.equal((await guest('context',{stop_id:'manik-mas'})).body.stops[0].status,'OPEN');
+    // Penumpang yang sedang dijemput tetap memegang kursi sampai berangkat.
+    assert.equal((await guest('context',{stop_id:'manik-mas'})).body.stops[0].status,'FULL');
 
     // Jemput: hanya pengemudi yang ditugaskan, QR hanya sekali pakai
     mine = await view(wayan);
@@ -244,6 +244,8 @@ test('Ojek Listrik: pengemudi antre lewat QR + GPS, tiket lunas langsung dapat p
     await assert.rejects(drive(wayan,{action:'pickup',qr:ticket1.boarding_qr}),/Belum ada penumpang/);
     await drive(made,{action:'pickup',ticket:second.ticket.toLowerCase(),code:ticket2.boarding_code});
     assert.equal((await guest('status',{token:booking.token})).body.status,'IN_TRIP');
+    // Dua penumpang sudah berangkat: kursinya terbuka lagi.
+    assert.equal((await guest('context',{stop_id:'manik-mas'})).body.stops[0].status,'OPEN');
 
     // Selesai: QR tetap Padma Bhuana + GPS di sekitar Padma Bhuana
     const finish = (user,location = near(PADMA),code = padma.finish_qr) => drive(user,{action:'finish',qr:code,location});
@@ -355,6 +357,21 @@ test('Ojek Listrik: pengemudi antre lewat QR + GPS, tiket lunas langsung dapat p
     await pg.query("UPDATE portal.ojek_drivers SET queued_at=queued_at-interval '1 day'");
     assert.equal((await view(made)).driver.state,'OFF_DUTY');
     assert.deepEqual((await guest('display',{stop_id:'manik-mas',key})).body.queue,[]);
+    // Sebelum pengosongan berjalan, Operasional Halte sama dengan Dasbor: tiket kemarin tidak tampil
+    screen = await ctx('manik-mas');
+    assert(!screen.orders.some(order => order.ticket === fifth.ticket));
+    assert.deepEqual([screen.stops[0].waiting,screen.stops[0].assigned],[0,0]);
+    dash = await privateCall(operator,'ojek/dashboard');
+    assert(![...dash.pickups,...dash.waiting].some(order => order.ticket === fifth.ticket));
+    // Pengemudi yang kemarin istirahat tampil Selesai bertugas dan langsung bisa dinonaktifkan
+    await pg.query("UPDATE portal.ojek_drivers SET updated_at=updated_at-interval '1 day' WHERE employee_id=$1",[wayan.employee_id]);
+    const wayanRow = async () => (await fleet()).drivers.find(driver => driver.employee_id === wayan.employee_id);
+    let rested = await wayanRow();
+    assert.deepEqual([rested.state,rested.is_active],['OFF_DUTY',1]);
+    await fleet({kind:'driver',id:rested.id,row_version:rested.row_version,employee_id:wayan.employee_id,unit_id:rested.unit_id,is_active:false});
+    rested = await wayanRow();
+    assert.deepEqual([rested.state,rested.is_active],['OFF_DUTY',0]);
+    await fleet({kind:'driver',id:rested.id,row_version:rested.row_version,employee_id:wayan.employee_id,unit_id:rested.unit_id,is_active:true});
     await checkIn(wayan);
     const stale = (await guest('status',{token:fifthBooking.token})).body;
     assert.deepEqual([stale.status,stale.payment_status],['CANCELLED','REFUND_PENDING']);
@@ -391,6 +408,46 @@ test('Ojek Listrik: pengemudi antre lewat QR + GPS, tiket lunas langsung dapat p
       assert.deepEqual([left.status,left.payment_status],['CANCELLED','REFUND_PENDING']);
     }
 
+    // Jadwal 00.00 WITA menjalankan pengosongan yang sama tanpa menunggu aktivitas apa pun
+    const {rows:[job]} = await pg.query("SELECT schedule,command FROM cron.job WHERE jobname='portal-ojek-daily-reset'");
+    assert.deepEqual([job.schedule,job.command],['0 16 * * *','SELECT portal.ojek_reset_stale_day()']);
+    const night = {...booking,token:randomUUID()};
+    const nightTicket = (await guest('book',night)).body;
+    await pay(nightTicket.ticket,'QR-NIGHT');
+    await pg.query("UPDATE portal.ojek_orders SET paid_at=paid_at-interval '1 day' WHERE ticket_no=$1",[Number(nightTicket.ticket.slice(3))]);
+    const resets = async () => (await pg.query("SELECT count(*)::integer total FROM portal.audit_events WHERE action='DAILY_RESET'")).rows[0].total;
+    const resetsBefore = await resets();
+    assert.equal((await pg.query(job.command)).rows[0].ojek_reset_stale_day,1);
+    const nightLeft = (await guest('status',{token:night.token})).body;
+    assert.deepEqual([nightLeft.status,nightLeft.payment_status],['CANCELLED','REFUND_PENDING']);
+    const {rows:[nightly]} = await pg.query("SELECT actor_user_id,change_summary FROM portal.audit_events WHERE action='DAILY_RESET' ORDER BY occurred_at DESC LIMIT 1");
+    assert.equal(nightly.actor_user_id,null);
+    assert.deepEqual(JSON.parse(nightly.change_summary),{cancelled_orders:1,drivers_off_duty:0});
+    assert.equal((await pg.query(job.command)).rows[0].ojek_reset_stale_day,0);
+    assert.equal(await resets(),resetsBefore + 1);
+
+    // Kapasitas 1: penumpang yang sedang dijemput memegang kursi, dan pengalihan ke pengemudi lain
+    // tidak membuat penumpang yang menunggu melebihi kapasitas.
+    await pg.query("UPDATE portal.ojek_orders SET expires_at=now()-interval '1 minute' WHERE status='PENDING_PAYMENT'");
+    config = await settings();
+    await service({waiting_limit:1});
+    await checkIn(wayan);
+    const solo = {...booking,token:randomUUID()};
+    const soloTicket = (await guest('book',solo)).body;
+    assert.equal((await guest('book',{...booking,token:randomUUID()})).status,409);
+    await pay(soloTicket.ticket,'QR-SOLO');
+    assert.equal((await guest('status',{token:solo.token})).body.driver_name,'Wayan Uji');
+    assert.equal((await guest('context',{stop_id:'manik-mas'})).body.stops[0].status,'FULL');
+    assert.equal((await guest('book',{...booking,token:randomUUID()})).status,409);
+    await pg.query("UPDATE portal.ojek_orders SET assigned_at=now()-interval '11 minutes' WHERE ticket_no=$1",[Number(soloTicket.ticket.slice(3))]);
+    const rerouted = (await guest('reassign',{token:solo.token})).body;
+    assert.deepEqual([rerouted.status,rerouted.driver_name,rerouted.position],['WAITING',undefined,1]);
+    assert.equal((await guest('book',{...booking,token:randomUUID()})).status,409);
+    const {rows:[seated]} = await pg.query(`SELECT count(*)::integer total FROM portal.ojek_orders WHERE from_stop_id='manik-mas'
+      AND (status='WAITING' OR (status='PENDING_PAYMENT' AND expires_at>now()))`);
+    assert.equal(seated.total,1);
+    await operate(payload(pick(await ctx('manik-mas'),soloTicket.ticket),'cancel',{reason:'Uji kapasitas selesai'}));
+
     // Tiket yang belum dibayar memegang kursi sampai kedaluwarsa; satu jaringan dibatasi empat
     config = await settings();
     await service({waiting_limit:10});
@@ -398,5 +455,13 @@ test('Ojek Listrik: pengemudi antre lewat QR + GPS, tiket lunas langsung dapat p
     const statuses = [];
     for (let i = 0; i < 5; i++) statuses.push((await hold()).status);
     assert.deepEqual(statuses,[200,200,200,200,429]);
+
+    // Tiket kedaluwarsa tidak menghalangi halte keberangkatan dijadikan titik turun lagi
+    await pg.query(`UPDATE portal.ojek_orders SET from_stop_id='padma-bhuana',to_stop_id='manik-mas',expires_at=now()-interval '1 minute'
+      WHERE id=(SELECT id FROM portal.ojek_orders WHERE status='PENDING_PAYMENT' ORDER BY ticket_no DESC LIMIT 1)`);
+    const padmaBack = (await settings()).stops.find(stop => stop.id === 'padma-bhuana');
+    await settings({kind:'location',id:'padma-bhuana',row_version:padmaBack.row_version,latitude:PADMA.latitude,longitude:PADMA.longitude,
+      radius_m:60,is_pickup:false,reason:'Kembali menjadi titik turun'});
+    assert.equal((await settings()).stops.find(stop => stop.id === 'padma-bhuana').is_pickup,0);
   } finally { await pg.close(); }
 });

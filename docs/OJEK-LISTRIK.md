@@ -68,9 +68,9 @@ Segel = HMAC-SHA256 dari kunci rahasia acak per halte (`qr_secret`, dibuat migra
 - **Pengemudi tidak ada:** setelah batas waktu yang sama, penumpang dapat menekan "Minta pengemudi lain" (atau petugas: Alihkan pengemudi). Tiket pindah ke pengemudi berikutnya; pengemudi yang tidak ada menjadi Istirahat dan harus memindai QR antre lagi.
 - **Pembatalan** tiket yang sudah ditugaskan mengembalikan pengemudi ke urutannya.
 
-**Hari baru.** Perubahan pertama setiap hari WITA (termasuk pemesanan tamu) mengosongkan antrean dan status pengemudi kemarin (menjadi Selesai bertugas). Tiket lunas kemarin yang tidak pernah dijemput dibatalkan dan masuk antrean pengembalian dana. Sebelum itu terjadi pun, tiket kemarin tidak dihitung pada kapasitas, posisi antrean tamu, penugasan, maupun layar halte. Perjalanan kemarin yang belum selesai tetap tampil di dasbor sampai diselesaikan petugas.
+**Hari baru.** Tepat pukul 00.00 WITA, pg_cron (job `portal-ojek-daily-reset`) menjalankan fungsi `portal.ojek_reset_stale_day()`: antrean dan status pengemudi kemarin dikosongkan (menjadi Selesai bertugas), dan tiket lunas kemarin yang tidak pernah dijemput dibatalkan lalu masuk antrean pengembalian dana. Bila jadwal itu terlambat, setiap perubahan Ojek (dari menu mana pun, termasuk Pengemudi & Armada, pengaturan, dan pemesanan tamu) menjalankan fungsi yang sama lebih dulu. Sampai pengosongan berjalan pun, semua tampilan sudah memperlakukan data kemarin seperti sesudahnya: pengemudi kemarin tampil Selesai bertugas, dan tiket kemarin tidak dihitung atau ditampilkan di kapasitas, posisi antrean tamu, penugasan, Dasbor, Operasional Halte, maupun layar halte. Versi baris pengemudi tidak berubah karena pengosongan, jadi isian yang dibuka dari tampilan itu (misalnya menonaktifkan pengemudi) tidak ditolak sebagai data berubah. Perjalanan dan perpindahan halte kemarin yang belum selesai tetap tampil sampai diselesaikan petugas.
 
-**Pemesanan tamu.** Tiket berlaku 15 menit untuk dibayar. Kapasitas antrean halte = tiket yang sedang dibayar (belum kedaluwarsa) ditambah penumpang lunas hari ini yang belum mendapat pengemudi; penumpang yang sedang dijemput tidak dihitung. Karena tiket yang sedang dibayar memegang kursi, beberapa pembayaran yang masuk berdekatan tidak dapat melampaui kapasitas. Satu jaringan (alamat IP) boleh menahan paling banyak empat tiket belum dibayar.
+**Pemesanan tamu.** Tiket berlaku 15 menit untuk dibayar. Kapasitas antrean halte = penumpang yang belum berangkat: tiket yang sedang dibayar (belum kedaluwarsa) dan tiket lunas hari ini, baik yang menunggu pengemudi maupun yang sedang dijemput. Pembayaran, pengalihan ke pengemudi lain, dan penumpang yang tidak datang tidak mengubah jumlah itu; hanya pemesanan baru yang menambahnya, dan pemesanan ditolak bila sudah penuh. Jadi beberapa pembayaran yang berdekatan maupun pengalihan pengemudi tidak membuat penumpang menunggu melebihi kapasitas. Satu jaringan (alamat IP) boleh menahan paling banyak empat tiket belum dibayar.
 
 **Pembayaran (sementara).** Penumpang membayar QRIS statis halte; petugas mencocokkan transaksi di akun merchant dan mengisi nominal serta referensi (referensi ganda ditolak). Pembayaran yang masuk setelah tiket kedaluwarsa dicatat lewat menu Perjalanan dan masuk antrean pengembalian dana.
 
@@ -107,7 +107,7 @@ Aturan domain ditulis langsung di `supabase/functions/_shared/portal/ojek.mjs` d
 
 ## 7. Urutan rilis
 
-1. Terapkan `supabase/migrations/20261219073721_ojek_listrik.sql`. Aman dijalankan lebih dulu: semua halte masuk dengan pemesanan tertutup. Bila versi uji lama berkas ini (alur petugas halte, sebelum 20 Desember) pernah dijalankan di lingkungan uji, migrasi berhenti dengan pesan; hapus dulu tabel lama (bagian 8).
+1. Terapkan `supabase/migrations/20261219073721_ojek_listrik.sql`. Aman dijalankan lebih dulu: semua halte masuk dengan pemesanan tertutup. Migrasi ini juga mendaftarkan job pg_cron `portal-ojek-daily-reset` (pukul 16.00 UTC = 00.00 WITA); periksa dengan `SELECT jobname,schedule FROM cron.job WHERE jobname='portal-ojek-daily-reset';`. Bila versi uji lama berkas ini (alur petugas halte, sebelum 20 Desember) pernah dijalankan di lingkungan uji, migrasi berhenti dengan pesan; hapus dulu tabel lama (bagian 8).
 2. Simpan salinan snapshot `portal-api` aktif, lalu deploy `supabase/deploy/portal-api/index.ts`.
 3. Terbitkan frontend Pages (merge).
 
@@ -115,11 +115,13 @@ Urutan ini penting. Pages lebih dulu membuat menu Ojek Listrik muncul sementara 
 
 ## 8. Rollback
 
-Menutup layanan tamu cukup dari menu Halte, Rute & Tarif (pemesanan tertutup) tanpa deploy. Rollback penuh: deploy ulang salinan `portal-api` lama, lalu revert merge. Tabel `ojek_*` boleh ditinggal karena tidak ada modul lain yang merujuknya.
+Menutup layanan tamu cukup dari menu Halte, Rute & Tarif (pemesanan tertutup) tanpa deploy. Rollback penuh: deploy ulang salinan `portal-api` lama, lalu revert merge. Tabel `ojek_*` boleh ditinggal karena tidak ada modul lain yang merujuknya; job pengosongan harian juga boleh tetap berjalan karena hanya menyentuh tabel itu. Untuk menghentikannya: `SELECT cron.unschedule('portal-ojek-daily-reset');`.
 
-Menghapus tabel versi uji lama (hanya lingkungan uji, data ikut hilang):
+Menghapus tabel versi uji lama (hanya lingkungan uji, data ikut hilang). Hentikan dulu job-nya bila sudah terdaftar:
 
 ```sql
+SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname='portal-ojek-daily-reset';
+DROP FUNCTION IF EXISTS portal.ojek_reset_stale_day(uuid);
 DROP TABLE IF EXISTS portal.ojek_moves, portal.ojek_orders, portal.ojek_drivers, portal.ojek_units,
   portal.ojek_routes, portal.ojek_booking_quota, portal.ojek_stops;
 ```

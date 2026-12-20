@@ -55,13 +55,14 @@ export function bookingStops(db) {
     to_char(s.opens_at,'HH24:MI') opens_at,to_char(s.closes_at,'HH24:MI') closes_at,
     s.qris_image IS NOT NULL configured,s.latitude IS NOT NULL located,
     (timezone('Asia/Makassar',now())::time >= s.opens_at AND timezone('Asia/Makassar',now())::time < s.closes_at) within_hours,
-    -- Kursi antrean: tiket yang sedang dibayar (belum kedaluwarsa) ditambah penumpang lunas hari ini
-    -- yang belum mendapat pengemudi. Tiket yang sedang dibayar ikut dihitung supaya beberapa
-    -- pembayaran yang masuk berdekatan tidak melampaui kapasitas; tiket lunas kemarin tidak
-    -- dihitung karena dibatalkan pada perubahan pertama hari ini.
+    -- Kursi antrean = penumpang yang belum berangkat: tiket yang sedang dibayar (belum kedaluwarsa)
+    -- dan tiket lunas hari ini, baik yang menunggu pengemudi maupun yang sedang dijemput.
+    -- Pembayaran, pengalihan ke pengemudi lain, dan penumpang yang tidak datang tidak mengubah
+    -- jumlah ini, jadi hanya pemesanan baru yang menambahnya. Tiket lunas kemarin tidak dihitung
+    -- karena dibatalkan pengosongan harian.
     (SELECT count(*)::integer FROM ojek_orders o WHERE o.from_stop_id=s.id AND (
       (o.status='PENDING_PAYMENT' AND o.expires_at>now()) OR
-      (o.status='WAITING' AND o.driver_id IS NULL AND o.paid_at>=?))) waiting_count,
+      (o.status='WAITING' AND o.paid_at>=?))) waiting_count,
     (SELECT count(*)::integer FROM ojek_drivers d JOIN ojek_units u ON u.id=d.unit_id WHERE d.stop_id=s.id
       AND d.state='READY' AND d.is_active=1 AND u.is_active=1 AND d.queued_at>=?) ready_count
     FROM ojek_stops s WHERE s.is_pickup=1 ORDER BY s.id`, dayStart(), dayStart());
@@ -151,19 +152,11 @@ export async function dispatch(db, actor) {
   }
 }
 
-// Dijalankan di awal setiap perubahan: antrean dan status pengemudi kemarin dikosongkan,
-// tiket lunas kemarin yang tidak pernah dijemput masuk antrean pengembalian dana.
+// Pengosongan harian ada di basis data (portal.ojek_reset_stale_day, migrasi Ojek Listrik):
+// pg_cron menjalankannya tepat 00.00 WITA, dan setiap perubahan Ojek memanggilnya lebih dulu
+// sebagai cadangan bila jadwal terlambat. Satu fungsi untuk keduanya, jadi aturannya tidak bercabang.
 export async function resetStaleDay(db, actor) {
-  const start = dayStart(), time = now();
-  const orders = await all(db, `UPDATE ojek_orders SET status='CANCELLED',payment_status='REFUND_PENDING',boarding_code=NULL,
-    ${clearAssignment},released_at=NULL,cancellation_reason='Tidak dijemput sampai hari layanan berakhir.',
-    updated_at=?,row_version=row_version+1 WHERE status='WAITING' AND paid_at<? RETURNING id`, time, start);
-  const drivers = await all(db, `UPDATE ojek_drivers SET state='OFF_DUTY',stop_id=NULL,queued_at=NULL,updated_at=?,
-    row_version=row_version+1 WHERE (state IN ('READY','ASSIGNED') AND queued_at<?)
-      OR (state IN ('RETURNING','BREAK','CHARGING','SERVICE') AND updated_at<?) RETURNING id`, time, start, start);
-  if (orders.length || drivers.length) {
-    await audit(db, actor, 'DAILY_RESET', 'ojek_drivers', today(), {cancelled_orders: orders.length, drivers_off_duty: drivers.length});
-  }
+  await one(db, 'SELECT portal.ojek_reset_stale_day(?::uuid) changed', actor?.id ?? null);
 }
 
 // --- Halaman tamu -------------------------------------------------------------
