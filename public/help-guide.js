@@ -3,10 +3,17 @@
 // yang relevan. Tidak ada permintaan ke server; semua teks statis di berkas ini.
 import {icon} from './ui.js';
 
-const MODULE_ICONS={hr:'people',security:'shield',purchasing:'cart',merchandise:'briefcase',visits:'map',humas:'archive',assets:'warehouse'};
+const MODULE_ICONS={hr:'people',security:'shield',purchasing:'cart',merchandise:'briefcase',visits:'map',humas:'archive',assets:'warehouse',ojek:'scooter'};
 
 // Satu penjelasan singkat per menu. Kunci = rute menu di sidebar.
 export const ROUTE_HELP={
+  'ojek-dashboard':'<strong>Dasbor</strong> — pantau antrean, penjemputan, perjalanan, dan peringatan secara langsung (dimuat ulang tiap 10 detik). Angka uang hanya tampil untuk akun dengan izin keuangan.',
+  'ojek-driver':'<strong>Mode Pengemudi</strong> — untuk staf yang menjadi pengemudi. Tekan <strong>Masuk antrean</strong> lalu pindai QR di layar halte (lokasi HP harus di sekitar halte). Saat mendapat penumpang, pindai QR tiketnya; setelah sampai, pindai QR selesai di halte tujuan. Sesudah itu kembali ke halte keberangkatan dan pindai QR antre lagi.',
+  ojek:'<strong>Operasional Halte</strong> — pantau penjemputan dan antrean per halte. Tindakan di sini adalah cadangan: konfirmasi QRIS, berangkatkan atau selesaikan tanpa pindai, alihkan pengemudi, dan masukkan antrean dengan kartu QR. Semua wajib beralasan.',
+  'ojek-history':'<strong>Perjalanan</strong> — cari nomor tiket, lihat cara jemput/selesai, waktu tunggu, dan perpindahan motor per arah.',
+  'ojek-fleet':'<strong>Pengemudi & Armada</strong> — daftarkan motor dengan nomor pelatnya, lalu pasangkan setiap pegawai pengemudi dengan satu motor. Berikan juga role Pengemudi Ojek Listrik di Akun Pengguna.',
+  'ojek-settings':'<strong>Halte, Rute & Tarif</strong> — atur titik lokasi dan radius tiap halte, jam layanan dan QRIS, rute dan tarif. Buat tautan <strong>Layar halte</strong> untuk tablet/TV, cetak QR pemesanan dan QR selesai.',
+  'ojek-finance':'<strong>Pembayaran & Bagi Hasil</strong> — cek transaksi dan pengembalian, lihat bagian per mitra dan ekspor rekap.',
   // Menu umum
   announcements:'<strong>Informasi Internal</strong> — pengumuman resmi BP Besakih. Buka pengumuman, lalu tekan <strong>Tandai sudah dibaca</strong>. Jumlah yang belum dibaca tampil di menu dan di lonceng.',
   briefings:'<strong>Briefing Pagi</strong> — lihat rekap sesuai akses Anda. Tombol <strong>Isi briefing pagi</strong> tersedia jika akun terhubung ke pegawai dengan satu penempatan utama aktif. Jika penempatan perlu diperbarui, hubungi SDM. Pada formulir, isi tanggal, pemberi briefing, pegawai yang tidak hadir (isi Nihil bila semua hadir), materi dan kendala, lalu ambil satu foto.',

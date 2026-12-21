@@ -6,6 +6,7 @@ import {AppError,assert,one,run,audit,now} from '../_shared/portal/db.mjs';
 import {createIdentity} from '../_shared/portal/identity.mjs';
 import {createDriveStorage,driveModuleForOperation} from '../_shared/portal/drive.mjs';
 import {routeOperation} from '../_shared/portal/router.mjs';
+import {isOjekBookingOperation,isOjekBookingWrite,publicOjekBooking,takeOjekBookingSlot} from '../_shared/portal/ojek-booking.mjs';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -26,17 +27,17 @@ async function readBody(req){
  assert(b&&typeof b==='object'&&!Array.isArray(b),'Permintaan tidak valid.',400);return b;
 }
 function adapter(sql,identity,storage,readOnly=false){return {authorizationCache:readOnly?new Map():undefined,inTransaction:true,query:(statement,values=[])=>sql.unsafe(statement,values),identity,storage};}
-async function transaction(client,identity,storage,work,mutating=true,quota=false){
+async function transaction(client,identity,storage,work,mutating=true,quota:boolean|'ojek'=false){
  return client.begin(async sql=>{
   await sql.unsafe("SET LOCAL search_path=portal,pg_catalog; SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='40s';");
   // Serialize writes before reading authorization or scheduling state. Every
   // domain mutation and its audit record commit on the same connection.
   if(mutating){
    const started=performance.now();
-   // Quota transactions touch only quick_report_rate_limits. Domain writes keep their shared ordering.
-   await sql.unsafe(quota?'SELECT pg_advisory_xact_lock(734829610160010)':'SELECT pg_advisory_xact_lock(734829610160009)');
+   // Public quota updates use independent locks and commit before the domain action.
+   await sql.unsafe(quota==='ojek'?'SELECT pg_advisory_xact_lock(734829610160011)':quota?'SELECT pg_advisory_xact_lock(734829610160010)':'SELECT pg_advisory_xact_lock(734829610160009)');
    const waitMs=Math.round(performance.now()-started);
-   if(waitMs>=250)console.info(JSON.stringify({event:'portal_lock_wait',scope:quota?'quick_report_quota':'domain',wait_ms:waitMs}));
+   if(waitMs>=250)console.info(JSON.stringify({event:'portal_lock_wait',scope:quota==='ojek'?'ojek_booking_quota':quota?'quick_report_quota':'domain',wait_ms:waitMs}));
   }
   return work(adapter(sql,identity,storage,!mutating));
  });
@@ -81,6 +82,16 @@ export default {
     const result=await transaction(client,identity,storage,async db=>{const result=await publicQuickReport(db,b.operation,b.body,undefined,requestId);await storage.finalize();workCompleted=true;return result;},b.operation!=='context');
     return Response.json({ok:true,result},{headers:{'Cache-Control':'no-store'}});
    }
+   if(b.action==='ojek-booking'){
+    assert(isOjekBookingOperation(b.operation)&&b.body&&typeof b.body==='object'&&!Array.isArray(b.body),'Permintaan tidak valid.',400);
+    const allowed=await transaction(client,identity,storage,db=>takeOjekBookingSlot(db,b.operation,b.client_ip),true,'ojek');
+    assert(allowed,'Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.',429);
+    const result=await transaction(client,identity,storage,async db=>{
+     if(!isOjekBookingWrite(b.operation))await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+     return publicOjekBooking(db,b.operation,b.body,b.client_ip);
+    },isOjekBookingWrite(b.operation));
+    return Response.json({ok:true,result},{headers:{'Cache-Control':'no-store'}});
+   }
    if(b.action==='health'){
     const ready=await transaction(client,identity,storage,async db=>{
      const r=await one(db,"SELECT count(*)::integer total,count(*) FILTER(WHERE rowsecurity)::integer protected FROM pg_catalog.pg_tables WHERE schemaname='portal'");
@@ -95,7 +106,7 @@ export default {
    const verified=await identity.verify(b.access_token);assert(uuid.test(verified?.id),'Sesi berakhir. Silakan masuk kembali.',401);
    const claims=JSON.parse(atob(b.access_token.split('.')[1].replaceAll('-','+').replaceAll('_','/')));assert(claims.sub===verified.id&&uuid.test(claims.session_id),'Sesi berakhir. Silakan masuk kembali.',401);
    const result=await transaction(client,identity,storage,async db=>{
-    if(b.method==='GET'&&(b.path==='merchandise/stock-export'||b.path==='assets/reports'||b.path==='assets/depreciation'||b.path?.startsWith('inventory/')))await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    if(b.method==='GET'&&(b.path==='merchandise/stock-export'||b.path==='assets/reports'||b.path==='assets/depreciation'||b.path?.startsWith('inventory/')||b.path?.startsWith('ojek/')))await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     const user=await one(db,"SELECT * FROM users WHERE id=? AND status='ACTIVE'",verified.id);assert(user,'Akun tidak aktif.',401);user.request_id=requestId;
     const session=await one(db,'SELECT id FROM portal_auth_private.web_sessions WHERE token_hash=? AND user_id=? AND auth_session_id=? AND revoked_at IS NULL AND expires_at>clock_timestamp() AND lease_hash=? AND lease_until>clock_timestamp() AND version=?',b.session_hash,user.id,claims.session_id,b.lease_hash,b.session_version);
     assert(session,'Sesi berakhir. Silakan masuk kembali.',401);
