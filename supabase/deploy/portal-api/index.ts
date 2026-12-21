@@ -1,3 +1,8 @@
+import { Buffer as __birthday_Buffer2 } from "node:buffer";
+import { createHash as __birthday_createHash2 } from "node:crypto";
+import { randomUUID as __birthday_randomUUID } from "node:crypto";
+import { Buffer as __birthday_Buffer } from "node:buffer";
+import { createHash as __birthday_createHash, webcrypto as __birthday_webcrypto } from "node:crypto";
 import { Buffer as __ojekBuffer } from "node:buffer";
 import { createHash as __ojekHash, createHmac as __ojekHmac, randomBytes as __ojekRandomBytes, randomInt as __ojekRandomInt, randomUUID as __ojekRandomUUID } from "node:crypto";
 const __ojekDeps = {Buffer:__ojekBuffer,createHash:__ojekHash,createHmac:__ojekHmac,randomBytes:__ojekRandomBytes,randomInt:__ojekRandomInt,randomUUID:__ojekRandomUUID};
@@ -15972,6 +15977,305 @@ async function ojekRoutes({db,user,p,method,body,url}) {
 return {isOjekBookingOperation,isOjekBookingWrite,publicOjekBooking,takeOjekBookingSlot,ojekRoutes};
 })();
 // END Ojek Listrik
+// BEGIN Ulang Tahun (build-birthdays-deploy.mjs)
+const __birthdays = (() => {
+const Buffer2 = __birthday_Buffer2;
+const createHash2 = __birthday_createHash2;
+const randomUUID = __birthday_randomUUID;
+const Buffer = __birthday_Buffer;
+const createHash = __birthday_createHash;
+const webcrypto = __birthday_webcrypto;
+// supabase/functions/_shared/portal/arrays.mjs
+async function asyncMap(items, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i++) out.push(await fn(items[i], i, items));
+  return out;
+}
+
+// supabase/functions/_shared/portal/birthdays.mjs
+
+// supabase/functions/_shared/portal/db.mjs
+var AppError = class extends Error {
+  constructor(status, message, details) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+};
+var assert = (condition, message, status = 422) => {
+  if (!condition) throw new AppError(status, message);
+};
+function postgresQuery(sql) {
+  let quoted = false, index = 0, out = "";
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i];
+    if (c === "'") {
+      out += c;
+      if (quoted && sql[i + 1] === "'") {
+        out += sql[++i];
+        continue;
+      }
+      quoted = !quoted;
+      continue;
+    }
+    out += c === "?" && !quoted ? `$${++index}` : c;
+  }
+  return out.replace(/\b([a-z_]\w*)\.rowid\b/gi, "$1.id");
+}
+var all = (db, sql, ...args) => db.query(postgresQuery(sql), args.map((v) => v ?? null));
+var one = async (db, sql, ...args) => (await all(db, sql, ...args))[0];
+var run = async (db, sql, ...args) => {
+  const rows = await db.query(postgresQuery(sql), args.map((v) => v ?? null));
+  return { changes: rows.count ?? rows.affectedRows ?? 0 };
+};
+function enumValue(v, choices, label = "Status") {
+  assert(choices.includes(v), `${label} tidak valid.`);
+  return v;
+}
+
+// supabase/functions/_shared/portal/attendance-rules.mjs
+var attendanceRules = Object.freeze({
+  sessionHours: 16,
+  checkoutHours: 9,
+  nightCheckInFromHour: 18,
+  radiusDefault: 100,
+  radiusMin: 20,
+  radiusMax: 1e3,
+  accuracyLimit: 100,
+  jumpKmh: 120,
+  jumpMinMeters: 1e3,
+  jumpWindowHours: 12,
+  photoMaxBytes: 300 * 1024,
+  photoMaxAgeMinutes: 5,
+  locationMaxAgeMinutes: 2,
+  photoRetentionDays: 90,
+  referenceRetentionDays: 90,
+  correctionDays: 7,
+  signatureSkewMinutes: 10,
+  registrationDays: 7,
+  sessionMinutesMax: 30,
+  recapMaxDays: 62,
+  reviewDays: 31
+});
+var attendanceFlags = Object.freeze({
+  DI_LUAR_TITIK: "Di luar titik",
+  GPS_KURANG_AKURAT: "GPS kurang akurat",
+  LOKASI_MELOMPAT: "Lokasi melompat",
+  HP_PRIBADI_RAMAI: "Banyak pegawai di satu HP pribadi",
+  TANPA_FOTO_ACUAN: "Belum ada foto acuan",
+  TANPA_MASUK: "Tanpa absen masuk",
+  TANPA_PULANG: "Tanpa absen pulang",
+  SAAT_CUTI: "Absen saat cuti",
+  TITIK_BELUM_ADA: "Titik absen belum diatur"
+});
+var outsideReasons = Object.freeze({
+  DINAS_LUAR: "Dinas luar",
+  TUGAS_LAPANGAN: "Tugas lapangan",
+  LAINNYA: "Lainnya",
+  IZIN_LUAR_AREA: "Izin absen di luar area kantor"
+});
+var dayNoteKinds = Object.freeze({
+  IZIN: "Izin",
+  SAKIT: "Sakit",
+  DINAS_LUAR: "Dinas luar"
+});
+var dayStatuses = Object.freeze({
+  HADIR: "Hadir",
+  BELUM_PULANG: "Masuk, belum pulang",
+  TANPA_PULANG: "Hadir, tanpa absen pulang",
+  TANPA_MASUK: "Pulang tanpa absen masuk",
+  CUTI: "Cuti",
+  IZIN: "Izin",
+  SAKIT: "Sakit",
+  DINAS_LUAR: "Dinas luar",
+  TIDAK_ADA_CATATAN: "Tidak ada catatan"
+});
+var presentStatuses = Object.freeze(["HADIR", "BELUM_PULANG", "TANPA_PULANG", "TANPA_MASUK"]);
+var DAY = 864e5;
+var witaDate = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 10);
+var shiftDay = (day, days) => new Date(Date.parse(day + "T00:00:00Z") + days * DAY).toISOString().slice(0, 10);
+
+// supabase/functions/_shared/portal/birthdays.mjs
+var birthdayRules = Object.freeze({
+  upcomingDays: 14
+});
+var birthdayModes = Object.freeze(["photo", "initials", "hidden"]);
+var birthdaySettingsKey = "birthday_greetings";
+var validMonthDay = (month, day) => {
+  const probe = new Date(Date.UTC(2e3, month - 1, day));
+  return month >= 1 && month <= 12 && day >= 1 && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+};
+var key = (month, day) => `${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+function birthMonthDay(nationalId, birthDate) {
+  const id = String(nationalId ?? "");
+  if (/^\d{16}$/.test(id)) {
+    const written = Number(id.slice(6, 8)), day = written > 40 ? written - 40 : written, month = Number(id.slice(8, 10));
+    if (validMonthDay(month, day)) return key(month, day);
+  }
+  const fallback = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(birthDate ?? ""));
+  return fallback && validMonthDay(Number(fallback[1]), Number(fallback[2])) ? `${fallback[1]}-${fallback[2]}` : null;
+}
+var leapYear = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+function celebratedOn(monthDay, day) {
+  return monthDay === "02-29" && !leapYear(Number(day.slice(0, 4))) ? day.slice(5) === "02-28" : day.slice(5) === monthDay;
+}
+async function birthdayPeople(db, today) {
+  const rows = await all(db, `SELECT e.id,e.full_name,d.national_id,d.birth_date,p.name position_name
+  FROM employees e JOIN employee_personal_details d ON d.employee_id=e.id
+  LEFT JOIN employee_placements ep ON ep.employee_id=e.id AND ep.is_primary=1 AND ep.valid_from<=? AND (ep.valid_to IS NULL OR ep.valid_to>=?)
+  LEFT JOIN positions p ON p.id=ep.position_id
+  WHERE e.is_active=1 ORDER BY e.full_name,e.id,p.name`, today, today);
+  const people = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const monthDay = birthMonthDay(r.national_id, r.birth_date);
+    if (monthDay && !people.has(r.id)) people.set(r.id, {
+      id: r.id,
+      name: r.full_name,
+      position: r.position_name || "",
+      monthDay
+    });
+  }
+  return [...people.values()];
+}
+async function readSettings(db) {
+  const raw = (await one(db, "SELECT value FROM app_settings WHERE key=?", birthdaySettingsKey))?.value;
+  if (!raw) return null;
+  const settings = JSON.parse(raw);
+  return {
+    photos_from: settings.photos_from,
+    people: settings.people || {}
+  };
+}
+async function birthdaySettings(db, nowMs) {
+  const saved = await readSettings(db);
+  if (saved) return saved;
+  await run(db, "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", birthdaySettingsKey, JSON.stringify({
+    photos_from: new Date(nowMs).toISOString(),
+    people: {}
+  }));
+  return await readSettings(db);
+}
+var choiceOf = (settings, id) => {
+  const saved = settings.people[id] || {};
+  return {
+    mode: birthdayModes.includes(saved.mode) ? saved.mode : "photo",
+    shuffle: Number.isSafeInteger(saved.shuffle) ? saved.shuffle : 0
+  };
+};
+async function pickPhoto(db, settings, id, today) {
+  const events = await all(db, `SELECT e.id,e.photo_storage_key,e.photo_size FROM attendance_events e
+  WHERE e.employee_id=? AND e.photo_storage_key IS NOT NULL AND e.recorded_at>=? AND e.recorded_at<?
+  AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)`, id, settings.photos_from, new Date(Date.parse(`${today}T00:00:00+08:00`)).toISOString());
+  const { shuffle } = choiceOf(settings, id);
+  let chosen = null;
+  for (const event of events) {
+    const rank = createHash2("sha256").update(`${today}\0${shuffle}\0${event.id}`).digest("hex");
+    if (!chosen || rank < chosen.rank) chosen = {
+      rank,
+      key: event.photo_storage_key,
+      size: Number(event.photo_size)
+    };
+  }
+  return chosen;
+}
+async function todayView(db, settings, person, today) {
+  const photo = choiceOf(settings, person.id).mode === "photo" ? await pickPhoto(db, settings, person.id, today) : null;
+  return {
+    id: person.id,
+    name: person.name,
+    position: person.position,
+    photo: photo ? photo.rank.slice(0, 16) : null
+  };
+}
+async function birthdaysToday(db, nowMs = Date.now()) {
+  const today = witaDate(nowMs), settings = await birthdaySettings(db, nowMs);
+  const people = (await birthdayPeople(db, today)).filter((p) => celebratedOn(p.monthDay, today) && choiceOf(settings, p.id).mode !== "hidden");
+  return {
+    date: today,
+    today: await asyncMap(people, async (p) => await todayView(db, settings, p, today))
+  };
+}
+async function birthdayPhoto(db, employeeId, nowMs = Date.now()) {
+  const today = witaDate(nowMs), settings = await birthdaySettings(db, nowMs);
+  const person = (await birthdayPeople(db, today)).find((p) => p.id === employeeId && celebratedOn(p.monthDay, today));
+  const photo = person && choiceOf(settings, person.id).mode === "photo" ? await pickPhoto(db, settings, person.id, today) : null;
+  assert(photo, "Foto ulang tahun tidak tersedia.", 404);
+  return photo;
+}
+function photoResponse(photo, data) {
+  assert(data && data.length === photo.size, "Foto belum dapat dibaca. Coba lagi.", 503);
+  return {
+    mime_type: "image/jpeg",
+    data: Buffer2.from(data).toString("base64")
+  };
+}
+async function birthdayRoutes({ db, user, p, method: m, body: b }, deps, nowMs = Date.now()) {
+  if (p[0] !== "birthdays") return;
+  const { announcementsManager, audit, readPhoto } = deps, id = p[1];
+  if (m === "GET" && !id) {
+    const today = witaDate(nowMs), settings = await birthdaySettings(db, nowMs), manager = await announcementsManager(db, user);
+    const list = await birthdaysToday(db, nowMs), people = await birthdayPeople(db, today), upcoming = [], hidden = [];
+    for (let offset = 0; offset <= birthdayRules.upcomingDays; offset++) {
+      const day = shiftDay(today, offset);
+      for (const person of people) if (celebratedOn(person.monthDay, day)) {
+        const item = {
+          id: person.id,
+          name: person.name,
+          position: person.position,
+          date: day
+        };
+        if (choiceOf(settings, person.id).mode === "hidden") hidden.push(item);
+        else if (offset > 0) upcoming.push(item);
+      }
+    }
+    if (!manager) return {
+      ...list,
+      can_manage: false,
+      upcoming
+    };
+    return {
+      ...list,
+      today: list.today.map((person) => ({
+        ...person,
+        mode: choiceOf(settings, person.id).mode
+      })),
+      can_manage: true,
+      upcoming,
+      hidden
+    };
+  }
+  if (m === "GET" && p[2] === "photo" && p.length === 3) {
+    const photo = await birthdayPhoto(db, id, nowMs);
+    return photoResponse(photo, await readPhoto(photo.key));
+  }
+  if (m === "PATCH" && id && p.length === 2) {
+    assert(await announcementsManager(db, user), "Hanya Admin atau SDM yang dapat mengatur ucapan ulang tahun.", 403);
+    assert(await one(db, "SELECT id FROM employees WHERE id=?", id), "Pegawai tidak ditemukan.", 404);
+    const settings = await birthdaySettings(db, nowMs), before = choiceOf(settings, id);
+    const mode = b.mode === void 0 ? before.mode : enumValue(b.mode, birthdayModes, "Tampilan ucapan");
+    const next = {
+      mode,
+      shuffle: before.shuffle + (b.shuffle === true ? 1 : 0)
+    };
+    settings.people[id] = next;
+    await run(db, "UPDATE app_settings SET value=? WHERE key=?", JSON.stringify(settings), birthdaySettingsKey);
+    await audit(db, user, "BIRTHDAY_GREETING", "employees", id, {
+      mode: next.mode,
+      photo_changed: next.shuffle !== before.shuffle
+    });
+    return {
+      ok: true
+    };
+  }
+}
+return { birthdayRoutes };
+})();
+// AppError snapshot supaya status 403/404/422 tidak berubah menjadi 503.
+function adoptBirthdayError(error) {
+  if (!(error instanceof AppError) && error instanceof Error && Number.isInteger(error.status) && error.status >= 400 && error.status < 600) throw new AppError(error.status, error.message, error.details);
+  throw error;
+}
+// END Ulang Tahun
 async function routeOperation({ db, user, path, method, body = {}, query = "" }) {
   assert(typeof path === "string" && /^[a-z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(path) && path.length <= 512, "Alamat API tidak valid.", 404);
   assert(["GET", "POST", "PATCH", "DELETE"].includes(method), "Metode tidak diizinkan.", 405);
@@ -15980,6 +16284,11 @@ async function routeOperation({ db, user, path, method, body = {}, query = "" })
   if (path === "portal/me" && method === "GET") return { user: safeUser(user), name: user.employee_id ? (await get(db, "employees", user.employee_id)).full_name : user.username, permissions: [...new Set((await grants(db, user)).filter((g) => !g.code.startsWith("ojek.") || g.scope_kind === "ALL" || (g.code === "ojek.driver.use" && g.scope_kind === "SELF")).map((g) => g.code))], announcements_manage: await announcementsManager(db, user), purchasing_pending: await purchasingPendingCount(db, user), demo: false };
   assert(!user.must_change_password, "Anda wajib mengganti password sementara terlebih dahulu.", 428);
   await guardLeaveRoleChanges({ db, user, p, method, body }, assert);
+  if (p[0] === "birthdays") {
+    const result = await __birthdays.birthdayRoutes({ db, user, p, method, body }, { announcementsManager, audit, readPhoto: (key) => db.storage.get(key) }).catch(adoptBirthdayError);
+    assert(result !== undefined, "Alamat API tidak ditemukan.", 404);
+    return result;
+  }
   if (p[0] === "ojek") return __ojek.ojekRoutes({ db, user, p, method, body, url });
   if (p[0] === "leaves") return leaveRoutes({ db, user, p, method, body, url }, { assert, can, has, audit, today });
   if (p[0] === "visits") return __visits.visitRoutes({ db, user, p, method, body, url }, { has, audit }).catch(adoptVisitError);

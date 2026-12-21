@@ -85,3 +85,18 @@ input[type=date]{font:inherit;padding:12px;border:2px solid var(--line);border-r
 .permit-form,.permit-list{display:flex;flex-direction:column;gap:12px}
 .permit-list .card{display:grid;gap:6px;overflow-wrap:anywhere}
 .permit-list .status{justify-self:start;padding:5px 9px;font-size:14px}
+
+/* Ucapan ulang tahun di layar bukti absen (absen-birthday.js). */
+.birthday{position:relative;overflow:hidden;padding:20px 16px;border-radius:20px;background:var(--maroon);color:#fff;text-align:center}
+.birthday h2{margin:0;font-size:22px}
+.birthday ul{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;margin:14px 0 0;padding:0;list-style:none}
+.birthday li{display:flex;flex-direction:column;align-items:center;width:136px;overflow-wrap:anywhere}
+.birthday li span:last-child{font-size:14px;color:#f5dfe5}
+.birthday-photo{display:flex;align-items:center;justify-content:center;width:104px;height:104px;margin-bottom:8px;border:4px solid #c49a36;border-radius:50%;overflow:hidden;background:#faf2dc;color:#49370e;font-size:30px;font-weight:700}
+.birthday-photo img{width:100%;height:100%;object-fit:cover;object-position:center 35%}
+.birthday-press i{position:absolute;top:18px;left:16px;color:#e9c3cd}
+.birthday-press i+i{left:auto;right:16px}
+.birthday-press i::after{content:'';position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:#fff;opacity:0;animation:birthday-flash 1.8s ease-out 2}
+.birthday-press i+i::after{animation-delay:.9s}
+@keyframes birthday-flash{0%{opacity:0;transform:scale(.2)}10%{opacity:.85;transform:scale(1)}40%,100%{opacity:0;transform:scale(1.4)}}
+@media (prefers-reduced-motion:reduce){.birthday-press i::after{animation:none}}

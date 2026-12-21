@@ -1,5 +1,6 @@
 import './photo-slideshow.js';
 import {bindAnnouncements,syncAnnouncementBadges,announcementSummary,handleAnnouncementAction,unreadAnnouncementCount,loadAnnouncementSummary,invalidateAnnouncementSummary,resetAnnouncementSummary} from './announcements.js';
+import {loadBirthdays,invalidateBirthdays,resetBirthdays,birthdayNotices,bindBirthdays,handleBirthdayAction} from './birthdays.js';
 import {showReportPhoto} from './field-reports.js';
 import {state,api,post,refresh,permitted} from './api.js';
 import {esc,icon,avatar,initials,button,formDialog,dialog,toast,formatDate,localToday} from './ui.js';
@@ -82,7 +83,7 @@ function refreshSummaryUI(){
 const needsPurchasingOverview=()=>Boolean(state.me?.user.employee_id||state.permissions.some(p=>p.startsWith('purchasing.')));
 function refreshBackgroundSummaries(route){
   const session=state.me,update=()=>{if(state.me===session)refreshSummaryUI();};
-  if(route!=='announcements')loadAnnouncementSummary({background:true}).then(update).catch(()=>{});
+  if(route!=='announcements'){loadAnnouncementSummary({background:true}).then(update).catch(()=>{});loadBirthdays({background:true}).then(update).catch(()=>{});}
   if(needsPurchasingOverview())loadPurchasingOverview({background:true}).then(update).catch(()=>{});
   loadLeaveNotifications({background:true}).then(update).catch(()=>{});
   if(state.attendanceReady===undefined&&attendanceEligible())probeAttendance().then(ready=>{if(ready)update();}).catch(()=>{});
@@ -126,6 +127,7 @@ function navigate(){return navigation.run(async isCurrent=>{
 function bellItems(){
   const items=[...(hasModule('purchasing')?purchasingNotices():[]),...leaveNotices(),...archiveNotices()];const unread=unreadAnnouncementCount();
   if(unread)items.push({route:'announcements',count:unread,title:'Informasi internal belum dibaca',note:'Pengumuman yang masih berlaku',ico:'bell'});
+  items.push(...birthdayNotices());
   return items;
 }
 function syncBell(){const total=bellItems().reduce((n,i)=>n+i.count,0);document.querySelectorAll('[data-bell-count]').forEach(el=>{el.textContent=total>99?'99+':total;el.hidden=!total;});}
@@ -165,7 +167,7 @@ window.addEventListener('resize',closeBell);
 function bindPage(){
   bindLeavesPage();
   bindBriefings();
-  bindAnnouncements();syncAnnouncementBadges();syncBell();
+  bindAnnouncements();bindBirthdays();syncAnnouncementBadges();syncBell();
   document.querySelector('#list-search')?.addEventListener('input',e=>{state.filter=e.target.value.toLowerCase();state.page=1;if(state.route==='logbook'){clearTimeout(logbookSearchTimer);logbookSearchTimer=setTimeout(refreshLogbookList,200);}else updateList();});
   document.querySelector('#unit-filter')?.addEventListener('change',e=>{state.unit=e.target.value;state.page=1;updateList();});
   document.querySelector('#dashboard-date')?.addEventListener('change',async e=>{state.date=e.target.value;await navigate();});
@@ -192,7 +194,7 @@ function passwordForm(required=false){
 }
 async function loginPage(){
   clearSessionLock();resumeNavigation=false;
-  stopSessionWatch();navigation.invalidate();state.me=null;state.permissions=[];state.items=[];state.trainingCalendarItems=[];state.trainingSelectedDay=null;closeDetails();closeBell();resetPurchasingState();resetLeaves();resetAttendance();resetArchives();resetLeaveNotifications();resetAnnouncementSummary();state.bellShown=false;state.leaveNoticeSeen=null;document.querySelectorAll('dialog').forEach(d=>d.close());document.title='Masuk — SPH-Portal';
+  stopSessionWatch();navigation.invalidate();state.me=null;state.permissions=[];state.items=[];state.trainingCalendarItems=[];state.trainingSelectedDay=null;closeDetails();closeBell();resetPurchasingState();resetLeaves();resetAttendance();resetArchives();resetLeaveNotifications();resetAnnouncementSummary();resetBirthdays();state.bellShown=false;state.leaveNoticeSeen=null;document.querySelectorAll('dialog').forEach(d=>d.close());document.title='Masuk — SPH-Portal';
   app.innerHTML=`<div class="login-page"><section class="login-brand-panel"><a class="brand" href="/"><img src="/app/assets/mark.svg" alt="Logo Badan Pengelola Besakih" width="42" height="42"><div><div class="brand-name">SPH-Portal</div><div class="brand-subtitle">SDM & Operasional</div></div></a><div class="login-story"><div class="eyebrow">Portal internal BP Besakih</div><h1>Bersama merawat kawasan suci.</h1><p>Satu ruang untuk mengelola tim, mengembangkan pelayanan, dan menjaga kawasan Besakih.</p></div><besakih-photo-slideshow></besakih-photo-slideshow></section><section class="login-form-panel"><div class="login-form-box"><div class="eyebrow">Selamat datang kembali</div><h2>Masuk ke portal</h2><p>Gunakan akun yang diberikan oleh administrator.</p><form id="login-form"><label class="field"><span>Username</span><input name="username" autocomplete="username" placeholder="Masukkan username" required maxlength="64"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" placeholder="Masukkan password" required maxlength="128"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Masuk ke portal ${icon('arrow')}</button></form><button class="button text" data-action="recover">Pulihkan password</button><p class="login-footer">Akses terbatas untuk pengguna yang diberi izin.<br>© ${new Date().getFullYear()} Badan Pengelola Besakih</p></div></section></div>`;
   document.querySelector('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.target,button=form.querySelector('[type=submit]');button.disabled=true;form.querySelector('.form-error').textContent='';try{const values=Object.fromEntries(new FormData(form));form.querySelector('[name=password]').value='';await post('auth/login',values);state.me=await api('auth/me');state.permissions=state.me.permissions;watchSession(state.me);await navigate();}catch(err){form.querySelector('.form-error').textContent=err.message;button.disabled=false;}});
 }
@@ -235,6 +237,7 @@ document.addEventListener('click',async event=>{
     if(await handleBriefingAction(action,el))return;
     if(action==='export-patroli'||action==='export-coaching'){openReportExport(action==='export-patroli'?'patroli':'coaching');return;}
     if(await handleAnnouncementAction(action,el))return;
+    if(handleBirthdayAction(action,el))return;
     if(await handlePurchasingAction(action,el))return;
     if(action==='coaching-share-link'){const previous=el.disabled;el.disabled=true;try{await openCoachingShareLink();}finally{el.disabled=previous;}return;}
     if(action==='report-photo'){showReportPhoto(el.dataset.id);return;}
@@ -252,8 +255,8 @@ document.addEventListener('click',async event=>{
     const original=el.disabled;el.disabled=true;try{await handleFormAction(action,el);}finally{el.disabled=original;}
   }catch(err){toast(err.message,true);}
 });
-document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();invalidateLeaveNotifications();pollLeaveNotifications();});
-document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});
+document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidateBirthdays();invalidatePurchasingOverview();invalidateLeaveNotifications();pollLeaveNotifications();});
+document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidateBirthdays();invalidatePurchasingOverview();navigate();});
 document.addEventListener('session-ended',event=>{
   const {account,again}=event.detail||{};
   if(!again)stopSessionWatch();

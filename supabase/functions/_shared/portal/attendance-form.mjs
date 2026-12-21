@@ -5,9 +5,10 @@ import {Buffer} from 'node:buffer';
 import {createHash, randomUUID} from 'node:crypto';
 import {all, one, run, insert, update, audit, assert, date, now, AppError} from './db.mjs';
 import {digest} from './auth.mjs';
+import {birthdaysToday, birthdayPhoto, photoResponse} from './birthdays.mjs';
 import {attendanceRules, witaDate, shiftDay, matchPoint, jumped, signatureMessage, cleanPublicKey, keyThumbprint, importPublicKey, verifySignature, checkoutHoursFor, withinCheckout, effectiveAttendance} from './attendance-rules.mjs';
-export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit']);
-const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit']);
+export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'birthdays', 'birthday-photo']);
+const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'birthdays', 'birthday-photo']);
 export const attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -21,7 +22,9 @@ export const attendanceFormLimits = Object.freeze({
     'check-location': 800,
     submit: 800,
     permits: 800,
-    'request-permit': 300
+    'request-permit': 300,
+    birthdays: 800,
+    'birthday-photo': 2000
   },
   device: {
     context: 120,
@@ -30,7 +33,9 @@ export const attendanceFormLimits = Object.freeze({
     'check-location': 120,
     submit: 60,
     permits: 120,
-    'request-permit': 30
+    'request-permit': 30,
+    birthdays: 60,
+    'birthday-photo': 120
   },
   sharedDevice: {
     context: 300,
@@ -39,7 +44,9 @@ export const attendanceFormLimits = Object.freeze({
     'check-location': 300,
     submit: 150,
     permits: 120,
-    'request-permit': 30
+    'request-permit': 30,
+    birthdays: 60,
+    'birthday-photo': 120
   }
 });
 export const invalidRegistration = 'Tautan pendaftaran tidak aktif atau sudah dipakai. Minta tautan baru kepada SDM atau koordinator.';
@@ -751,6 +758,17 @@ export async function attendanceFormRequest({action, body, clientIp, runTx, phot
   if (action === 'search') return await runTx(async db => await searchPeople(db, auth.deviceId, auth.payload.query));
   if (action === 'person') return await runTx(async db => await personStatus(db, auth.deviceId, auth.payload.employee_id, nowMs));
   if (action === 'check-location') return await runTx(async db => await checkCaptureLocation(db, auth.deviceId, auth.payload, nowMs));
+  if (action === 'birthdays') return await runTx(async db => {
+    await activeDevice(db, auth.deviceId);
+    return await birthdaysToday(db, nowMs);
+  });
+  if (action === 'birthday-photo') {
+    const photo = await runTx(async db => {
+      await activeDevice(db, auth.deviceId);
+      return await birthdayPhoto(db, auth.payload.employee_id, nowMs);
+    });
+    return photoResponse(photo, await photos.get(photo.key));
+  }
   const input = checkSubmission(auth.payload);
   const pre = await runTx(async db => await prepareSubmission(db, auth.deviceId, input, nowMs));
   if (pre.duplicate) return pre.receipt;

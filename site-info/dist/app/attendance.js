@@ -446,8 +446,8 @@ function retentionCard(){
 let leafletPromise;
 function leaflet(){
  if(!leafletPromise){
-  if(!document.querySelector('link[data-leaflet]')){const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/vendor/leaflet/leaflet.css';link.dataset.leaflet='1';document.head.append(link);}
-  const path='/assets/vendor/leaflet/leaflet.js';
+  if(!document.querySelector('link[data-leaflet]')){const link=document.createElement('link');link.rel='stylesheet';link.href='/app/assets/vendor/leaflet/leaflet.css';link.dataset.leaflet='1';document.head.append(link);}
+  const path='/app/assets/vendor/leaflet/leaflet.js';
   leafletPromise=import(path).catch(error=>{leafletPromise=null;throw error;});
  }
  return leafletPromise;

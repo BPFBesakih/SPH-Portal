@@ -1,4 +1,5 @@
 import {createGpsWindow,cameraFrameReady,startFrontCamera,loadDevice,saveDevice,forgetDevice,loadPending,savePending,clearPending,persistStorage,newKeys,publicKeyOf,request,signedRequest,replacementProof,serverNow,syncClock,uuid,FormError} from './absen-core.js';
+import {showBirthdays} from './absen-birthday.js';
 
 // Halaman absen BP Besakih. Alur harian dibuat sesingkat mungkin untuk pegawai yang
 // belum terbiasa memakai HP: buka ikon → (pilih nama) → MASUK/PULANG → selfie.
@@ -619,8 +620,13 @@ function success(receipt){
    <div class="who">${esc(receipt.employee.name)}</div>${where?`<div class="where">${esc(where)}</div>`:''}</div>
   ${receipt.timing?`<div class="status ${receipt.timing.late?'warn':'ok'}">${esc(timingText(receipt.timing))}</div>`:''}
   <button class="primary wide" data-action="done">Selesai</button>
+  <div data-birthday></div>
  </section>`,true,done);
  later(done,8000);
+ // Ucapan ulang tahun muncul di bawah tombol Selesai supaya tombolnya tidak bergeser. Bila ada,
+ // layar bukti absen ditahan sedikit lebih lama.
+ const slot=app.querySelector('[data-birthday]');
+ showBirthdays(slot,(action,payload)=>signedRequest(S.device,action,payload)).then(shown=>{if(shown&&slot.isConnected){clearTimers();later(done,15000);}});
 }
 function done(){
  const d=S.context?.device;

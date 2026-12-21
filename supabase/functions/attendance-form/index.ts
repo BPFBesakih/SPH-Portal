@@ -20,7 +20,7 @@ async function transaction(client,work,options={}){return client.begin(async sql
 });}
 function drivePhotos(env){
  const storage=createDriveStorage(env,undefined,{module:'absensi'});
- return {put:async(bytes,mime)=>({key:await storage.put(bytes,mime)}),discard:key=>storage.remove(key),remove:key=>storage.remove(key)};
+ return {put:async(bytes,mime)=>({key:await storage.put(bytes,mime)}),get:key=>storage.get(key),discard:key=>storage.remove(key),remove:key=>storage.remove(key)};
 }
 // Rincian galat yang boleh sampai ke HP (untuk jam HP dan absen di luar titik).
 function safeDetails(details){

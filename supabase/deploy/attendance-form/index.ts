@@ -57,8 +57,8 @@ async function update(db, table, id, version, values) {
   assert(result.changes === 1, "Data sudah berubah. Muat ulang sebelum menyimpan.", 409);
   return one(db, `SELECT * FROM ${sqlName(table)} WHERE id=?`, id);
 }
-async function audit(db, actor, action, type, key, summary = {}, reason = "") {
-  await insert(db, "audit_events", { actor_user_id: actor?.id || null, action, object_type: type, object_key: String(key), occurred_at: now(), outcome: "SUCCESS", request_id: actor?.request_id || uid(), reason, change_summary: JSON.stringify(summary) });
+async function audit(db, actor, action, type, key2, summary = {}, reason = "") {
+  await insert(db, "audit_events", { actor_user_id: actor?.id || null, action, object_type: type, object_key: String(key2), occurred_at: now(), outcome: "SUCCESS", request_id: actor?.request_id || uid(), reason, change_summary: JSON.stringify(summary) });
 }
 function date(v, label = "Tanggal") {
   assert(typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v, `${label} tidak valid.`);
@@ -165,7 +165,7 @@ function createDriveStorage(env, fetchImpl, options = {}) {
       const lifetime = Math.min(Number(j.expires_in), 3600);
       access = j.access_token;
       if (tokenCache && Number.isFinite(lifetime) && lifetime > 60) {
-        for (const [key, item] of tokenCache) if (item.expiresAt <= Date.now()) tokenCache.delete(key);
+        for (const [key2, item] of tokenCache) if (item.expiresAt <= Date.now()) tokenCache.delete(key2);
         if (tokenCache.size >= 4 && !tokenCache.has(cacheKey)) tokenCache.delete(tokenCache.keys().next().value);
         tokenCache.set(cacheKey, { access, expiresAt: Date.now() + (lifetime - 60) * 1e3 });
       }
@@ -333,6 +333,13 @@ Content-Type: ${mime}\r
   };
 }
 
+// supabase/functions/_shared/portal/arrays.mjs
+async function asyncMap(items, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i++) out.push(await fn(items[i], i, items));
+  return out;
+}
+
 // supabase/functions/_shared/portal/attendance-schedule.mjs
 async function scheduleTablesReady(db) {
   if (typeof db.query === "function") {
@@ -494,8 +501,8 @@ function arrivalTiming(calendar, employeeId, day, inAt, outAt = null) {
 }
 
 // supabase/functions/_shared/portal/attendance-form.mjs
-import { Buffer as Buffer3 } from "node:buffer";
-import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
+import { Buffer as Buffer4 } from "node:buffer";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 
 // supabase/functions/_shared/portal/auth.mjs
 import { createHash } from "node:crypto";
@@ -520,6 +527,10 @@ var visitRoleCodes = {
   KUNJUNGAN_PIMPINAN: ["Pimpinan Kunjungan", ["visits.dashboard.read", "visits.guides.read", "visits.records.read", "visits.reports.read", "visits.reports.export"]]
 };
 var visitRoles = Object.entries(visitRoleCodes).map(([code, [name, codes]]) => [code, name, (c) => codes.includes(c)]);
+
+// supabase/functions/_shared/portal/birthdays.mjs
+import { Buffer as Buffer3 } from "node:buffer";
+import { createHash as createHash3 } from "node:crypto";
 
 // supabase/functions/_shared/portal/attendance-rules.mjs
 import { Buffer as Buffer2 } from "node:buffer";
@@ -633,17 +644,17 @@ function cleanPublicKey(jwk) {
     y: jwk.y
   };
 }
-var keyThumbprint = (key) => createHash2("sha256").update(JSON.stringify({
-  crv: key.crv,
-  kty: key.kty,
-  x: key.x,
-  y: key.y
+var keyThumbprint = (key2) => createHash2("sha256").update(JSON.stringify({
+  crv: key2.crv,
+  kty: key2.kty,
+  x: key2.x,
+  y: key2.y
 })).digest("hex");
 var subtle = () => globalThis.crypto?.subtle || webcrypto.subtle;
-async function importPublicKey(key) {
+async function importPublicKey(key2) {
   try {
     return await subtle().importKey("jwk", {
-      ...key,
+      ...key2,
       ext: true
     }, {
       name: "ECDSA",
@@ -654,13 +665,13 @@ async function importPublicKey(key) {
   }
 }
 async function verifySignature(publicKeyText, message, signature) {
-  let key;
+  let key2;
   try {
-    key = JSON.parse(publicKeyText);
+    key2 = JSON.parse(publicKeyText);
   } catch {
     return false;
   }
-  const clean = cleanPublicKey(key);
+  const clean = cleanPublicKey(key2);
   if (!clean || typeof signature !== "string" || !b64url.test(signature)) return false;
   const imported = await importPublicKey(clean);
   if (!imported) return false;
@@ -705,8 +716,123 @@ function effectiveAttendance(events, corrections) {
   };
 }
 
+// supabase/functions/_shared/portal/birthdays.mjs
+var birthdayRules = Object.freeze({
+  upcomingDays: 14
+});
+var birthdayModes = Object.freeze(["photo", "initials", "hidden"]);
+var birthdaySettingsKey = "birthday_greetings";
+var validMonthDay = (month, day) => {
+  const probe = new Date(Date.UTC(2e3, month - 1, day));
+  return month >= 1 && month <= 12 && day >= 1 && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+};
+var key = (month, day) => `${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+function birthMonthDay(nationalId, birthDate) {
+  const id = String(nationalId ?? "");
+  if (/^\d{16}$/.test(id)) {
+    const written = Number(id.slice(6, 8)), day = written > 40 ? written - 40 : written, month = Number(id.slice(8, 10));
+    if (validMonthDay(month, day)) return key(month, day);
+  }
+  const fallback = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(birthDate ?? ""));
+  return fallback && validMonthDay(Number(fallback[1]), Number(fallback[2])) ? `${fallback[1]}-${fallback[2]}` : null;
+}
+var leapYear = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+function celebratedOn(monthDay, day) {
+  return monthDay === "02-29" && !leapYear(Number(day.slice(0, 4))) ? day.slice(5) === "02-28" : day.slice(5) === monthDay;
+}
+async function birthdayPeople(db, today2) {
+  const rows = await all(db, `SELECT e.id,e.full_name,d.national_id,d.birth_date,p.name position_name
+  FROM employees e JOIN employee_personal_details d ON d.employee_id=e.id
+  LEFT JOIN employee_placements ep ON ep.employee_id=e.id AND ep.is_primary=1 AND ep.valid_from<=? AND (ep.valid_to IS NULL OR ep.valid_to>=?)
+  LEFT JOIN positions p ON p.id=ep.position_id
+  WHERE e.is_active=1 ORDER BY e.full_name,e.id,p.name`, today2, today2);
+  const people = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const monthDay = birthMonthDay(r.national_id, r.birth_date);
+    if (monthDay && !people.has(r.id)) people.set(r.id, {
+      id: r.id,
+      name: r.full_name,
+      position: r.position_name || "",
+      monthDay
+    });
+  }
+  return [...people.values()];
+}
+async function readSettings(db) {
+  const raw = (await one(db, "SELECT value FROM app_settings WHERE key=?", birthdaySettingsKey))?.value;
+  if (!raw) return null;
+  const settings = JSON.parse(raw);
+  return {
+    photos_from: settings.photos_from,
+    people: settings.people || {}
+  };
+}
+async function birthdaySettings(db, nowMs) {
+  const saved = await readSettings(db);
+  if (saved) return saved;
+  await run(db, "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", birthdaySettingsKey, JSON.stringify({
+    photos_from: new Date(nowMs).toISOString(),
+    people: {}
+  }));
+  return await readSettings(db);
+}
+var choiceOf = (settings, id) => {
+  const saved = settings.people[id] || {};
+  return {
+    mode: birthdayModes.includes(saved.mode) ? saved.mode : "photo",
+    shuffle: Number.isSafeInteger(saved.shuffle) ? saved.shuffle : 0
+  };
+};
+async function pickPhoto(db, settings, id, today2) {
+  const events = await all(db, `SELECT e.id,e.photo_storage_key,e.photo_size FROM attendance_events e
+  WHERE e.employee_id=? AND e.photo_storage_key IS NOT NULL AND e.recorded_at>=? AND e.recorded_at<?
+  AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)`, id, settings.photos_from, new Date(Date.parse(`${today2}T00:00:00+08:00`)).toISOString());
+  const { shuffle } = choiceOf(settings, id);
+  let chosen = null;
+  for (const event of events) {
+    const rank = createHash3("sha256").update(`${today2}\0${shuffle}\0${event.id}`).digest("hex");
+    if (!chosen || rank < chosen.rank) chosen = {
+      rank,
+      key: event.photo_storage_key,
+      size: Number(event.photo_size)
+    };
+  }
+  return chosen;
+}
+async function todayView(db, settings, person, today2) {
+  const photo = choiceOf(settings, person.id).mode === "photo" ? await pickPhoto(db, settings, person.id, today2) : null;
+  return {
+    id: person.id,
+    name: person.name,
+    position: person.position,
+    photo: photo ? photo.rank.slice(0, 16) : null
+  };
+}
+async function birthdaysToday(db, nowMs = Date.now()) {
+  const today2 = witaDate(nowMs), settings = await birthdaySettings(db, nowMs);
+  const people = (await birthdayPeople(db, today2)).filter((p) => celebratedOn(p.monthDay, today2) && choiceOf(settings, p.id).mode !== "hidden");
+  return {
+    date: today2,
+    today: await asyncMap(people, async (p) => await todayView(db, settings, p, today2))
+  };
+}
+async function birthdayPhoto(db, employeeId, nowMs = Date.now()) {
+  const today2 = witaDate(nowMs), settings = await birthdaySettings(db, nowMs);
+  const person = (await birthdayPeople(db, today2)).find((p) => p.id === employeeId && celebratedOn(p.monthDay, today2));
+  const photo = person && choiceOf(settings, person.id).mode === "photo" ? await pickPhoto(db, settings, person.id, today2) : null;
+  assert(photo, "Foto ulang tahun tidak tersedia.", 404);
+  return photo;
+}
+function photoResponse(photo, data) {
+  assert(data && data.length === photo.size, "Foto belum dapat dibaca. Coba lagi.", 503);
+  return {
+    mime_type: "image/jpeg",
+    data: Buffer3.from(data).toString("base64")
+  };
+}
+
 // supabase/functions/_shared/portal/attendance-form.mjs
-var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit"]);
+var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit", "birthdays", "birthday-photo"]);
 var attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -720,7 +846,9 @@ var attendanceFormLimits = Object.freeze({
     "check-location": 800,
     submit: 800,
     permits: 800,
-    "request-permit": 300
+    "request-permit": 300,
+    birthdays: 800,
+    "birthday-photo": 2e3
   },
   device: {
     context: 120,
@@ -729,7 +857,9 @@ var attendanceFormLimits = Object.freeze({
     "check-location": 120,
     submit: 60,
     permits: 120,
-    "request-permit": 30
+    "request-permit": 30,
+    birthdays: 60,
+    "birthday-photo": 120
   },
   sharedDevice: {
     context: 300,
@@ -738,7 +868,9 @@ var attendanceFormLimits = Object.freeze({
     "check-location": 300,
     submit: 150,
     permits: 120,
-    "request-permit": 30
+    "request-permit": 30,
+    birthdays: 60,
+    "birthday-photo": 120
   }
 });
 var invalidRegistration = "Tautan pendaftaran tidak aktif atau sudah dipakai. Minta tautan baru kepada SDM atau koordinator.";
@@ -750,12 +882,12 @@ var outsideReportingScope = "Pegawai ini berada di luar daftar bawahan yang bisa
 var uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var tokenPattern = /^[a-f0-9]{64}$/;
 var HOUR = 36e5;
-async function takeSlot(db, key, limit) {
+async function takeSlot(db, key2, limit) {
   const stamp = now(), cutoff = new Date(Date.now() - attendanceFormLimits.windowMinutes * 6e4).toISOString();
   const row = await one(db, `INSERT INTO attendance_rate_limits(id,window_start,hits) VALUES(?,?,1)
   ON CONFLICT(id) DO UPDATE SET hits=CASE WHEN attendance_rate_limits.window_start<? THEN 1 ELSE attendance_rate_limits.hits+1 END,
   window_start=CASE WHEN attendance_rate_limits.window_start<? THEN excluded.window_start ELSE attendance_rate_limits.window_start END
-  RETURNING hits`, digest(key), stamp, cutoff, cutoff);
+  RETURNING hits`, digest(key2), stamp, cutoff, cutoff);
   return Number(row.hits) <= limit;
 }
 async function takeAttendanceIpSlot(db, action, clientIp) {
@@ -876,13 +1008,13 @@ async function registrationPreview(db, b) {
   };
 }
 async function checkRegistrationKey(b) {
-  const key = cleanPublicKey(b?.public_key);
-  assert(key, "Kunci HP tidak valid. Muat ulang halaman lalu coba lagi.", 422);
-  assert(await importPublicKey(key), "Kunci HP tidak valid. Muat ulang halaman lalu coba lagi.", 422);
+  const key2 = cleanPublicKey(b?.public_key);
+  assert(key2, "Kunci HP tidak valid. Muat ulang halaman lalu coba lagi.", 422);
+  assert(await importPublicKey(key2), "Kunci HP tidak valid. Muat ulang halaman lalu coba lagi.", 422);
   const info = typeof b.client_info === "string" ? b.client_info.replace(/[\u0000-\u001f]/g, " ").slice(0, 200) : null;
   return {
-    text: JSON.stringify(key),
-    thumbprint: keyThumbprint(key),
+    text: JSON.stringify(key2),
+    thumbprint: keyThumbprint(key2),
     info
   };
 }
@@ -892,9 +1024,9 @@ async function revokeReplaced(db, replacedId, newId) {
   if (!old || old.id === newId) return;
   await run(db, "UPDATE attendance_devices SET status='REVOKED',revoked_at=?,revoke_reason=?,registration_token_hash=NULL,updated_at=?,row_version=row_version+1 WHERE id=?", now(), "Diganti pendaftaran baru di HP yang sama", now(), old.id);
 }
-async function activateDevice(db, b, key, replacedId, requestId) {
+async function activateDevice(db, b, key2, replacedId, requestId) {
   assert(typeof b?.token === "string" && tokenPattern.test(b.token), invalidRegistration, 404);
-  const again = await one(db, "SELECT * FROM attendance_devices WHERE registration_token_hash=? AND key_thumbprint=? AND status='ACTIVE'", digest(b.token), key.thumbprint);
+  const again = await one(db, "SELECT * FROM attendance_devices WHERE registration_token_hash=? AND key_thumbprint=? AND status='ACTIVE'", digest(b.token), key2.thumbprint);
   if (again) return {
     device_id: again.id,
     status: again.status,
@@ -904,16 +1036,16 @@ async function activateDevice(db, b, key, replacedId, requestId) {
   const d = await pendingByToken(db, b.token);
   assert(!d.public_key, invalidRegistration, 404);
   assert(d.kind !== "SHARED", sharedRetiredLink, 404);
-  assert(!await one(db, "SELECT id FROM attendance_devices WHERE key_thumbprint=?", key.thumbprint), "HP ini sudah terdaftar. Muat ulang halaman absen.", 409);
+  assert(!await one(db, "SELECT id FROM attendance_devices WHERE key_thumbprint=?", key2.thumbprint), "HP ini sudah terdaftar. Muat ulang halaman absen.", 409);
   if (d.kind === "PERSONAL") assert((await attendancePeople(db, "e.id=?", d.owner_employee_id)).length, "Pemilik HP ini tidak aktif. Minta tautan baru kepada SDM.", 409);
   const stamp = now();
   const row = await update(db, "attendance_devices", d.id, d.row_version, {
     status: "ACTIVE",
-    public_key: key.text,
-    key_thumbprint: key.thumbprint,
+    public_key: key2.text,
+    key_thumbprint: key2.thumbprint,
     activated_at: stamp,
     registration_expires_at: null,
-    client_info: key.info
+    client_info: key2.info
   });
   await revokeReplaced(db, replacedId, row.id);
   await audit(db, {
@@ -947,10 +1079,10 @@ async function sessionPreview(db, b) {
     server_time: now()
   };
 }
-async function sessionRegister(db, b, key, replacedId, requestId) {
+async function sessionRegister(db, b, key2, replacedId, requestId) {
   const s = await openSession(db, b?.token);
   assert(typeof b.employee_id === "string" && b.employee_id.length <= 100, "Pilih nama Anda terlebih dahulu.", 422);
-  const again = await one(db, "SELECT * FROM attendance_devices WHERE session_id=? AND key_thumbprint=? AND owner_employee_id=?", s.id, key.thumbprint, b.employee_id);
+  const again = await one(db, "SELECT * FROM attendance_devices WHERE session_id=? AND key_thumbprint=? AND owner_employee_id=?", s.id, key2.thumbprint, b.employee_id);
   if (again) return {
     device_id: again.id,
     status: again.status,
@@ -959,15 +1091,15 @@ async function sessionRegister(db, b, key, replacedId, requestId) {
   };
   const person = (await unitPeople(db, s.org_unit_id)).find((p) => p.id === b.employee_id);
   assert(person, "Nama tidak ada di unit sesi ini. Tanyakan kepada SDM.", 422);
-  assert(!await one(db, "SELECT id FROM attendance_devices WHERE key_thumbprint=?", key.thumbprint), "HP ini sudah terdaftar. Muat ulang halaman absen.", 409);
+  assert(!await one(db, "SELECT id FROM attendance_devices WHERE key_thumbprint=?", key2.thumbprint), "HP ini sudah terdaftar. Muat ulang halaman absen.", 409);
   const row = await insert(db, "attendance_devices", {
     kind: "PERSONAL",
     owner_employee_id: person.id,
     status: "PENDING",
     session_id: s.id,
-    public_key: key.text,
-    key_thumbprint: key.thumbprint,
-    client_info: key.info,
+    public_key: key2.text,
+    key_thumbprint: key2.thumbprint,
+    client_info: key2.info,
     created_by: null
   });
   await revokeReplaced(db, replacedId, row.id);
@@ -1265,7 +1397,7 @@ function checkSubmission(payload) {
   const photo = p.photo;
   assert(photo && typeof photo === "object" && photo.mime_type === "image/jpeg" && typeof photo.data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(photo.data), "Selfie wajib diambil dari kamera.", 422);
   assert(numeric(photo.age_ms, -6e4, 36e5) && photo.age_ms <= attendanceRules.photoMaxAgeMinutes * 6e4, "Selfie sudah lama diambil. Ambil selfie lagi.", 422);
-  const bytes = Buffer3.from(photo.data, "base64");
+  const bytes = Buffer4.from(photo.data, "base64");
   assert(bytes.length > 0 && bytes.length <= attendanceRules.photoMaxBytes, "Ukuran selfie terlalu besar. Coba lagi.", 413);
   assert(bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255, "Selfie wajib diambil dari kamera.", 422);
   return {
@@ -1275,7 +1407,7 @@ function checkSubmission(payload) {
     confirmed_order: p.confirmed_order === true,
     location,
     bytes,
-    checksum: createHash3("sha256").update(bytes).digest("hex")
+    checksum: createHash4("sha256").update(bytes).digest("hex")
   };
 }
 var activePoints = async (db) => await all(db, "SELECT * FROM attendance_points WHERE is_active=1 ORDER BY name,id");
@@ -1425,7 +1557,7 @@ async function attendanceFormRequest({ action, body, clientIp, runTx, photos, no
   if (action === "registration") return await runTx(async (db) => await registrationPreview(db, body));
   if (action === "session") return await runTx(async (db) => await sessionPreview(db, body));
   if (action === "register" || action === "session-register") {
-    const key = await checkRegistrationKey(body);
+    const key2 = await checkRegistrationKey(body);
     let replaced = null;
     if (body.replaces != null) {
       const auth2 = parseSignedRequest(body.replaces), old = await runTx(async (db) => await signingDevice(db, auth2.deviceId));
@@ -1438,7 +1570,7 @@ async function attendanceFormRequest({ action, body, clientIp, runTx, photos, no
         replaced = auth2.deviceId;
       }
     }
-    return await runTx(async (db) => action === "register" ? await activateDevice(db, body, key, replaced, requestId) : await sessionRegister(db, body, key, replaced, requestId));
+    return await runTx(async (db) => action === "register" ? await activateDevice(db, body, key2, replaced, requestId) : await sessionRegister(db, body, key2, replaced, requestId));
   }
   const auth = parseSignedRequest(body), device = await runTx(async (db) => await signingDevice(db, auth.deviceId));
   await verifySignedRequest(action, auth, device, nowMs);
@@ -1451,6 +1583,17 @@ async function attendanceFormRequest({ action, body, clientIp, runTx, photos, no
   if (action === "search") return await runTx(async (db) => await searchPeople(db, auth.deviceId, auth.payload.query));
   if (action === "person") return await runTx(async (db) => await personStatus(db, auth.deviceId, auth.payload.employee_id, nowMs));
   if (action === "check-location") return await runTx(async (db) => await checkCaptureLocation(db, auth.deviceId, auth.payload, nowMs));
+  if (action === "birthdays") return await runTx(async (db) => {
+    await activeDevice(db, auth.deviceId);
+    return await birthdaysToday(db, nowMs);
+  });
+  if (action === "birthday-photo") {
+    const photo = await runTx(async (db) => {
+      await activeDevice(db, auth.deviceId);
+      return await birthdayPhoto(db, auth.payload.employee_id, nowMs);
+    });
+    return photoResponse(photo, await photos.get(photo.key));
+  }
   const input = checkSubmission(auth.payload);
   const pre = await runTx(async (db) => await prepareSubmission(db, auth.deviceId, input, nowMs));
   if (pre.duplicate) return pre.receipt;
@@ -1485,8 +1628,8 @@ async function duePhotos(db, nowMs, limit) {
   return await all(db, `SELECT id,photo_storage_key FROM attendance_events e WHERE photo_storage_key IS NOT NULL AND recorded_at<?
   AND NOT EXISTS(SELECT 1 FROM attendance_reference_photos r WHERE r.event_id=e.id) ORDER BY recorded_at LIMIT ?`, new Date(nowMs - attendanceRules.photoRetentionDays * 24 * HOUR).toISOString(), limit);
 }
-async function markPhotoDeleted(db, id, key) {
-  return (await run(db, "UPDATE attendance_events SET photo_storage_key=NULL,photo_deleted_at=?,updated_at=?,row_version=row_version+1 WHERE id=? AND photo_storage_key=?", now(), now(), id, key)).changes;
+async function markPhotoDeleted(db, id, key2) {
+  return (await run(db, "UPDATE attendance_events SET photo_storage_key=NULL,photo_deleted_at=?,updated_at=?,row_version=row_version+1 WHERE id=? AND photo_storage_key=?", now(), now(), id, key2)).changes;
 }
 async function finishRetention(db, owner, deleted, error, nowMs) {
   await run(db, `UPDATE attendance_state SET lease_owner=NULL,lease_until=NULL,last_retention_at=?,last_error=?,deleted_photos=deleted_photos+?,updated_at=? WHERE id=1 AND lease_owner=?`, new Date(nowMs).toISOString(), error ? String(error).slice(0, 300) : null, deleted, now(), owner);
@@ -1529,7 +1672,7 @@ async function transaction(client, work, options = {}) {
 }
 function drivePhotos(env) {
   const storage = createDriveStorage(env, void 0, { module: "absensi" });
-  return { put: async (bytes, mime) => ({ key: await storage.put(bytes, mime) }), discard: (key) => storage.remove(key), remove: (key) => storage.remove(key) };
+  return { put: async (bytes, mime) => ({ key: await storage.put(bytes, mime) }), get: (key2) => storage.get(key2), discard: (key2) => storage.remove(key2), remove: (key2) => storage.remove(key2) };
 }
 function safeDetails(details) {
   if (!details || typeof details !== "object") return void 0;

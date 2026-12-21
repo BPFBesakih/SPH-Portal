@@ -126,3 +126,41 @@ a.stat-card:hover{border-color:var(--md-sys-color-primary)}
 .bell-empty{margin:4px 8px 10px;color:var(--md-sys-color-on-surface-variant);font-size:var(--md-sys-typescale-body-large-size)}
 .bell-footer{display:flex;align-items:center;justify-content:center;gap:6px;padding:10px;border-top:1px solid var(--md-sys-color-outline-variant);margin-top:4px;font-size:var(--md-sys-typescale-body-large-size)}
 .notification-dot{padding:0 4px;text-align:center}
+/* Ucapan ulang tahun (birthdays.js). Panggung marun sama di tema terang dan gelap. Kilat kamera kecil
+   dan berselang, berhenti sendiri, dan mati bila pengguna meminta gerak dikurangi. */
+.birthday-stage{position:relative;overflow:hidden;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;margin:0 0 24px;padding:32px 24px;border-radius:var(--md-sys-shape-corner-large);background:#7b1e34;color:#fff}
+.birthday-stage>*{position:relative}
+.birthday-stage h2{margin:0;font-size:1.75rem;line-height:1.3;color:#fff;overflow-wrap:anywhere}
+.birthday-date,.birthday-role{margin:0;color:#f5dfe5;font-size:1rem;line-height:1.5}
+.birthday-stage ul{display:flex;flex-wrap:wrap;justify-content:center;gap:24px;margin:16px 0 0;padding:0;list-style:none;max-width:920px}
+.birthday-stage li{display:flex;flex-direction:column;align-items:center;gap:4px;width:180px;overflow-wrap:anywhere}
+.birthday-stage .actions{justify-content:center;flex-wrap:wrap;margin-top:16px}
+.birthday-photo{display:flex;align-items:center;justify-content:center;width:112px;height:112px;margin-bottom:8px;border:4px solid var(--besakih-color-gold);border-radius:50%;overflow:hidden;background:#faf2dc;color:#49370e;font-size:2rem;font-weight:700}
+.birthday-stage.single .birthday-photo{width:148px;height:148px;font-size:2.75rem}
+.birthday-photo img{display:block;width:100%;height:100%;object-fit:cover;object-position:center 35%}
+.button.birthday-button{color:#fff;background:transparent;border:1px solid #e9c3cd}
+.button.birthday-button:hover{background:#ffffff1f}
+.button.birthday-button:focus-visible{outline-color:#fff}
+.birthday-stage li .birthday-button{margin-top:8px}
+.birthday-stage>.birthday-press{position:absolute;inset:0;pointer-events:none}
+.birthday-camera{position:absolute;color:#e9c3cd}
+.birthday-camera .icon{display:block;width:30px;height:30px}
+.birthday-camera.a{left:7%;top:20%}.birthday-camera.b{left:15%;bottom:18%}.birthday-camera.c{right:7%;top:20%}.birthday-camera.d{right:15%;bottom:18%}
+.birthday-camera i{position:absolute;left:50%;top:50%;width:72px;height:72px;margin:-36px 0 0 -36px;border-radius:50%;background:#fff;opacity:0}
+.birthday-flash .birthday-camera i{animation:birthday-flash 1.8s ease-out 2}
+.birthday-camera.b i{animation-delay:.9s!important}.birthday-camera.c i{animation-delay:1.35s!important}.birthday-camera.d i{animation-delay:.45s!important}
+@keyframes birthday-flash{0%{opacity:0;transform:scale(.2)}10%{opacity:.85;transform:scale(1)}40%,100%{opacity:0;transform:scale(1.4)}}
+@media(prefers-reduced-motion:reduce){.birthday-flash .birthday-camera i{animation:none}}
+.birthday-list{margin:0 0 24px;padding:20px 24px}
+.birthday-list h2{margin:0 0 8px;font-size:1.125rem}
+.birthday-list ul{margin:0;padding:0;list-style:none}
+.birthday-list li{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--md-sys-color-outline-variant)}
+.birthday-list .record-info{flex:1;min-width:0}
+.birthday-list .record-info p{margin:0}
+.birthday-when{color:var(--md-sys-color-on-surface-variant);text-align:right}
+.birthday-list summary{padding:10px 0;color:var(--md-sys-color-primary);cursor:pointer}
+.birthday-line{display:flex;align-items:center;gap:12px;padding:12px 24px;border-top:1px solid var(--md-sys-color-outline-variant);color:var(--md-sys-color-on-surface);text-decoration:none}
+.birthday-line span{flex:1;min-width:0;overflow-wrap:anywhere}
+.birthday-line .icon:first-child{color:var(--md-sys-color-primary)}
+.birthday-line:hover{background:var(--md-sys-color-surface-container-low)}
+@media(max-width:700px){.birthday-stage{padding:28px 16px}.birthday-stage h2{font-size:1.375rem}.birthday-camera.a{left:4%;top:8%}.birthday-camera.c{right:4%;top:8%}.birthday-camera.b{left:5%;bottom:5%}.birthday-camera.d{right:5%;bottom:5%}.birthday-stage li{width:130px}.birthday-list{padding:16px}.birthday-list li{flex-wrap:wrap}.birthday-line{padding:12px 16px}}
