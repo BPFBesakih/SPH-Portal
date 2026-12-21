@@ -25,7 +25,7 @@ Rincian pelaksanaannya:
 
 - Server hanya mengirim nama, jabatan, serta tanggal dan bulan. **No. KTP, tahun lahir, dan umur tidak pernah dikirim**, juga kepada SDM lewat fitur ini.
 - Foto hanya bisa dibuka pada hari ulang tahun orangnya, oleh akun portal atau HP absen yang aktif. Pembukaan foto ini tidak dicatat satu per satu di audit, berbeda dengan pembukaan selfie dari modul Absensi.
-- Sebelum fitur ini, kaki halaman `/absen/` berbunyi "Selfie dilihat atasan dan pengelola absensi." Teksnya kini menyebut pemakaian untuk ulang tahun. Karena itu **hanya selfie yang diambil sesudah teks baru tayang yang dipakai**. Batasnya (`photos_from`) terisi sendiri saat halaman baru pertama kali meminta data ulang tahun. Selama beberapa hari pertama, sebagian pegawai tampil dengan inisial.
+- Fotonya dipilih dari semua selfie absen yang masih tersimpan (masa simpan 90 hari). Kaki halaman `/absen/` tetap "Selfie dilihat atasan dan pengelola absensi." atas keputusan pemilik 21 Desember 2026; teks itu tidak menyebut pemakaian untuk ulang tahun, jadi pegawai diberi tahu di luar aplikasi bila diperlukan.
 - Pegawai yang tidak berkenan memberi tahu SDM. SDM dan Super Admin membuka **Atur ucapan**: ganti foto, pakai inisial saja, atau jangan tampilkan. Pilihannya berlaku juga pada tahun berikutnya dan tercatat di audit (`BIRTHDAY_GREETING`).
 
 ## Bagian kode
@@ -52,8 +52,8 @@ Rincian pelaksanaannya:
 Bersama bagian lain PR #67, dengan urutan:
 
 1. Migrasi `20261221120000_attendance_permit_requests.sql` (pengajuan Izin; tidak terkait ulang tahun).
-2. Edge `attendance-form`, SHA-256 `4f7afee104215a95526a8c5cffd68631a3a5b8074ba5a16b6bbff768353d5918`.
-3. Edge `portal-api`, SHA-256 `470e8983a567596aaecab736b1f77785e322d26e4621af1cad60f5fcf04f4d46`. Paket ini ditambal di atas snapshot PR #67 `7d7223fcea084326ff69373b15449dd3c7bf2068cf3be0c47d72e3abb8e21f24`. Bila versi yang tayang berbeda dari master, tambal ulang dari versi itu.
+2. Edge `attendance-form`, SHA-256 `d65e9417c22c4a4c6d97696046939dbbab7bd0fe398021c4d13a06d678a34ca7`.
+3. Edge `portal-api`, SHA-256 `2f2c4da1856fda5f07a970ef8d1c630ffa295a733f45e689bf13d90f9221990c`. Paket ini ditambal di atas snapshot PR #67 `7d7223fcea084326ff69373b15449dd3c7bf2068cf3be0c47d72e3abb8e21f24`. Bila versi yang tayang berbeda dari master, tambal ulang dari versi itu.
 4. Merge PR (halaman portal dan `/absen/`, cache `sph-absen-v1.8.0`).
 
 Edge lama dengan halaman baru, atau sebaliknya, tetap aman: ucapannya hanya tidak tampil.

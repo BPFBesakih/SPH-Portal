@@ -12,7 +12,7 @@ import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:net';
 import {randomUUID,createHash} from 'node:crypto';
-import {openDb,insert,one,run,now} from '../lib/db.mjs';
+import {openDb,insert,one,now} from '../lib/db.mjs';
 import {seedPermissions,hashPasswordSync,digest} from '../lib/auth.mjs';
 import {birthdaySettingsKey} from '../lib/birthdays.mjs';
 import {createApp} from '../server.mjs';
@@ -36,7 +36,6 @@ for(const [i,name] of ['Nyoman Contoh','Ketut Contoh','Putu Contoh','Kadek Conto
 const account=(username,role,employee_id=null)=>{const u=insert(db,'users',{username,password_hash:hashPasswordSync('UjiPortal!2026'),employee_id,status:'ACTIVE',must_change_password:0,failed_login_count:0,password_changed_at:now()});
  insert(db,'user_roles',{user_id:u.id,role_id:one(db,'SELECT id FROM roles WHERE code=?',role).id,scope_kind:'ALL'});return u;};
 const sdm=account('sdm.uji','SDM'),staff=account('pegawai.uji','EMPLOYEE',worker.id);
-run(db,'INSERT INTO app_settings(key,value) VALUES(?,?)',birthdaySettingsKey,JSON.stringify({photos_from:'2020-01-01T00:00:00.000Z',people:{}}));
 insert(db,'attendance_points',{name:'Titik Uji',latitude:-8.3741,longitude:115.4512,radius_m:100,is_active:1,created_by:sdm.id});
 const token='ab'.repeat(32);
 insert(db,'attendance_devices',{kind:'PERSONAL',owner_employee_id:worker.id,status:'PENDING',registration_token_hash:digest(token),registration_expires_at:new Date(Date.now()+86400000).toISOString()});
@@ -122,7 +121,6 @@ try{
    userAgent:'Mozilla/5.0 (Linux; Android 13; HP Uji) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36'});
   let release;const held=new Promise(r=>{release=r;});await context.route(`${base}/api/attendance-form/birthdays`,async r=>{await held;await r.continue();});
   await hp.goto(`${base}/absen/#daftar=${token}`);await hp.getByRole('button',{name:'Ya, daftarkan'}).click();await hp.getByRole('button',{name:'Mulai absen'}).click();
-  await hp.locator('footer',{hasText:'Pada hari ulang tahun Anda'}).waitFor();
   await hp.locator('[data-action=kind][data-kind=IN]').click();await hp.locator('[data-action=shoot]:not([disabled])').click({timeout:20000});
   await hp.getByRole('button',{name:'Kirim absen'}).click();await hp.locator('.success',{hasText:'MASUK TERCATAT'}).waitFor();
   const top=()=>hp.getByRole('button',{name:'Selesai'}).evaluate(el=>Math.round(el.getBoundingClientRect().top)),before=await top();release();

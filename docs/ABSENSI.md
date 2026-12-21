@@ -228,7 +228,7 @@ Kembalikan per pembaruan, mulai dari yang terakhir dirilis. Untuk pasangan efekt
 
 ## Pemberitahuan privasi (draf untuk pegawai)
 
-> Absen di portal mencatat nama, jam, lokasi HP saat Anda menekan tombol absen, dan selfie. Lokasi tidak dilacak di luar saat absen. Selfie dipakai untuk memastikan absen dilakukan oleh orang yang benar, hanya dapat dilihat atasan dan pengelola absensi (setiap kali dibuka tercatat), dan dihapus otomatis setelah 90 hari, kecuali satu foto acuan per pegawai yang disimpan selama Anda aktif bekerja. Pada hari ulang tahun Anda, satu selfie yang dipilih acak tampil bersama nama dan jabatan Anda untuk pegawai lain di portal dan halaman absen; bila tidak berkenan, beri tahu SDM. Catatan jam absen disimpan sebagai rekap kepegawaian. Pertanyaan atau koreksi data dapat disampaikan kepada SDM.
+> Absen di portal mencatat nama, jam, lokasi HP saat Anda menekan tombol absen, dan selfie. Lokasi tidak dilacak di luar saat absen. Selfie dipakai untuk memastikan absen dilakukan oleh orang yang benar, hanya dapat dilihat atasan dan pengelola absensi (setiap kali dibuka tercatat), dan dihapus otomatis setelah 90 hari, kecuali satu foto acuan per pegawai yang disimpan selama Anda aktif bekerja. Catatan jam absen disimpan sebagai rekap kepegawaian. Pertanyaan atau koreksi data dapat disampaikan kepada SDM.
 
 Teks ini perlu disahkan pemilik/SDM sebelum pilot dan dapat dipasang di halaman privasi.
 

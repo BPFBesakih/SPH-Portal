@@ -758,23 +758,11 @@ async function birthdayPeople(db, today2) {
   }
   return [...people.values()];
 }
-async function readSettings(db) {
+async function birthdaySettings(db) {
   const raw = (await one(db, "SELECT value FROM app_settings WHERE key=?", birthdaySettingsKey))?.value;
-  if (!raw) return null;
-  const settings = JSON.parse(raw);
   return {
-    photos_from: settings.photos_from,
-    people: settings.people || {}
+    people: raw && JSON.parse(raw).people || {}
   };
-}
-async function birthdaySettings(db, nowMs) {
-  const saved = await readSettings(db);
-  if (saved) return saved;
-  await run(db, "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", birthdaySettingsKey, JSON.stringify({
-    photos_from: new Date(nowMs).toISOString(),
-    people: {}
-  }));
-  return await readSettings(db);
 }
 var choiceOf = (settings, id) => {
   const saved = settings.people[id] || {};
@@ -785,8 +773,8 @@ var choiceOf = (settings, id) => {
 };
 async function pickPhoto(db, settings, id, today2) {
   const events = await all(db, `SELECT e.id,e.photo_storage_key,e.photo_size FROM attendance_events e
-  WHERE e.employee_id=? AND e.photo_storage_key IS NOT NULL AND e.recorded_at>=? AND e.recorded_at<?
-  AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)`, id, settings.photos_from, new Date(Date.parse(`${today2}T00:00:00+08:00`)).toISOString());
+  WHERE e.employee_id=? AND e.photo_storage_key IS NOT NULL AND e.recorded_at<?
+  AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)`, id, new Date(Date.parse(`${today2}T00:00:00+08:00`)).toISOString());
   const { shuffle } = choiceOf(settings, id);
   let chosen = null;
   for (const event of events) {
@@ -809,7 +797,7 @@ async function todayView(db, settings, person, today2) {
   };
 }
 async function birthdaysToday(db, nowMs = Date.now()) {
-  const today2 = witaDate(nowMs), settings = await birthdaySettings(db, nowMs);
+  const today2 = witaDate(nowMs), settings = await birthdaySettings(db);
   const people = (await birthdayPeople(db, today2)).filter((p) => celebratedOn(p.monthDay, today2) && choiceOf(settings, p.id).mode !== "hidden");
   return {
     date: today2,
@@ -817,7 +805,7 @@ async function birthdaysToday(db, nowMs = Date.now()) {
   };
 }
 async function birthdayPhoto(db, employeeId, nowMs = Date.now()) {
-  const today2 = witaDate(nowMs), settings = await birthdaySettings(db, nowMs);
+  const today2 = witaDate(nowMs), settings = await birthdaySettings(db);
   const person = (await birthdayPeople(db, today2)).find((p) => p.id === employeeId && celebratedOn(p.monthDay, today2));
   const photo = person && choiceOf(settings, person.id).mode === "photo" ? await pickPhoto(db, settings, person.id, today2) : null;
   assert(photo, "Foto ulang tahun tidak tersedia.", 404);

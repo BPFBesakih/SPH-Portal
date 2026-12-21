@@ -4,7 +4,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {openDb,insert,one,run,now,tx,audit} from '../lib/db.mjs';
 import {seedPermissions,hashPasswordSync,announcementsManager} from '../lib/auth.mjs';
-import {birthMonthDay,celebratedOn,birthdayRoutes,birthdaySettingsKey} from '../lib/birthdays.mjs';
+import {birthMonthDay,celebratedOn,birthdayRoutes} from '../lib/birthdays.mjs';
 import {attendanceFormRequest} from '../lib/attendance-form.mjs';
 import {signatureMessage} from '../lib/attendance-rules.mjs';
 import {createLeaveFixture} from './helpers/leave-fixture.mjs';
@@ -64,11 +64,8 @@ test('daftar hanya memuat nama, jabatan, dan tanggal-bulan pegawai aktif',async 
     upcoming:[{id:f.next.id,name:'Berikut Fiktif',position:'Staf Fiktif',date:'2026-12-24'},{id:f.later.id,name:'Tahun Baru Fiktif',position:'Staf Fiktif',date:'2027-01-05'}]});
   assert.doesNotMatch(JSON.stringify(result),/510701|199[0-9]/,'No. KTP dan tahun lahir tidak boleh terkirim');
 });
-test('foto: selfie sebelum pemberitahuan tayang dan selfie hari ini tidak dipakai; pilihannya tetap sepanjang hari',async t=>{
+test('foto: selfie hari ini tidak dipakai dan pilihannya tetap sepanjang hari',async t=>{
   const f=fixture(t);
-  f.selfie(NOW-20*DAY,1);
-  await f.call(f.staff,'','GET',{},NOW-10*DAY); // halaman baru tayang 13 Des
-  assert.equal((await f.call(f.staff)).today[0].photo,null,'selfie sebelum pemberitahuan tidak dipakai');
   f.selfie(NOW-1000,2);
   assert.equal((await f.call(f.staff)).today[0].photo,null,'selfie hari ini tidak dipakai');
   for(let i=1;i<=6;i++)f.selfie(NOW-i*DAY,10+i);
@@ -81,7 +78,7 @@ test('foto: selfie sebelum pemberitahuan tayang dan selfie hari ini tidak dipaka
   assert(chosen.size>1,'Ganti foto memilih foto lain');
 });
 test('foto hanya terbuka untuk yang berulang tahun hari ini, dan absen yang disisihkan tidak dipakai',async t=>{
-  const f=fixture(t);await f.call(f.staff,'','GET',{},NOW-10*DAY);
+  const f=fixture(t);
   f.selfie(NOW-2*DAY,1,f.next.id);
   await assert.rejects(f.call(f.sdm,`${f.next.id}/photo`),status(404));
   assert.equal((await f.call(f.staff,`${f.next.id}/photo`,'GET',{},NOW+DAY)).mime_type,'image/jpeg');
@@ -91,7 +88,7 @@ test('foto hanya terbuka untuk yang berulang tahun hari ini, dan absen yang disi
   await assert.rejects(f.call(f.staff,`${f.star.id}/photo`),status(404));
 });
 test('hanya SDM/Super Admin yang mengatur; pilihan inisial dan sembunyikan berlaku di portal dan HP',async t=>{
-  const f=fixture(t);await f.call(f.staff,'','GET',{},NOW-10*DAY);f.selfie(NOW-DAY,1);
+  const f=fixture(t);f.selfie(NOW-DAY,1);
   await assert.rejects(f.call(f.staff,f.star.id,'PATCH',{mode:'hidden'}),status(403));
   await assert.rejects(f.call(f.sdm,f.star.id,'PATCH',{mode:'lain'}),status(422));
   await assert.rejects(f.call(f.sdm,'tidak-ada','PATCH',{mode:'hidden'}),status(404));
@@ -114,7 +111,7 @@ async function phone(db,ownerId){
   return {...device,signed,row:{id:device.id,kind:'PERSONAL',owner_employee_id:ownerId,label:'HP Fiktif',status:'ACTIVE',public_key:device.public_key}};
 }
 test('HP absen: ucapan dan foto hanya untuk HP aktif yang bertanda tangan',async t=>{
-  const f=fixture(t);await f.call(f.staff,'','GET',{},NOW-10*DAY);f.selfie(NOW-DAY,7);
+  const f=fixture(t);f.selfie(NOW-DAY,7);
   const hp=await phone(f.db,f.next.id);insert(f.db,'attendance_devices',hp.row);
   const runTx=work=>tx(f.db,()=>work(f.db)),photos={get:key=>f.files.get(key)};
   const form=async(action,payload)=>attendanceFormRequest({action,body:await hp.signed(action,payload,NOW),clientIp:'192.0.2.4',runTx,photos,nowMs:NOW});
@@ -144,8 +141,6 @@ test('paket portal-api dan attendance-form yang dideploy melayani ucapan di Post
     const manager=actors.boss;await pgInsert(db,'user_roles',{user_id:manager.id,role_id:(await pgOne(db,"SELECT id FROM roles WHERE code='SDM'")).id,scope_kind:'ALL'});
     const files=new Map(),call=(user,path,method='GET',body={})=>atomic(tx=>routeOperation({db:{...tx,storage:{get:async key=>files.get(key)}},user,path,method,body}));
     assert.deepEqual((await call(actors.employee,'birthdays')).today.map(p=>[p.name,p.photo]),[['Rekan',null]]);
-    // Mundurkan batas foto supaya selfie kemarin memenuhi syarat.
-    await pg.query("UPDATE portal.app_settings SET value=jsonb_set(value::jsonb,'{photos_from}','\"2020-01-01T00:00:00.000Z\"')::text WHERE key=$1",[birthdaySettingsKey]);
     const hp=await phone(null,'employee-employee');await pgInsert(db,'attendance_devices',hp.row);
     const at=new Date(Date.now()-2*DAY).toISOString(),bytes=jpeg(9);files.set('drive-file-1',bytes);
     await pgInsert(db,'attendance_events',{employee_id:'employee-peer',kind:'IN',recorded_at:at,work_date:at.slice(0,10),device_id:hp.id,client_key:randomUUID(),latitude:-8.37,longitude:115.45,accuracy_m:5,location_captured_at:at,
