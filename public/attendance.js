@@ -39,6 +39,7 @@ function tabs(){
  const team=o.read_scope||o.subordinates>0||o.readable>1;
  if(team)list.push(['today','Hari ini'],['recap','Rekap']);
  if(o.manage||o.read_scope)list.push(['review','Perlu dicek']);
+ if(o.permit_approvals)list.push(['permits','Persetujuan Izin']);
  if(o.devices)list.push(['devices','HP Absen']);
  if(o.settings||o.devices)list.push(['points','Titik Absen']);
  if(o.self)list.push(['mine','Absen saya']);
@@ -47,7 +48,7 @@ function tabs(){
  return list;
 }
 const navGroups=[
- {label:'Kehadiran',icon:'people',keys:['today','recap','review','mine']},
+ {label:'Kehadiran',icon:'people',keys:['today','recap','review','permits','mine']},
  {label:'Jadwal',icon:'calendar',keys:['schedule','shift-options']},
  {label:'Perangkat & lokasi',icon:'location',keys:['devices','points']}
 ];
@@ -86,6 +87,7 @@ async function loadTab(){
  if(A.tab==='recap')A.recap=await api(`attendance/recap?from=${A.from}&to=${A.to}${unit}`);
  if(A.tab==='schedule')A.schedule=await api(`attendance/schedule?date=${encodeURIComponent(A.scheduleDate)}`);
  if(A.tab==='shift-options')A.shiftPositions=(await api('attendance/shift-options')).positions;
+ if(A.tab==='permits')A.permits=await api('attendance/permits');
  if(A.tab==='review')A.review=await api(`attendance/review?from=${A.reviewFrom}&to=${A.reviewTo}&status=${A.reviewStatus}`);
  if(A.tab==='devices')A.devices=await api('attendance/devices');
  if(A.tab==='points')A.points=await api('attendance/points');
@@ -95,7 +97,7 @@ async function loadTab(){
 function render(){
  const list=tabs();
  if(!list.length)return `${head('Absensi','Absen harian pegawai dengan selfie dan lokasi.')}<div class="notice">${icon('people')}<div><strong>Belum ada data absensi untuk akun ini</strong><p>Akun ini belum terhubung dengan profil pegawai dan tidak memegang izin Absensi. Hubungi SDM bila perlu.</p></div></div>`;
- const body={today:todayTab,recap:recapTab,schedule:scheduleTab,'shift-options':shiftOptionsTab,review:reviewTab,devices:devicesTab,points:pointsTab,mine:mineTab}[A.tab]();
+ const body={today:todayTab,recap:recapTab,schedule:scheduleTab,'shift-options':shiftOptionsTab,review:reviewTab,permits:permitsTab,devices:devicesTab,points:pointsTab,mine:mineTab}[A.tab]();
  return `<div class="attendance-intro"><div class="attendance-intro-layout">
  ${head('Absensi','Absen harian lewat HP terdaftar dengan GPS dan selfie.',headerActions())}
  ${attendanceNav(list)}
@@ -113,6 +115,20 @@ async function rerender(){const main=document.querySelector('#main');if(!main)re
 function afterRender(){
  if(A.tab==='points')drawMap().catch(error=>{const box=document.querySelector('#attendance-map');if(box)box.innerHTML=`<p class="muted">Peta belum dapat dimuat: ${esc(error.message)}</p>`;});
  if(A.tab==='devices'&&A.devices?.sessions?.length)A.poll=setInterval(()=>{if(state.route!=='attendance'||A.tab!=='devices'){stopPolling();return;}if(!document.hidden)refreshSessions().catch(()=>{});},5000);
+}
+
+function permitsTab(){
+ const items=A.permits.items;
+ return card('Persetujuan Izin','Pengajuan izin satu hari dari HP pribadi bawahan langsung. Persetujuan menambahkan keterangan Izin pada rekap tanggal tersebut.',
+  table(['Pegawai','Tanggal','Alasan','Aksi'],items.map(item=>`<tr><td>${person(item.employee)}</td><td>${esc(day(item.work_date))}</td><td>${esc(item.reason)}</td><td><div class="actions">
+  ${btn('Setujui','permit-approve','check','primary',`data-id="${esc(item.id)}"`)}${btn('Tolak','permit-reject','close','outlined',`data-id="${esc(item.id)}"`)}</div></td></tr>`),'Belum ada pengajuan izin yang menunggu persetujuan.'),btn('Perbarui','permit-refresh','refresh','outlined'));
+}
+function decidePermit(item,status){
+ const approve=status==='APPROVED',label=approve?'Setujui izin':'Tolak izin';
+ formDialog(label,`<div class="field full"><strong>${esc(item.employee.name)}</strong><p>${esc(day(item.work_date))}</p><p>${esc(item.reason)}</p></div>`,async()=>{
+  await post(`attendance/permits/${encodeURIComponent(item.id)}/decision`,{status,row_version:item.row_version});
+  toast(approve?'Izin disetujui.':'Izin ditolak.');await rerender();
+ },{note:approve?'Keterangan Izin akan disimpan dalam rekap absensi.':'Pegawai akan melihat status Ditolak di HP-nya.',submit:label});
 }
 
 /* ---------- Hari ini ---------- */
@@ -553,6 +569,8 @@ export function bindAttendancePage(){
   const el=event.target.closest('[data-att]');if(!el||state.route!=='attendance'||el.closest('dialog'))return;
   const action=el.dataset.att;el.disabled=true;
   try{
+   if(action==='permit-refresh'){await rerender();return;}
+   if(action==='permit-approve'||action==='permit-reject'){const item=A.permits.items.find(r=>r.id===el.dataset.id);if(item)decidePermit(item,action==='permit-approve'?'APPROVED':'REJECTED');return;}
    if(action==='apply'){
     if(A.from>A.to||A.reviewFrom>A.reviewTo)throw new Error('Tanggal mulai harus sebelum tanggal akhir.');
     await rerender();return;

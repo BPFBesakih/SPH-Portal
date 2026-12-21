@@ -16,8 +16,16 @@ const isIos=/iPhone|iPad|iPod/.test(navigator.userAgent);
 const needsCameraTap=isIos||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function say(text){live.textContent='';setTimeout(()=>{live.textContent=text;},30);}
-const backButton=document.querySelector('#back');
-function show(html,focus=true,back=null){
+const backButton=document.querySelector('#back'),bottomNav=document.querySelector('#bottom-nav');
+function show(html,focus=true,back=null,tab=null){
+ if(bottomNav){
+  bottomNav.hidden=!tab;
+  document.body.classList.toggle('has-bottom-nav',Boolean(tab));
+  for(const button of bottomNav.querySelectorAll('button')){
+   if(button.dataset.tab===tab)button.setAttribute('aria-current','page');
+   else button.removeAttribute('aria-current');
+  }
+ }
  backButton.hidden=!back;
  backButton.onclick=back?()=>Promise.resolve().then(back).catch(error=>failure(error,null)):null;
  clearTimers();app.innerHTML=html;if(focus)app.focus({preventScroll:true});window.scrollTo(0,0);}
@@ -284,7 +292,7 @@ async function personHome(refreshScreen=null,quiet=false){
   <button class="ghost" data-action="refresh-person">Perbarui status</button>
   ${ownerHere?'<button class="ghost" data-action="history">Riwayat absen saya (30 hari)</button>':''}
   ${standalone()?'':`<button class="ghost" data-action="install" data-install ${S.install?'':'hidden'}>Pasang ikon di layar utama</button>`}
- </section>`,true,ownerHere?null:picker);
+ </section>`,true,ownerHere?null:picker,ownerHere?'absensi':null);
  const clock=serverNow();
  const midnight=Date.parse(witaDateKey(clock+86400000)+'T00:00:00+08:00');
  const expiry=until?(Math.floor(Date.parse(until)/60000)+1)*60000:midnight;
@@ -350,6 +358,74 @@ function historyScreen(){
   <div class="history">${items.map(e=>`<div><span>${esc(new Intl.DateTimeFormat('id-ID',{weekday:'short',day:'numeric',month:'short',timeZone:'Asia/Makassar'}).format(new Date(e.recorded_at)))}</span><strong>${kindLabel[e.kind]} ${witaTime(Date.parse(e.recorded_at))}${e.timing?`<small>${esc(timingText(e.timing))}</small>`:''}</strong><span class="muted">${esc(e.point_name||'')}${e.within_point?'':' (di luar titik)'}</span></div>`).join('')||'<p class="muted">Belum ada absen.</p>'}</div>
   </section>`,true,home);
 }
+
+/* ---------- Pengajuan pegawai ---------- */
+function cutiScreen(){
+ show(`<section class="screen">
+  <h1>Cuti</h1><p class="muted">Lihat saldo, ajukan cuti tahunan atau cuti khusus, dan cek status melalui akun portal Anda.</p>
+  <a class="primary button wide" href="/app/#leaves" target="_blank" rel="noopener">Buka modul Cuti</a>
+  <form class="card screen" data-leave-link>
+   <h2>Sudah menerima tautan cuti dari SDM?</h2>
+   <label class="field"><span>Tempel tautan formulir</span><input type="url" name="link" inputmode="url" autocomplete="off" required placeholder="https://bpbesakih.com/cuti/#token=…"></label>
+   <button class="secondary wide" type="submit">Buka formulir</button>
+   <p class="small muted">Gunakan tautan resmi yang diberikan SDM jika belum memiliki akun portal.</p>
+  </form>
+ </section>`,true,null,'cuti');
+}
+const permitLabels={PENDING:'Menunggu persetujuan',APPROVED:'Disetujui',REJECTED:'Ditolak'};
+const permitTones={PENDING:'warn',APPROVED:'ok',REJECTED:'bad'};
+function permitDate(day){return new Intl.DateTimeFormat('id-ID',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Makassar'}).format(new Date(day+'T00:00:00+08:00'));}
+async function permitScreen(receipt=''){
+ const owner=S.context.device.owner;
+ show('<section class="screen center"><div class="spinner"></div><p class="lead">Memuat izin…</p></section>',false);
+ let items;
+ try{({items}=await signedRequest(S.device,'permits',{}));}
+ catch(error){message('Izin belum dapat dimuat',error instanceof FormError?error.message:'Periksa koneksi dan coba lagi.',{tone:'warn',back:home,actions:'<button class="primary" data-action="permit-retry">Coba lagi</button>'});return;}
+ const today=witaDateKey(serverNow()),max=witaDateKey(serverNow()+31*86400000);
+ show(`<section class="screen">
+  <h1>Izin</h1><div class="card person"><span class="muted small">Pemohon</span><span class="name">${esc(owner.name)}</span><span class="role">${esc([owner.position,owner.unit].filter(Boolean).join(' · '))}</span></div>
+  ${receipt?`<div class="status ok" role="status">${esc(receipt)}</div>`:''}
+  <form class="card permit-form" data-permit>
+   <h2>Ajukan izin</h2>
+   <label class="field"><span>Tanggal izin</span><input type="date" name="work_date" value="${today}" max="${max}" required></label>
+   <label class="field"><span>Alasan izin</span><textarea name="reason" rows="3" maxlength="500" required placeholder="Tuliskan alasan izin Anda"></textarea></label>
+   <p class="small muted">Izin satu hari akan dikirim ke atasan langsung melalui portal.</p>
+   <p class="status bad" data-permit-error role="alert" hidden></p>
+   <button type="submit" class="primary wide">Kirim pengajuan</button>
+  </form>
+  <h2>Riwayat izin saya</h2>
+  <div class="permit-list">${items.map(item=>`<div class="card"><strong>${esc(permitDate(item.work_date))}</strong><span class="status ${permitTones[item.status]||''}">${esc(item.revoked_at?'Keterangan dicabut':permitLabels[item.status]||item.status)}</span><span>${esc(item.reason)}</span></div>`).join('')||'<p class="muted">Belum ada pengajuan izin.</p>'}</div>
+  <button type="button" class="ghost" data-action="permit-retry">Perbarui status izin</button>
+ </section>`,true,null,'izin');
+}
+async function submitPermit(form){
+ const button=form.querySelector('button'),errorBox=form.querySelector('[data-permit-error]');
+ if(button.disabled)return;
+ const data=new FormData(form),payload={work_date:data.get('work_date'),reason:String(data.get('reason')).trim()};
+ if(!payload.reason){errorBox.hidden=false;errorBox.textContent='Isi alasan izin.';return;}
+ // Gangguan jaringan dapat terjadi setelah server menerima kiriman. Pakai kunci yang sama
+ // selama tanggal dan alasan belum berubah.
+ const canonical=JSON.stringify(payload);
+ if(form.dataset.payload!==canonical){form.dataset.payload=canonical;form.dataset.key=uuid();}
+ button.disabled=true;form.querySelectorAll('input,textarea').forEach(el=>el.disabled=true);errorBox.hidden=true;
+ if(bottomNav)bottomNav.querySelectorAll('button').forEach(el=>el.disabled=true);
+ try{
+  const receipt=await signedRequest(S.device,'request-permit',{...payload,client_key:form.dataset.key});
+  await permitScreen(receipt.status==='PENDING'?'Pengajuan terkirim. Menunggu keputusan atasan.':permitLabels[receipt.status]);
+ }catch(error){
+  errorBox.textContent=error instanceof FormError?error.message:'Pengiriman belum dapat dikonfirmasi. Coba lagi.';
+  errorBox.hidden=false;button.disabled=false;form.querySelectorAll('input,textarea').forEach(el=>el.disabled=false);
+ }finally{if(bottomNav)bottomNav.querySelectorAll('button').forEach(el=>el.disabled=false);}
+}
+bottomNav?.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-tab]');
+ if(!button||button.disabled||button.getAttribute('aria-current')==='page')return;
+ try{
+  if(button.dataset.tab==='absensi'){await home();return;}
+  if(button.dataset.tab==='cuti'){cutiScreen();return;}
+  if(button.dataset.tab==='izin'){await permitScreen();}
+ }catch(error){failure(error,home);}
+});
 
 /* ---------- Absen: kamera depan + lokasi ---------- */
 function stopSelfie(camera){
@@ -575,6 +651,7 @@ app.addEventListener('click',async event=>{
   }
   if(action==='confirm-person'){S.person=S.candidate;S.candidate=null;await personHome();return;}
   if(action==='history'){historyScreen();return;}
+  if(action==='permit-retry'){await permitScreen();return;}
   if(action==='kind'){chooseKind(el.dataset.kind);return;}
   if(action==='kind-confirmed'){await capture(el.dataset.kind,true);return;}
   if(action==='start-camera'){await startSelfieCamera(S.camera);return;}
@@ -591,6 +668,17 @@ app.addEventListener('input',event=>{
  if(event.target.matches('[data-search]')){app.querySelector('[data-lists]').innerHTML=pickerLists(event.target.value);}
 });
 app.addEventListener('submit',async event=>{
+ const permit=event.target.closest('[data-permit]');
+ if(permit){event.preventDefault();await submitPermit(permit);return;}
+ const leave=event.target.closest('[data-leave-link]');
+ if(leave){
+  event.preventDefault();const input=leave.elements.link;
+  let link;try{link=new URL(input.value.trim());}catch{}
+  if(!link||link.origin!==location.origin||link.pathname!=='/cuti/'||!/^#token=[a-f0-9]{64}$/.test(link.hash)){
+   input.setCustomValidity('Masukkan tautan cuti resmi dari SDM.');leave.reportValidity();input.setCustomValidity('');return;
+  }
+  window.open(link.pathname+link.hash,'_blank','noopener');return;
+ }
  const form=event.target.closest('[data-paste]');if(!form)return;event.preventDefault();
  const text=form.querySelector('input').value.trim(),match=text.match(/#(daftar|sesi)=([a-f0-9]{64})/);
  if(!match){form.querySelector('input').setCustomValidity('Tautan tidak dikenali. Salin seluruh tautan dari WhatsApp.');form.reportValidity();form.querySelector('input').setCustomValidity('');return;}

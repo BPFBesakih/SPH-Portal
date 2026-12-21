@@ -113,7 +113,7 @@ try{
   await portal.goto(base+'/');await portal.fill('#login-form [name=username]','absensi.uji');await portal.fill('#login-form [name=password]','UjiAbsensi!2026');await portal.click('#login-form [type=submit]');
   await portal.locator('.nav-link',{hasText:'Absensi'}).click();
   await portal.getByRole('heading',{name:'Absensi',exact:true}).waitFor();
-  const labels=['Hari ini','Rekap','Perlu dicek','Absen saya','Jadwal Kerja','Acuan Shift','HP Absen','Titik Absen'];
+  const labels=['Hari ini','Rekap','Perlu dicek','Persetujuan Izin','Absen saya','Jadwal Kerja','Acuan Shift','HP Absen','Titik Absen'];
   assert.deepEqual(await menu.getByRole('link').allTextContents(),labels);
   await portal.setViewportSize({width:390,height:844});
   const picker=menu.getByRole('combobox',{name:'Menu absensi'});
@@ -341,6 +341,29 @@ try{
   assert.equal(await page.locator('[data-action=kind][data-kind=IN] small').textContent(),'Sudah tercatat');
   assert.equal(await page.locator('[data-action=pick]').count(),0,'tanpa tombol absen untuk orang lain');
   await shot(page,'hp-pemilik-tanpa-bawahan');
+  const navigation=page.getByRole('navigation',{name:'Menu pegawai'});
+  assert.deepEqual(await navigation.getByRole('button').allTextContents().then(labels=>labels.map(x=>x.trim())),['Absensi','Cuti','Izin']);
+  await navigation.getByRole('button',{name:'Cuti'}).click();
+  assert.equal(await page.getByRole('link',{name:'Buka modul Cuti'}).getAttribute('href'),'/app/#leaves');
+  await navigation.getByRole('button',{name:'Izin'}).click();
+  await page.getByRole('heading',{name:'Ajukan izin'}).waitFor();
+  const permitDate=new Date(Date.now()+8*3600000+86400000).toISOString().slice(0,10);
+  await page.getByLabel('Tanggal izin').fill(permitDate);
+  await page.getByLabel('Alasan izin').fill('Keperluan izin uji');
+  await page.getByRole('button',{name:'Kirim pengajuan'}).click();
+  await page.getByText('Menunggu persetujuan',{exact:true}).waitFor();
+  await shot(page,'hp-izin');
+  await tab('Persetujuan Izin');
+  const request=portal.locator('tr',{hasText:'Keperluan izin uji'});
+  await request.getByRole('button',{name:'Setujui'}).click();
+  await dialog().getByRole('button',{name:'Setujui izin'}).click();
+  await portal.getByText('Izin disetujui.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Perbarui status izin'}).click();
+  await page.getByText('Disetujui',{exact:true}).waitFor();
+  await navigation.getByRole('button',{name:'Absensi'}).click();
+  await page.locator('.person .name',{hasText:'Petugas Uji Satu'}).waitFor();
+  assert.equal(await navigation.locator('[aria-current=page]').innerText(),'Absensi');
+
   await own.setGeolocation({latitude:-8.3700,longitude:115.4512,accuracy:10});
   await page.locator('[data-action=kind][data-kind=OUT]').click();await page.getByRole('heading',{name:'Absen ditolak'}).waitFor();
   assert.equal(await page.locator('video,[data-action=reason]').count(),0);

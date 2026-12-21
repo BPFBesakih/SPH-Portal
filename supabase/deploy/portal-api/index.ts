@@ -10564,7 +10564,7 @@ function buildRecap({ employees, events = [], corrections = [], notes = [], leav
 }
 
 // supabase/functions/_shared/portal/attendance-form.mjs
-var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit"]);
+var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit"]);
 var attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -10576,21 +10576,27 @@ var attendanceFormLimits = Object.freeze({
     search: 800,
     person: 2e3,
     "check-location": 800,
-    submit: 800
+    submit: 800,
+    permits: 800,
+    "request-permit": 300
   },
   device: {
     context: 120,
     search: 120,
     person: 300,
     "check-location": 120,
-    submit: 60
+    submit: 60,
+    permits: 120,
+    "request-permit": 30
   },
   sharedDevice: {
     context: 300,
     search: 300,
     person: 900,
     "check-location": 300,
-    submit: 150
+    submit: 150,
+    permits: 120,
+    "request-permit": 30
   }
 });
 var peopleSql = `SELECT e.id,e.full_name,e.is_active,ep.supervisor_employee_id,p.org_unit_id,p.name position_name,p.is_active position_active,u.name unit_name
@@ -11130,6 +11136,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
       self: Boolean(user.employee_id && scope.byId.has(user.employee_id)),
       employee_id: user.employee_id || null,
       subordinates: scope.subordinates.size,
+      permit_approvals: Boolean(user.employee_id && scope.byId.get(user.employee_id)?.is_active && scope.direct.size > 0),
       schedule,
       shift_references: shiftReferences,
       readable: scope.readable.size,
@@ -11358,6 +11365,57 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
         decision: row.decision,
         note: row.note || "",
         reviewed_at: row.reviewed_at
+      };
+    });
+  }
+  if (p[1] === "permits" && p.length === 2 && method === "GET") {
+    const scope = await scopeOf(db, user, deps);
+    const ids = scope.byId.get(user.employee_id)?.is_active ? [...scope.direct].filter((id) => scope.byId.get(id)?.is_active) : [];
+    if (!ids.length) return {
+      items: []
+    };
+    const placeholders = ids.map(() => "?").join(",");
+    const rows = await all(db, `SELECT id,employee_id,work_date,reason,row_version FROM attendance_permit_requests WHERE status='PENDING' AND employee_id IN (${placeholders}) ORDER BY created_at,id`, ...ids);
+    return {
+      items: rows.map((row) => ({
+        ...row,
+        employee: view(scope.byId.get(row.employee_id))
+      }))
+    };
+  }
+  if (p[1] === "permits" && p.length === 4 && p[3] === "decision" && method === "POST") {
+    assert(["APPROVED", "REJECTED"].includes(b.status), "Pilih Setujui atau Tolak.");
+    return await tx(db, async () => {
+      const row = await one(db, "SELECT * FROM attendance_permit_requests WHERE id=?", p[2]);
+      const person = row && (await directory(db, row.employee_id))[0];
+      assert(person?.is_active && !person.ambiguous && user.employee_id && (await directory(db, user.employee_id))[0]?.is_active && person.id !== user.employee_id && person.supervisor_employee_id === user.employee_id, "Pengajuan tidak tersedia untuk akun ini.", 403);
+      assert(row.status === "PENDING", "Pengajuan ini sudah diputuskan.", 409);
+      let noteId = null;
+      if (b.status === "APPROVED") {
+        assert(!await one(db, "SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL", person.id, row.work_date), "Tanggal ini sudah memiliki keterangan absensi.", 409);
+        assert(!(await leaveDays(db, row.work_date, row.work_date)).some((day) => day.employee_id === person.id), "Tanggal ini sudah tercatat sebagai cuti.", 409);
+        noteId = (await insert(db, "attendance_day_notes", {
+          employee_id: person.id,
+          work_date: row.work_date,
+          kind: "IZIN",
+          note: row.reason,
+          created_by: user.id
+        })).id;
+      }
+      await update(db, "attendance_permit_requests", row.id, b.row_version, {
+        status: b.status,
+        decided_by: user.id,
+        decided_at: now(),
+        day_note_id: noteId
+      });
+      await audit2(db, user, b.status, "attendance_permit_requests", row.id, {
+        employee_id: person.id,
+        work_date: row.work_date,
+        day_note_id: noteId
+      });
+      return {
+        id: row.id,
+        status: b.status
       };
     });
   }

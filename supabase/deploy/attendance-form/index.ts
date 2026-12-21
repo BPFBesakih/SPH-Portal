@@ -60,6 +60,10 @@ async function update(db, table, id, version, values) {
 async function audit(db, actor, action, type, key, summary = {}, reason = "") {
   await insert(db, "audit_events", { actor_user_id: actor?.id || null, action, object_type: type, object_key: String(key), occurred_at: now(), outcome: "SUCCESS", request_id: actor?.request_id || uid(), reason, change_summary: JSON.stringify(summary) });
 }
+function date(v, label = "Tanggal") {
+  assert(typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v, `${label} tidak valid.`);
+  return v;
+}
 
 // supabase/functions/_shared/portal/drive.mjs
 import { Buffer } from "node:buffer";
@@ -117,7 +121,8 @@ var driveModuleFolders = Object.freeze({
   website: "SPH-Portal-Website",
   coaching: "SPH-Portal-Coaching",
   briefing: "SPH-Portal-Briefing",
-  absensi: "SPH-Portal-Absensi"
+  absensi: "SPH-Portal-Absensi",
+  aset: "SPH-Portal-Aset"
 });
 function createDriveStorage(env, fetchImpl, options = {}) {
   const tokenCache = options.tokenCache || (fetchImpl === void 0 ? driveAccessTokens : void 0);
@@ -701,7 +706,7 @@ function effectiveAttendance(events, corrections) {
 }
 
 // supabase/functions/_shared/portal/attendance-form.mjs
-var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit"]);
+var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit"]);
 var attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -713,21 +718,27 @@ var attendanceFormLimits = Object.freeze({
     search: 800,
     person: 2e3,
     "check-location": 800,
-    submit: 800
+    submit: 800,
+    permits: 800,
+    "request-permit": 300
   },
   device: {
     context: 120,
     search: 120,
     person: 300,
     "check-location": 120,
-    submit: 60
+    submit: 60,
+    permits: 120,
+    "request-permit": 30
   },
   sharedDevice: {
     context: 300,
     search: 300,
     person: 900,
     "check-location": 300,
-    submit: 150
+    submit: 150,
+    permits: 120,
+    "request-permit": 30
   }
 });
 var invalidRegistration = "Tautan pendaftaran tidak aktif atau sudah dipakai. Minta tautan baru kepada SDM atau koordinator.";
@@ -995,7 +1006,7 @@ function parseSignedRequest(body) {
   };
 }
 async function signingDevice(db, deviceId) {
-  return await one(db, "SELECT id,kind,status,public_key FROM attendance_devices WHERE id=?", deviceId) || null;
+  return await one(db, "SELECT id,kind,status,owner_employee_id,public_key FROM attendance_devices WHERE id=?", deviceId) || null;
 }
 async function verifySignedRequest(action, auth, device, nowMs = Date.now()) {
   assert(device && device.public_key, unknownDevice, 401);
@@ -1018,6 +1029,48 @@ async function activeDevice(db, deviceId) {
   return {
     device: d,
     owner
+  };
+}
+async function ownerPermits(db, deviceId) {
+  const { owner } = await activeDevice(db, deviceId);
+  return {
+    items: await all(db, "SELECT r.id,r.work_date,r.reason,r.status,n.revoked_at FROM attendance_permit_requests r LEFT JOIN attendance_day_notes n ON n.id=r.day_note_id WHERE r.employee_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT 30", owner.id)
+  };
+}
+async function requestPermit(db, deviceId, payload, requestId) {
+  const { owner } = await activeDevice(db, deviceId);
+  const day = date(payload.work_date), reason = typeof payload.reason === "string" ? payload.reason.trim() : "";
+  assert(typeof payload.client_key === "string" && uuid.test(payload.client_key) && reason.length > 0 && reason.length <= 500, "Isi tanggal dan alasan izin (maksimal 500 karakter).");
+  const prior = await one(db, "SELECT id,work_date,reason,status FROM attendance_permit_requests WHERE device_id=? AND client_key=?", deviceId, payload.client_key);
+  if (prior) {
+    assert(prior.work_date === day && prior.reason === reason, "Isi kiriman ulang berbeda.", 409);
+    return {
+      id: prior.id,
+      status: prior.status
+    };
+  }
+  assert(day <= shiftDay(witaDate(Date.now()), 31), "Keterangan paling jauh 31 hari ke depan.");
+  assert(!owner.ambiguous && owner.supervisor_employee_id && owner.supervisor_employee_id !== owner.id && await one(db, "SELECT u.id FROM users u JOIN employees e ON e.id=u.employee_id WHERE u.employee_id=? AND u.status='ACTIVE' AND e.is_active=1 LIMIT 1", owner.supervisor_employee_id), "Atasan langsung belum tersedia di portal. Hubungi SDM untuk memeriksa penempatan dan akun atasan.", 409);
+  assert(!await one(db, "SELECT id FROM attendance_permit_requests WHERE employee_id=? AND work_date=? AND status='PENDING'", owner.id, day), "Pengajuan tanggal ini sedang menunggu persetujuan.", 409);
+  assert(!await one(db, "SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL", owner.id, day), "Tanggal ini sudah memiliki keterangan absensi.", 409);
+  const row = await insert(db, "attendance_permit_requests", {
+    employee_id: owner.id,
+    device_id: deviceId,
+    client_key: payload.client_key,
+    work_date: day,
+    reason,
+    status: "PENDING"
+  });
+  await audit(db, {
+    request_id: requestId
+  }, "SUBMIT", "attendance_permit_requests", row.id, {
+    employee_id: owner.id,
+    device_id: deviceId,
+    work_date: day
+  });
+  return {
+    id: row.id,
+    status: row.status
   };
 }
 async function admitDeviceAction(db, action, deviceId) {
@@ -1391,6 +1444,10 @@ async function attendanceFormRequest({ action, body, clientIp, runTx, photos, no
   await verifySignedRequest(action, auth, device, nowMs);
   assert((await runTx(async (db) => await admitDeviceAction(db, action, auth.deviceId))).allowed, "Terlalu banyak permintaan dari HP ini. Coba lagi beberapa menit kemudian.", 429);
   if (action === "context") return await runTx(async (db) => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
+  if (action === "permits") return await runTx(async (db) => await ownerPermits(db, auth.deviceId));
+  if (action === "request-permit") return await runTx(async (db) => await requestPermit(db, auth.deviceId, auth.payload, requestId), {
+    lock: `portal.permit:${device.owner_employee_id}`
+  });
   if (action === "search") return await runTx(async (db) => await searchPeople(db, auth.deviceId, auth.payload.query));
   if (action === "person") return await runTx(async (db) => await personStatus(db, auth.deviceId, auth.payload.employee_id, nowMs));
   if (action === "check-location") return await runTx(async (db) => await checkCaptureLocation(db, auth.deviceId, auth.payload, nowMs));

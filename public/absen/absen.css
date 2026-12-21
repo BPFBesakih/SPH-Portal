@@ -71,3 +71,17 @@ input:focus,textarea:focus{outline:3px solid rgba(130,27,52,.25);border-color:va
 @keyframes spin{to{transform:rotate(360deg)}}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.spinner{animation:none}}
+
+/* Navigasi untuk layar utama HP pemilik, di atas area gestur iOS. */
+body.has-bottom-nav{padding-bottom:calc(68px + env(safe-area-inset-bottom))}
+body.has-bottom-nav footer{padding-bottom:14px}
+.bottom-nav{position:fixed;inset:auto 0 0;z-index:5;display:flex;justify-content:center;gap:6px;padding:6px 12px calc(6px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);box-shadow:0 -4px 20px rgba(35,27,29,.06)}
+.bottom-nav[hidden]{display:none}
+.bottom-nav button{flex:1;max-width:180px;min-height:54px;padding:4px 8px;gap:3px;flex-direction:column;background:transparent;color:var(--muted);font-size:13px;font-weight:600;border-radius:12px}
+.bottom-nav button[aria-current=page]{background:#f5e9ed;color:var(--maroon);font-weight:750}
+.bottom-nav svg{width:23px;height:23px}
+.bottom-nav button:focus-visible,.screen a:focus-visible{outline:3px solid var(--maroon);outline-offset:2px}
+input[type=date]{font:inherit;padding:12px;border:2px solid var(--line);border-radius:12px;background:#fff;max-width:100%;min-width:0;width:100%;color:var(--ink);min-height:48px}
+.permit-form,.permit-list{display:flex;flex-direction:column;gap:12px}
+.permit-list .card{display:grid;gap:6px;overflow-wrap:anywhere}
+.permit-list .status{justify-self:start;padding:5px 9px;font-size:14px}
