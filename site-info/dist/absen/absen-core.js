@@ -19,6 +19,70 @@ export function createGpsWindow(now=Date.now){
  return {best,add(fix){fixes.push(fix);return best();}};
 }
 
+const cameraError=name=>Object.assign(new Error(name),{name});
+const stopTracks=stream=>stream?.getTracks().forEach(track=>track.stop());
+export function cameraFrameReady(video){
+ return Boolean(video&&video.videoWidth>0&&video.videoHeight>0&&video.readyState>=2&&!video.paused&&
+  video.srcObject?.getVideoTracks().some(track=>track.readyState==='live'&&!track.muted));
+}
+
+// Panggil sinkron dari klik pegawai di iOS. Jangan menunggu GPS atau server di sini:
+// Safari/PWA bisa kehilangan aktivasi pengguna selama await tersebut. Tidak semua browser
+// menyelesaikan getUserMedia/play, sehingga satu sesi punya batas waktu dan bisa dibatalkan.
+export function startFrontCamera(video,{mediaDevices=globalThis.navigator?.mediaDevices,simple=false,timeoutMs=15000,playbackWaitMs=2500,onPlaybackWait=()=>{}}={}){
+ let stream=null,stopped=false,settled=false,timer,poll,playbackTimer,resolveReady,rejectReady;
+ const ready=new Promise((resolve,reject)=>{resolveReady=resolve;rejectReady=reject;});
+ function clearTimers(){clearTimeout(timer);clearTimeout(playbackTimer);clearInterval(poll);}
+ function stop(error=cameraError('AbortError')){
+  if(stopped)return;
+  stopped=true;clearTimers();
+  if(stream&&video.srcObject===stream){video.pause();video.srcObject=null;}
+  stopTracks(stream);
+  if(!settled){settled=true;rejectReady(error);}
+ }
+ function check(){
+  if(stopped||settled||!cameraFrameReady(video))return;
+  settled=true;clearTimers();resolveReady();
+ }
+ function playbackWait(){if(!stopped&&!settled)onPlaybackWait();}
+ function play(){
+  if(!stream||stopped||settled)return;
+  // Bila autoplay diblokir, pertahankan stream yang sudah diizinkan. Pegawai bisa
+  // memutar video langsung lewat sentuhan kedua, tanpa meminta kamera ulang.
+  try{Promise.resolve(video.play()).catch(playbackWait);}catch{playbackWait();}
+ }
+ async function start(){
+  try{
+   if(!mediaDevices?.getUserMedia)throw cameraError('UnsupportedCameraError');
+   const front={facingMode:'user'};
+   // Resolusi bawaan pada iPhone lebih toleran; perangkat lain tetap memakai preferensi lama.
+   let acquired;
+   try{acquired=await mediaDevices.getUserMedia({video:simple?front:{...front,width:{ideal:960},height:{ideal:1280}},audio:false});}
+   catch(error){
+    if(stopped)return;
+    if(simple||!['OverconstrainedError','ConstraintNotSatisfiedError'].includes(error?.name))throw error;
+    acquired=await mediaDevices.getUserMedia({video:front,audio:false});
+   }
+   // Izin bisa diberikan setelah timeout, kembali, atau percobaan baru. Jangan bocorkan stream lama.
+   if(stopped){stopTracks(acquired);return;}
+   stream=acquired;
+   const track=stream.getVideoTracks()[0];
+   if(!track)throw cameraError('NotFoundError');
+   if(track.getSettings?.().facingMode==='environment')throw cameraError('FrontCameraError');
+   video.muted=true;video.defaultMuted=true;video.playsInline=true;video.autoplay=true;
+   video.srcObject=stream;
+   // Jangan bergantung pada resolusi promise play atau satu event video WebKit.
+   // Tombol foto baru aktif ketika frame benar-benar tersedia.
+   playbackTimer=setTimeout(playbackWait,playbackWaitMs);
+   play();
+   poll=setInterval(check,100);check();
+  }catch(error){if(!settled)stop(error);}
+ }
+ timer=setTimeout(()=>stop(cameraError('CameraTimeoutError')),timeoutMs);
+ start();
+ return {ready,stop:()=>stop(),resume:play};
+}
+
 const DB_NAME='sph-absen',STORE='device',KEY='current',PENDING='pending';
 function openStore(){
  return new Promise((resolve,reject)=>{
