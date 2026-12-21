@@ -1,4 +1,4 @@
-import {createGpsWindow,loadDevice,saveDevice,forgetDevice,loadPending,savePending,clearPending,persistStorage,newKeys,publicKeyOf,request,signedRequest,replacementProof,serverNow,syncClock,uuid,FormError} from './absen-core.js';
+import {createGpsWindow,cameraFrameReady,startFrontCamera,loadDevice,saveDevice,forgetDevice,loadPending,savePending,clearPending,persistStorage,newKeys,publicKeyOf,request,signedRequest,replacementProof,serverNow,syncClock,uuid,FormError} from './absen-core.js';
 
 // Halaman absen BP Besakih. Alur harian dibuat sesingkat mungkin untuk pegawai yang
 // belum terbiasa memakai HP: buka ikon → (pilih nama) → MASUK/PULANG → selfie.
@@ -13,6 +13,7 @@ const witaDateKey=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
 // Sama dengan kode penolakan urutan di lib/attendance-form.mjs.
 const orderRefusals=['ALREADY_CHECKED_IN','NOT_CHECKED_IN','ALREADY_CHECKED_OUT','CHECKOUT_EXPIRED'];
 const isIos=/iPhone|iPad|iPod/.test(navigator.userAgent);
+const needsCameraTap=isIos||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function say(text){live.textContent='';setTimeout(()=>{live.textContent=text;},30);}
 const backButton=document.querySelector('#back');
@@ -351,9 +352,13 @@ function historyScreen(){
 }
 
 /* ---------- Absen: kamera depan + lokasi ---------- */
+function stopSelfie(camera){
+ const session=camera.session;camera.session=null;
+ session?.stop();
+}
 function stopCapture(){
  const c=S.camera;if(!c)return;
- c.stream?.getTracks().forEach(t=>t.stop());
+ stopSelfie(c);
  if(c.watch!=null)navigator.geolocation.clearWatch(c.watch);
  S.camera=null;
 }
@@ -380,7 +385,7 @@ async function locateAttempt(){
  const attempt=S.attempt;if(!attempt)return;
  if(!navigator.geolocation){message('Lokasi tidak tersedia','HP ini tidak mendukung lokasi untuk absen.',{tone:'bad',back:home});return;}
  show('<section class="screen center"><h1>Memeriksa lokasi</h1><div class="spinner"></div><p class="lead" data-location>Mencari lokasi HP.</p></section>',true,home);
- const camera={stream:null,watch:null,gps:createGpsWindow(),denied:false};S.camera=camera;
+ const camera={session:null,watch:null,gps:createGpsWindow(),denied:false};S.camera=camera;
  const deadline=Date.now()+20000;
  camera.watch=navigator.geolocation.watchPosition(position=>{
   if(S.camera!==camera)return;
@@ -425,31 +430,65 @@ function captureFailure(error){
  failure(error,error.status===0||error.status===503?locateAttempt:null);
 }
 async function openSelfie(camera,kind){
+ stopSelfie(camera);
  show(`<section class="screen">
   <h1>Selfie untuk absen ${kindLabel[kind]}</h1>
-  <div class="camera"><video playsinline muted autoplay></video><p class="hint" data-location>${gpsLabel(camera.gps.best())}</p></div>
+  <div data-camera-start ${needsCameraTap?'':'hidden'}><button class="primary wide" data-action="start-camera">Nyalakan kamera</button></div>
+  <div class="camera"><video playsinline webkit-playsinline muted autoplay></video><p class="hint" data-location>${gpsLabel(camera.gps.best())}</p></div>
   <button class="capture" data-action="shoot" aria-label="Ambil foto" disabled></button>
-  <p class="center muted small" data-camera>Menyalakan kamera depan…</p>
+  <p class="center muted small" role="status" data-camera>${needsCameraTap?'Tekan Nyalakan kamera, lalu izinkan kamera jika diminta.':'Menyalakan kamera depan…'}</p>
  </section>`,true,home);
+ // Di iPhone, minta kamera dari sentuhan langsung sesudah pemeriksaan lokasi. Android tetap otomatis.
+ if(!needsCameraTap)await startSelfieCamera(camera);
+}
+function cameraFailureText(error){
+ switch(error?.name){
+  case 'NotAllowedError':case 'SecurityError':return 'Izin kamera belum diberikan. Izinkan Kamera untuk halaman absen di pengaturan Safari/browser, lalu coba lagi.';
+  case 'CameraTimeoutError':return 'Kamera belum siap setelah 15 detik. Izinkan kamera jika diminta, atau tutup aplikasi lain yang memakai kamera, lalu coba lagi.';
+  case 'NotFoundError':case 'FrontCameraError':return 'Kamera depan tidak ditemukan. Pastikan kamera selfie HP dapat digunakan.';
+  case 'UnsupportedCameraError':return 'Kamera tidak tersedia di browser ini. Buka halaman absen melalui browser yang mendukung kamera.';
+  default:return 'Kamera depan tidak dapat dinyalakan. Tutup aplikasi lain yang memakai kamera, lalu coba lagi.';
+ }
+}
+function showCameraRetry(text){
+ const cameraText=app.querySelector('[data-camera]'),retry=app.querySelector('[data-camera-start] button'),shoot=app.querySelector('[data-action=shoot]');
+ if(!cameraText||!retry||!shoot)return;
+ cameraText.textContent=text;shoot.disabled=true;
+ retry.parentElement.hidden=false;retry.disabled=false;retry.dataset.action='start-camera';retry.textContent='Coba nyalakan kamera lagi';
+}
+async function startSelfieCamera(camera){
+ if(!camera||S.camera!==camera||camera.session)return;
  const cameraText=app.querySelector('[data-camera]');
+ const video=app.querySelector('video'),retry=app.querySelector('[data-camera-start] button');
+ if(!cameraText||!video||!retry)return;
+ retry.parentElement.hidden=true;retry.disabled=true;
+ cameraText.textContent='Menyalakan kamera depan…';
+ // getUserMedia dipanggil sebelum await pertama agar aktivasi dari tombol iOS tetap berlaku.
+ const session=startFrontCamera(video,{simple:needsCameraTap,onPlaybackWait:()=>{
+  if(S.camera!==camera||camera.session!==session||!video.isConnected)return;
+  cameraText.textContent='Kamera sudah diizinkan, tetapi gambar belum tampil. Tekan Tampilkan kamera.';
+  retry.parentElement.hidden=false;retry.disabled=false;retry.dataset.action='resume-camera';retry.textContent='Tampilkan kamera';
+ }});camera.session=session;
  try{
-  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Kamera tidak tersedia di browser ini.');
-  camera.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:960},height:{ideal:1280}},audio:false});
-  if(S.camera!==camera){camera.stream.getTracks().forEach(t=>t.stop());return;}
-  const video=app.querySelector('video');video.srcObject=camera.stream;await video.play().catch(()=>{});
-  if(S.camera!==camera)return;
+  await session.ready;
+  if(S.camera!==camera||camera.session!==session||!video.isConnected){session.stop();return;}
+  if(document.hidden){stopSelfie(camera);showCameraRetry('Kamera dihentikan saat layar tidak aktif. Coba nyalakan lagi.');return;}
+  retry.parentElement.hidden=true;retry.disabled=true;
   cameraText.textContent='Lihat ke kamera, lalu tekan tombol bulat.';
   app.querySelector('[data-action=shoot]').disabled=false;
  }catch(error){
-  if(S.camera!==camera)return;
-  stopCapture();
-  message('Kamera belum bisa dipakai',error?.name==='NotAllowedError'?'Izin kamera ditolak. Buka pengaturan browser, izinkan Kamera untuk halaman ini, lalu coba lagi.':'Kamera depan tidak dapat dinyalakan. Tutup aplikasi lain yang memakai kamera, lalu coba lagi.',
-   {tone:'bad',back:home});
+  if(S.camera!==camera||camera.session!==session||!video.isConnected)return;
+  stopSelfie(camera);
+  showCameraRetry(cameraFailureText(error));
  }
 }
 async function shoot(){
  const camera=S.camera,attempt=S.attempt;
- const video=app.querySelector('video');if(!video?.videoWidth){const button=app.querySelector('[data-action=shoot]');if(button)button.disabled=false;return;}
+ const video=app.querySelector('video');
+ if(!camera||!attempt)return;
+ if(!cameraFrameReady(video)){
+  stopSelfie(camera);showCameraRetry('Gambar kamera belum siap. Coba nyalakan lagi.');return;
+ }
  const takenAt=Date.now();
  const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight)),canvas=document.createElement('canvas');
  canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);
@@ -460,8 +499,7 @@ async function shoot(){
  if(!blob){stopCapture();failure(new FormError('Foto belum bisa diambil. Coba lagi.'),()=>capture(attempt.kind,attempt.confirmed));return;}
  const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(r.error);r.readAsDataURL(blob);});
  if(S.camera!==camera||S.attempt!==attempt)return;
- camera.stream?.getTracks().forEach(t=>t.stop());
- camera.stream=null;
+ stopSelfie(camera);
  attempt.photo={data,at:takenAt};
  show(`<section class="screen">
   <h1>Periksa foto absen ${kindLabel[attempt.kind]}</h1>
@@ -539,6 +577,8 @@ app.addEventListener('click',async event=>{
   if(action==='history'){historyScreen();return;}
   if(action==='kind'){chooseKind(el.dataset.kind);return;}
   if(action==='kind-confirmed'){await capture(el.dataset.kind,true);return;}
+  if(action==='start-camera'){await startSelfieCamera(S.camera);return;}
+  if(action==='resume-camera'){S.camera?.session?.resume();return;}
   if(action==='shoot'){el.disabled=true;await shoot();return;}
   if(action==='submit-photo'){el.disabled=true;S.attempt.photoConfirmed=true;await submit();return;}
   if(action==='retake'){await retake();return;}
@@ -559,7 +599,12 @@ app.addEventListener('submit',async event=>{
 window.addEventListener('hashchange',()=>{const link=readFragment();if(link)registration(link);});
 document.addEventListener('visibilitychange',()=>{
  if(!document.hidden){refreshPersonHome({quiet:true});return;}
- if(S.camera?.stream&&!S.attempt?.photo){stopCapture();home();}
+ if(S.camera?.session&&app.querySelector('video')?.srcObject&&!S.attempt?.photo){stopCapture();home();}
 });
-window.addEventListener('pageshow',event=>{if(event.persisted)refreshPersonHome({quiet:true});});
+let captureInterrupted=false;
+window.addEventListener('pagehide',()=>{captureInterrupted=Boolean(S.camera&&!S.attempt?.photo);stopCapture();});
+window.addEventListener('pageshow',event=>{
+ if(event.persisted){if(captureInterrupted)home();else refreshPersonHome({quiet:true});}
+ captureInterrupted=false;
+});
 start().catch(error=>failure(error,()=>start()));
