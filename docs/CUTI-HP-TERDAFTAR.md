@@ -11,8 +11,8 @@ Menu Cuti pada `/absen/` kini menggunakan HP pribadi yang sudah terdaftar, tanpa
 Catatan ini menggantikan versi cache dan SHA paket attendance-form pada dokumentasi rilis PR sebelumnya. Portal-api PR tidak dibangun ulang oleh penambahan Cuti HP; pengujian memakai handler cuti dari paket portal-api yang sudah ada.
 
 1. Terapkan migrasi `20261221120000_attendance_permit_requests.sql` serta `20261222100000_leave_attendance_device.sql` sebelum deploy.
-2. Deploy `attendance-form` SHA-256 `43e4d8089977c01da1b0c7ade3502a7670d48cd31ad2c3061f5f2de5d05b6fa8`.
-3. Deploy paket `portal-api` PR #67, SHA-256 `dc69fd8f1d5b50a36dea2d0b0ce76cedf37bbfb280b298f98b8999536b6f5535` (modul Absensinya dibangkitkan ulang 22 Desember 2026, lihat `docs/ABSENSI.md`).
+2. Deploy `attendance-form` SHA-256 `15a01e76d76d18a5fb23037a0b5938e0d69daf0e552f4cc10e63cec9491536d6`.
+3. Deploy paket `portal-api` PR #67 yang sudah ada, SHA-256 `2f2c4da1856fda5f07a970ef8d1c630ffa295a733f45e689bf13d90f9221990c`.
 4. Deploy Pages, cache `/absen/` `sph-absen-v1.9.0`. Tidak perlu mendaftarkan ulang perangkat.
 
 Rollback menggunakan paket API dan Pages sebelumnya; pertahankan migrasi aditif dan riwayat pengajuan, jangan menghapus data cuti. Uji HP fisik dan produksi secara terkendali sebelum rilis. Aplikasi lokal SQLite hanya mendukung mock UI Cuti HP, karena backend Cuti berjalan di cloud.

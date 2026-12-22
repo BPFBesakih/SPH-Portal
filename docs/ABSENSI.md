@@ -179,16 +179,6 @@ Tanpa migrasi dan tanpa mengubah data. Hanya portal (Hari ini, Absen saya, rinci
 3. Merge PR: bundel `/app/` `portal-db74b2bf9d3a.js` + `portal-17362bdcfe12.css`. Bila Pages lebih dulu dari `portal-api`, portal hanya belum menampilkan keterangan shift perkiraan.
 4. Uji di portal: buka rincian rekap petugas Kunjungan, Parkir, atau Shuttle yang sudah absen pulang; di kolom Masuk tampil *Perkiraan: …* dan keterangan terlambat, di kolom Pulang *Kurang … dari … jam* atau *Jam kerja cukup*. Ekspor Excel punya kolom baru *Shift perkiraan* dan *Kurang jam (menit)* (Rincian harian) serta *Hari kurang jam* dan *Menit kurang jam* (Ringkasan).
 
-### Acuan jam reguler untuk Staf Pelayanan Internal (PR #67)
-
-Tanpa migrasi dan tanpa mengubah data. Status dihitung setiap kali Rekap dibuka, jadi penilaian tanggal yang sudah lewat ikut diperbaiki begitu `portal-api` tayang.
-
-1. `portal-api`: snapshot dasar `2f2c4da1856fda5f07a970ef8d1c630ffa295a733f45e689bf13d90f9221990c` (paket PR #67 sebelumnya) → `dc69fd8f1d5b50a36dea2d0b0ce76cedf37bbfb280b298f98b8999536b6f5535`. Bila SHA-256 versi aktif berbeda, tambal ulang seperti langkah di atas.
-2. Edge `attendance-form` → `43e4d8089977c01da1b0c7ade3502a7670d48cd31ad2c3061f5f2de5d05b6fa8`. Berkasnya berubah karena ikut membundel `attendance-schedule.mjs`; perilaku HP sama.
-3. Uji di portal: **Absensi → Acuan Shift** untuk Staf Pelayanan Internal menampilkan empat kode, dan rincian rekap staf yang masuk 08.00 pulang 16.00 menampilkan *Perkiraan: Sekretariat Senin-Jumat* tanpa keterangan terlambat.
-
-Rollback: kembalikan `portal-api` ke versi aktif sebelumnya.
-
 ## Riwayat pemasangan awal Tahap 1 (November 2026)
 
 Urutan mengikuti kebiasaan proyek: migrasi → Edge Function → aset Pages → pemeriksaan produksi. Pengaman rilis membuat urutan Pages dan server aman bila tertukar: menu Absensi baru tampil setelah `portal-api` menjawab `attendance/overview`.
@@ -265,7 +255,7 @@ Di **Absensi → Acuan Shift**, pilih posisi untuk melihat kode, jam masuk dan p
 
 | Posisi | Kode acuan |
 |---|---|
-| Staf Pelayanan Internal Sekretariat (`BPB_S_P056`) | `50001` (07.00–15.00 WITA), `50002` (10.00–18.00 WITA), serta jam reguler Sekretariat `10000` (08.00–16.00 WITA) dan `10001` (08.00–13.00 WITA) |
+| Staf Pelayanan Internal Sekretariat (`BPB_S_P056`) | `50001` (07.00–15.00 WITA), `50002` (10.00–18.00 WITA) |
 | Koordinator dan staf Pelayanan Shuttle | `20001`–`20004` |
 | Koordinator dan staf Pelayanan Parkir | `21001`–`21003` |
 | Koordinator dan staf Informasi & Penjualan Tiket, Administrasi Layanan Kunjungan, serta Review & Keluhan Pelanggan | `22001`–`22004` |
@@ -292,7 +282,6 @@ Keputusan pemilik 2 Desember 2026. Penugasan harian belum ada, jadi untuk pegawa
 - Tanpa jam pulang, shift tidak diperkirakan dan tidak ada keterangan. Begitu atasan mencatat jam pulang, keterangan muncul.
 - Akibat yang diterima pemilik: pegawai yang terlambat lalu pulang lebih lambat terbaca sebagai shift berikutnya. Contoh Kunjungan masuk 09.30: pulang 15.00 → *Ops. Kunjungan Shift 1*, terlambat 2 jam 30 menit dan kurang 2 jam 30 menit; pulang 18.00 → *Ops. Kunjungan Shift 2*, tanpa keterangan.
 - Pegawai berjadwal tetap (Sekretariat) tidak berubah: tetap dinilai dari jam masuk 08.00, tanpa kurang jam.
-- **Staf Pelayanan Internal** (22 Desember 2026): jam reguler Sekretariat `10000` dan `10001` ikut menjadi calon shift perkiraan, di samping `50001` dan `50002`. Sebelumnya masuk 08.00 pulang 16.00 dibaca sebagai shift 07.00–15.00, sehingga terbaca terlambat 60 menit. Nama shift mengikuti master (*Sekretariat Senin-Jumat*, *Sekretariat Sabtu*), juga bila staf bekerja pada hari lain. Kalender libur unit tetap tidak berlaku untuk staf ini.
 - Keterangan hanya di portal (Hari ini, Absen saya, rincian rekap, ekspor). Bukti MASUK dan riwayat di HP tidak menampilkannya, karena jam pulang belum ada saat absen masuk.
 
 ## Penyimpangan dari PRD / belum di tahap 1

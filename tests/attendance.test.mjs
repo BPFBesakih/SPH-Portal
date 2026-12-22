@@ -885,10 +885,10 @@ test('keterangan telat mengikuti batas WITA, jam masuk efektif dan jadwal pada t
  assert.equal(await status(),null);
  run(f.db,'DELETE FROM attendance_schedule_holidays WHERE work_date=?',day);
  run(f.db,"UPDATE positions SET code='BPB_S_P056' WHERE id=?",f.positions.staff.id);
- // Posisi beracuan shift: jadwal tetap tidak berlaku, shift diperkirakan dari jam pulang 16.00.
- // Jam reguler Sekretariat (10000) ikut menjadi acuan staf ini. Jam masuk efektif 08.15.59.
- assert.deepEqual(await status(),{late:false,minutes:0,start_time:'08:00',late_time:'08:16',estimated:true,
-  shift_code:'10000',shift_name:'Sekretariat Senin-Jumat',end_time:'16:00',end_day_offset:0,
+ // Posisi beracuan shift: jadwal tetap tidak berlaku, shift diperkirakan dari jam pulang 16.00
+ // (50001 07.00–15.00 lebih dekat daripada 50002 10.00–18.00). Jam masuk efektif 08.15.59.
+ assert.deepEqual(await status(),{late:true,minutes:75,start_time:'07:00',late_time:'07:16',estimated:true,
+  shift_code:'50001',shift_name:'Sekretariat Umum Shift 1',end_time:'15:00',end_day_offset:0,
   target_minutes:480,worked_minutes:465,short_minutes:15});
 });
 test('shift perkiraan dari jam pulang untuk pegawai beracuan shift (keputusan 2 Des 2026)',t=>{
@@ -989,7 +989,7 @@ test('DB lokal lama ikut terkoreksi saat skema dipasang ulang',t=>{
  assert.deepEqual(all(db,"SELECT code,name,end_time,late_time FROM attendance_schedule_shifts WHERE code IN('21001','61001') ORDER BY code").map(row=>({...row})),
   [{code:'21001',name:'Ops. Parkir Shift 1',end_time:'15:00',late_time:'07:16'},{code:'61001',name:'Kebersihan Parahyangan',end_time:'16:00',late_time:'08:16'}]);
 });
-test('Pelayanan Internal: kepala urusan dan koordinator mengikuti kalender Sekretariat, staf mendapat acuan shift Umum dan jam reguler',async t=>{
+test('Pelayanan Internal: kepala urusan dan koordinator mengikuti kalender Sekretariat, staf mendapat dua acuan shift',async t=>{
  const f=fixture(t),day='2026-11-24',galungan='2027-01-12';
  run(f.db,'INSERT INTO attendance_schedule_units VALUES (?,?)',f.units.office.id,day);
  run(f.db,"INSERT INTO attendance_schedule_weekdays VALUES (?,2,'10000')",f.units.office.id);
@@ -1008,19 +1008,8 @@ test('Pelayanan Internal: kepala urusan dan koordinator mengikuti kalender Sekre
  const options=await f.route(f.users.manager,'shift-options');
  assert.deepEqual(options.positions.map(position=>position.code),['BPB_S_P056']);
  assert.deepEqual(options.positions[0].shifts.map(shift=>[shift.code,shift.start_time,shift.end_time]),[
-  ['10000','08:00','16:00'],['10001','08:00','13:00'],['50001','07:00','15:00'],['50002','10:00','18:00']
+  ['50001','07:00','15:00'],['50002','10:00','18:00']
  ]);
- // Kalender unit tidak berlaku untuk staf shift, jadi pada hari libur unit pun shiftnya diperkirakan dari jam pulang.
- const calendar=loadFixedSchedules(f.db,day,galungan),at=(date,clock)=>new Date(wita(date,clock)).toISOString();
- const timing=(date,inClock,outClock)=>{const x=arrivalTiming(calendar,shiftWorker.id,date,at(date,inClock),at(date,outClock));return [x.shift_code,x.late,x.minutes,x.short_minutes];};
- assert.deepEqual(timing(day,'08:04','16:02'),['10000',false,0,2]);
- assert.deepEqual(timing(galungan,'08:04','16:02'),['10000',false,0,2]);
- assert.deepEqual(timing(day,'08:20','16:07'),['10000',true,20,13],'terlambat sungguhan tetap terbaca');
- assert.deepEqual(timing(day,'07:58','13:09'),['10001',false,0,0]);
- assert.deepEqual(timing(day,'07:01','12:05'),['10001',false,0,0],'setengah hari 07.00–12.00 cukup 5 jam');
- assert.deepEqual(timing(day,'06:59','15:01'),['50001',false,0,0]);
- assert.deepEqual(timing(day,'07:20','15:00'),['50001',true,20,20]);
- assert.deepEqual(timing(day,'09:55','18:02'),['50002',false,0,0]);
 });
 test('outside access is explicit per employee, applies to both directions, and can be revoked',async t=>{
  // HP atasan langsung: izin mengikuti pegawai yang diabsenkan, bukan pemilik HP.

@@ -13,7 +13,7 @@ export const shiftFields = `s.code, s.name,
   substr(CAST(s.late_time AS TEXT),1,5) AS late_time, s.end_day_offset`;
 const positionShiftGroups = [{
   positions: ['BPB_S_P056'],
-  shifts: ['50001', '50002', '10000', '10001']
+  shifts: ['50001', '50002']
 }, {
   positions: ['BPB_OP_P044', 'BPB_OP_P069'],
   shifts: ['20001', '20002', '20003', '20004']

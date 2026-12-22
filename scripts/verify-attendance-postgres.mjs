@@ -395,7 +395,7 @@ try{
     const ops=await insert(db,'org_units',{code:'ABS-OPS',name:'Operasional Uji'});
     const security=await insert(db,'org_units',{code:'ABS-SEC',name:'Keamanan Uji'});
     const groups=[
-      [sekretariat,['BPB_S_P056'],['10000','10001','50001','50002']],
+      [sekretariat,['BPB_S_P056'],['50001','50002']],
       [ops,['BPB_OP_P044','BPB_OP_P069'],['20001','20002','20003','20004']],
       [ops,['BPB_OP_P045','BPB_OP_P070'],['21001','21002','21003']],
       [ops,['BPB_OP_P041','BPB_OP_P042','BPB_OP_P043','BPB_OP_P066','BPB_OP_P067','BPB_OP_P068'],['22001','22002','22003','22004']],
