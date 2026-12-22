@@ -68,6 +68,13 @@ for(const [label,handler] of [['source',leaveRoutes],...['portal-api','attendanc
 test('phone, portal and old form show the reason sent by the server',()=>{
  for(const file of ['public/absen/absen.js','public/leaves.js','public/leave-form.js'])assert.match(read(file),/esc\((?:data|ctx)\.request_block_reason\|\|/,file);
 });
+test('the /cuti/ form locks its link in a way that still lets a phone cancellation check it',()=>{
+ // FOR UPDATE di sini saling mengunci dengan pembatalan dari HP untuk cuti yang dulu dikirim lewat tautan itu.
+ for(const file of ['supabase/functions/_shared/portal/leave-form.mjs','supabase/deploy/leave-form/index.ts']){
+  const locks=[...read(file).matchAll(/FROM (leave_form_links|leave_shared_form_links) WHERE token_hash=\$1 [^'"]*(FOR [A-Z ]+)/g)].map(m=>m.slice(1));
+  assert.deepEqual(locks,[['leave_form_links','FOR SHARE'],['leave_shared_form_links','FOR SHARE']],file);
+ }
+});
 test('device cannot cancel for a different identity or forge a request id',async()=>{
  const db={query:async()=>[{id:'phone',owner_employee_id:'owner'}]},identity={deviceId:'phone',employeeId:'other'};
  await assert.rejects(()=>deviceLeave(db,'leave-cancel',{request_id:input.client_key},identity),e=>e.status===403);

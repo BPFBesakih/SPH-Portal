@@ -504,9 +504,9 @@ async function publicLeaveForm(db, action, body, requestId) {
   assert(["context", "preview", "submit"].includes(action), "Alamat tidak ditemukan.", 404);
   assert(typeof body.token === "string" && /^[a-f0-9]{64}$/.test(body.token), "Tautan tidak aktif. Minta tautan formulir kepada SDM.", 404);
   const hash = await formDigest(body.token);
-  let [link] = await db.query("SELECT id,employee_id,expires_at::text expires_at FROM leave_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE", [hash]);
+  let [link] = await db.query("SELECT id,employee_id,expires_at::text expires_at FROM leave_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR SHARE", [hash]);
   if (!link) {
-    [link] = await db.query("SELECT id,expires_at::text expires_at FROM leave_shared_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE", [hash]);
+    [link] = await db.query("SELECT id,expires_at::text expires_at FROM leave_shared_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR SHARE", [hash]);
     if (link) link.shared = true;
   }
   assert(link, "Tautan tidak aktif atau kedaluwarsa. Minta tautan baru kepada SDM.", 404);

@@ -195,7 +195,7 @@ Belum dirilis. Urutan ini berlaku untuk seluruh isi PR dan menggantikan SHA sert
    3. `20261222110000_personal_notifications.sql`. Bila berkas ini sudah pernah dijalankan dari revisi sebelum pengaman notifikasi (22 Desember 2026), jangan diulang: jalankan enam fungsinya saja (`personal_notice` dan lima `notify_…`) dengan `CREATE OR REPLACE FUNCTION`.
 3. Edge `attendance-form` → `a934f53fae6091b9b812b9130467095053ee1486a252af3aa3ef6e74a5022e25`.
 4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `de44d78f943de0b75e12cab5a635e9b1e427198da735fbc8805f6f34c1a6bbda`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
-   - Edge `leave-form` (formulir lama `/cuti/`) → `19b653dc61bb99aad0f9ad417f873e7f138c3ec23fdb586dd3bb825d962ba78e`. Wajib diperbarui bersama dua paket lainnya.
+   - Edge `leave-form` (formulir lama `/cuti/`) → `41ecb9509ea0a96d320dc7a07aad7ff39de909267a1f1573f96fcc22162af5ea`. Wajib diperbarui bersama dua paket lainnya.
 5. Merge PR: cache `/absen/` `sph-absen-v1.12.0`, bundel `/app/` `portal-07dec06e1c41.js` + `portal-13fe0b31c8bb.css`. HP tidak perlu didaftarkan ulang.
 6. Notifikasi ke layar HP memerlukan kunci VAPID dan jadwal, lihat NOTIFIKASI-HP.md. Tanpa langkah ini lonceng di aplikasi tetap berjalan.
 7. Uji dengan HP pegawai dan HP atasan, satu Android dan satu iPhone:
