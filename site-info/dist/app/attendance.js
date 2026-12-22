@@ -3,6 +3,7 @@ import {esc,icon,toast,dialog,formDialog,localToday,formatDate,formatTime,number
 import {createXlsx} from './xlsx-export.js';
 import {encodeQR} from './vendor/qr.js';
 import {employeePickerField,setupEmployeePicker} from './employee-picker.js';
+import {createSummaryResource} from './summary-resource.js';
 
 // Menu Absensi (menu bersama, seperti Cuti). Isi halaman mengikuti cakupan akun:
 // pegawai melihat absennya sendiri, atasan melihat bawahannya, Pengelola Absensi
@@ -73,7 +74,7 @@ function dispose(map){if(!map)return;try{map.stop();map.remove();}catch{}}
 export async function loadAttendancePage(){
  if(A.owner!==state.me){Object.assign(A,{owner:state.me,tab:null,unit:'',query:'',from:null,to:null,reviewFrom:null,reviewTo:null,schedule:null,scheduleDate:null,shiftPositions:[],referencePosition:'',sessionTokens:new Map()});}
  stopPolling();dispose(A.map);A.map=null;
- A.overview=await api('attendance/overview');
+ A.overview=await api('attendance/overview');state.permitApprovals=A.overview.permit_approvals===true;
  const list=tabs(),requested=new URLSearchParams(location.hash.split('?')[1]||'').get('tab');
  A.tab=list.some(([key])=>key===requested)?requested:(list[0]?.[0]||null);
  A.from=A.from||monthStart();A.to=A.to||localToday();
@@ -87,7 +88,7 @@ async function loadTab(){
  if(A.tab==='recap')A.recap=await api(`attendance/recap?from=${A.from}&to=${A.to}${unit}`);
  if(A.tab==='schedule')A.schedule=await api(`attendance/schedule?date=${encodeURIComponent(A.scheduleDate)}`);
  if(A.tab==='shift-options')A.shiftPositions=(await api('attendance/shift-options')).positions;
- if(A.tab==='permits')A.permits=await api('attendance/permits');
+ if(A.tab==='permits'){A.permits=await api('attendance/permits');setPermitsPending(A.permits);}
  if(A.tab==='review')A.review=await api(`attendance/review?from=${A.reviewFrom}&to=${A.reviewTo}&status=${A.reviewStatus}`);
  if(A.tab==='devices')A.devices=await api('attendance/devices');
  if(A.tab==='points')A.points=await api('attendance/points');
@@ -600,7 +601,7 @@ export function bindAttendancePage(){
   finally{el.disabled=false;}
  });
 }
-export function resetAttendance(){stopPolling();dispose(A.map);A.map=null;A.owner=null;A.sessionTokens=new Map();probe=null;state.attendanceReady=undefined;}
+export function resetAttendance(){stopPolling();dispose(A.map);A.map=null;A.owner=null;A.sessionTokens=new Map();probe=null;state.attendanceReady=undefined;permitSummary.reset();state.permitApprovals=false;state.permitsPending=0;}
 
 // Pengaman rilis: menu Absensi hanya tampil bila server sudah memiliki rute absensi
 // (migrasi + tambalan portal-api). Sebelum itu rute menjawab 404 dan menu disembunyikan.
@@ -613,8 +614,15 @@ export function probeAttendance(){
   const session=state.me;
   // Hanya 404 yang berarti server belum memasang Absensi. Galat sementara (jaringan, 5xx,
   // sesi sibuk) tidak disimpan, jadi pemeriksaan diulang saat pengguna berpindah halaman.
-  probe=api('attendance/overview',{background:true}).then(()=>true,error=>error?.status===404?false:undefined)
+  probe=api('attendance/overview',{background:true}).then(overview=>{if(state.me===session)state.permitApprovals=overview.permit_approvals===true;return true;},error=>error?.status===404?false:undefined)
    .then(ready=>{if(state.me===session)state.attendanceReady=ready;probe=null;return ready===true;});
  }
  return probe;
 }
+
+// Lonceng portal: izin bawahan langsung yang menunggu keputusan akun ini. Hanya atasan yang memuatnya.
+function setPermitsPending(value){state.permitsPending=value.items.length;document.dispatchEvent(new Event('badges-changed'));}
+const permitSummary=createSummaryResource('attendance/permits',setPermitsPending);
+export const loadPermitNotices=options=>state.permitApprovals?permitSummary.load(options):Promise.resolve(null);
+export const invalidatePermitNotices=()=>permitSummary.invalidate();
+export const permitNotices=()=>state.permitApprovals&&state.permitsPending?[{route:'attendance?tab=permits',count:state.permitsPending,title:'Izin menunggu persetujuan Anda',note:'Izin satu hari dari bawahan langsung',ico:'check'}]:[];

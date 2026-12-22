@@ -9,7 +9,7 @@ import {showTrainingCalendarEvent} from './training-calendar.js';
 import {handleFormAction} from './forms.js';
 import {bindBriefings,handleBriefingAction} from './briefings.js';
 import {bindLeavesPage,handleLeaveAction,resetLeaves} from './leaves.js';
-import {bindAttendancePage,resetAttendance,attendanceEligible,probeAttendance} from './attendance.js';
+import {bindAttendancePage,resetAttendance,attendanceEligible,probeAttendance,loadPermitNotices,invalidatePermitNotices,permitNotices} from './attendance.js';
 import {bindArchivesPage,resetArchives,archivesEligible,archivesReadyFor,archivesAllowed,loadArchiveSummary,archiveNotices,archiveNav,archiveRoutes,refreshArchivesForRoute} from './archives.js';
 import {loadLeaveNotifications,invalidateLeaveNotifications,resetLeaveNotifications,leaveNoticeCount,leaveNoticeKeys,leaveNotices} from './leave-notifications.js';
 import {openCoachingShareLink} from './coaching-link-management.js';
@@ -86,7 +86,9 @@ function refreshBackgroundSummaries(route){
   if(route!=='announcements'){loadAnnouncementSummary({background:true}).then(update).catch(()=>{});loadBirthdays({background:true}).then(update).catch(()=>{});}
   if(needsPurchasingOverview())loadPurchasingOverview({background:true}).then(update).catch(()=>{});
   loadLeaveNotifications({background:true}).then(update).catch(()=>{});
-  if(state.attendanceReady===undefined&&attendanceEligible())probeAttendance().then(ready=>{if(ready)update();}).catch(()=>{});
+  const permits=()=>loadPermitNotices({background:true}).then(update).catch(()=>{});
+  if(state.attendanceReady)permits();
+  else if(state.attendanceReady===undefined&&attendanceEligible())probeAttendance().then(ready=>{if(ready){update();permits();}}).catch(()=>{});
   if(!archiveRoutes.includes(route)&&archivesEligible())loadArchiveSummary({background:true}).then(changed=>{if(changed)update();}).catch(()=>{});
 }
 function navigate(){return navigation.run(async isCurrent=>{
@@ -125,17 +127,27 @@ function navigate(){return navigation.run(async isCurrent=>{
 });}
 // Lonceng: jumlah informasi belum dibaca + tindakan Pengadaan yang menunggu akun ini.
 function bellItems(){
-  const items=[...(hasModule('purchasing')?purchasingNotices():[]),...leaveNotices(),...archiveNotices()];const unread=unreadAnnouncementCount();
+  const items=[...(hasModule('purchasing')?purchasingNotices():[]),...leaveNotices(),...permitNotices(),...archiveNotices()];const unread=unreadAnnouncementCount();
   if(unread)items.push({route:'announcements',count:unread,title:'Informasi internal belum dibaca',note:'Pengumuman yang masih berlaku',ico:'bell'});
   items.push(...birthdayNotices());
   return items;
 }
-function syncBell(){const total=bellItems().reduce((n,i)=>n+i.count,0);document.querySelectorAll('[data-bell-count]').forEach(el=>{el.textContent=total>99?'99+':total;el.hidden=!total;});}
+const bellList=items=>items.length?items.map(i=>`<a class="bell-item" href="#${i.route}">${icon(i.ico)}<span><strong>${esc(i.title)}</strong><small>${esc(i.note)}</small></span><span class="badge-count">${i.count}</span></a>`).join(''):'<p class="bell-empty">Tidak ada notifikasi baru.</p>';
+let bellMarkup='';
+function syncBell(){
+  const items=bellItems(),total=items.reduce((n,i)=>n+i.count,0);
+  document.querySelectorAll('[data-bell-count]').forEach(el=>{el.textContent=total>99?'99+':total;el.hidden=!total;});
+  // Panel yang sudah terbuka (misalnya otomatis karena cuti) ikut memuat data yang datang belakangan.
+  const list=document.querySelector('[data-bell-items]'),html=bellList(items);if(!list||html===bellMarkup)return;
+  const focused=list.contains(document.activeElement)&&document.activeElement.hash;
+  list.innerHTML=bellMarkup=html;
+  if(focused)([...list.querySelectorAll('a')].find(link=>link.hash===focused)||document.querySelector('[data-bell-close]')).focus();
+}
 function closeBell(){document.querySelector('.bell-panel')?.remove();document.querySelector('[data-action=notifications]')?.setAttribute('aria-expanded','false');}
 function openBell(){
   closeBell();const bell=document.querySelector('[data-action=notifications]');if(!bell)return;
   const items=bellItems(),panel=document.createElement('div');panel.className='bell-panel';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Notifikasi');
-  panel.innerHTML=`<header><strong>Notifikasi</strong><button type="button" class="icon-button" data-bell-close aria-label="Tutup notifikasi">${icon('close')}</button></header>${items.length?items.map(i=>`<a class="bell-item" href="#${i.route}">${icon(i.ico)}<span><strong>${esc(i.title)}</strong><small>${esc(i.note)}</small></span><span class="badge-count">${i.count}</span></a>`).join(''):'<p class="bell-empty">Tidak ada notifikasi baru.</p>'}<a class="bell-footer" href="#announcements">Buka Informasi Internal ${icon('arrow')}</a>`;
+  panel.innerHTML=`<header><strong>Notifikasi</strong><button type="button" class="icon-button" data-bell-close aria-label="Tutup notifikasi">${icon('close')}</button></header><div data-bell-items>${bellMarkup=bellList(items)}</div><a class="bell-footer" href="#announcements">Buka Informasi Internal ${icon('arrow')}</a>`;
   document.body.append(panel);const r=bell.getBoundingClientRect();panel.style.top=`${Math.round(r.bottom+8)}px`;panel.style.right=`${Math.min(Math.max(12,Math.round(window.innerWidth-r.right)),Math.max(12,window.innerWidth-panel.getBoundingClientRect().width-12))}px`;
   bell.setAttribute('aria-expanded','true');panel.querySelector('a,button')?.focus();
 }
@@ -157,11 +169,16 @@ function remindOnce(){
 }
 document.addEventListener('badges-changed',syncBell);
 document.addEventListener('leave-notices-changed',()=>{document.querySelectorAll('[data-leave-count]').forEach(el=>{el.textContent=leaveNoticeCount();el.hidden=!leaveNoticeCount();});syncBell();remindOnce();});
-function pollLeaveNotifications(force=false){if(state.me&&!state.me.user.must_change_password&&!document.hidden)loadLeaveNotifications({background:true,force:force===true}).catch(()=>{});}
-setInterval(pollLeaveNotifications,30000);
-window.addEventListener('focus',()=>pollLeaveNotifications(true));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollLeaveNotifications(true);});
-document.addEventListener('click',e=>{const panel=document.querySelector('.bell-panel');if(!panel)return;const link=e.target.closest('.bell-panel a');if(link?.hash==='#leaves?tab=approvals'&&location.hash===link.hash)document.dispatchEvent(new Event('refresh-app'));if(e.target.closest('[data-bell-close]')||link||(!e.target.closest('.bell-panel')&&!e.target.closest('[data-action=notifications]')))closeBell();});
+// Cuti dan izin yang menunggu keputusan akun ini diperiksa berkala supaya lonceng tidak tertinggal.
+function pollApprovals(force=false){
+  if(!state.me||state.me.user.must_change_password||document.hidden)return;
+  const options={background:true,force:force===true};
+  loadLeaveNotifications(options).catch(()=>{});loadPermitNotices(options).catch(()=>{});
+}
+setInterval(pollApprovals,30000);
+window.addEventListener('focus',()=>pollApprovals(true));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollApprovals(true);});
+document.addEventListener('click',e=>{const panel=document.querySelector('.bell-panel');if(!panel)return;const link=e.target.closest('.bell-panel a');if(['#leaves?tab=approvals','#attendance?tab=permits'].includes(link?.hash)&&location.hash===link.hash)document.dispatchEvent(new Event('refresh-app'));if(e.target.closest('[data-bell-close]')||link||(!e.target.closest('.bell-panel')&&!e.target.closest('[data-action=notifications]')))closeBell();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.querySelector('.bell-panel')){closeBell();document.querySelector('[data-action=notifications]')?.focus();}});
 window.addEventListener('resize',closeBell);
 function bindPage(){
@@ -255,7 +272,7 @@ document.addEventListener('click',async event=>{
     const original=el.disabled;el.disabled=true;try{await handleFormAction(action,el);}finally{el.disabled=original;}
   }catch(err){toast(err.message,true);}
 });
-document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidateBirthdays();invalidatePurchasingOverview();invalidateLeaveNotifications();pollLeaveNotifications();});
+document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidateBirthdays();invalidatePurchasingOverview();invalidateLeaveNotifications();invalidatePermitNotices();pollApprovals();});
 document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidateBirthdays();invalidatePurchasingOverview();navigate();});
 document.addEventListener('session-ended',event=>{
   const {account,again}=event.detail||{};

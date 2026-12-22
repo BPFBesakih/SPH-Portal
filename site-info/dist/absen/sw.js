@@ -2,7 +2,7 @@
    Hanya menyimpan tampilan halaman (app shell) supaya cepat dibuka. Balasan /api/
    TIDAK PERNAH disimpan. Jaringan didahulukan supaya versi baru langsung terpakai.
    Naikkan CACHE setiap ada perubahan berkas. */
-const CACHE='sph-absen-v1.10.0';
+const CACHE='sph-absen-v1.11.0';
 const SHELL=['./','./index.html','./absen.css','./absen.js','./absen-core.js','./absen-birthday.js','./absen-notifications.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/icon-maskable-512.png'];
 self.addEventListener('install',event=>{
  event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL.map(url=>new Request(url,{cache:'reload'})))).then(()=>self.skipWaiting()));
@@ -32,7 +32,8 @@ self.addEventListener('notificationclick',event=>{
   const scope=new URL(self.registration.scope);
   const clients=await self.clients.matchAll({type:'window'});
   const client=clients.find(c=>new URL(c.url).origin===scope.origin&&new URL(c.url).pathname.startsWith(scope.pathname));
-  if(client){await client.focus();client.postMessage({type:'open-inbox'});}
+  // Pesannya tetap dikirim walau browser menolak memindahkan fokus.
+  if(client){await client.focus().catch(()=>{});client.postMessage({type:'open-inbox'});}
   else await self.clients.openWindow(new URL('./#notifikasi',scope).href);
  })());
 });

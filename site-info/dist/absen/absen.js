@@ -231,7 +231,7 @@ async function home(){
  if(!S.person&&d.owner)S.person=d.owner;
  if(!S.person){inactive('REVOKED');return;}
  updateBell(S.context.unread);
- if(openInboxOnHome){openInboxOnHome=false;history.replaceState(null,'',location.pathname);await inbox(true);return;}
+ if(await openRequestedInbox())return;
  await personHome();
 }
 // Grup "team" berisi bawahan yang boleh diabsenkan dari HP ini.
@@ -240,11 +240,12 @@ const teamHeading=()=>S.context?.indirect_reports?'Bawahan langsung dan tidak la
 const teamAction=()=>S.context?.indirect_reports?'Absen untuk bawahan':'Absen untuk bawahan langsung';
 const choices=()=>{const d=S.context?.device;return [...(d?.owner?[d.owner]:[]),...team()];};
 async function personHome(refreshScreen=null,quiet=false){
- const d=S.context.device;
+ // Bila layar asalnya sudah diganti (misalnya pemberitahuan diketuk), balasan yang terlambat diabaikan.
+ const d=S.context.device,from=refreshScreen||app.firstElementChild,replaced=()=>Boolean(from&&!from.isConnected);
  let status;
  try{status=await signedRequest(S.device,'person',{employee_id:S.person.id});}
  catch(error){
-  if(refreshScreen&&!refreshScreen.isConnected)return;
+  if(replaced())return;
   const code=error.details?.code;
   if(error.status===404){S.person=null;await home();return;}
   if(error.status===403&&code==='NOT_DIRECT_SUPERVISOR'){notAllowed(error);return;}
@@ -256,7 +257,7 @@ async function personHome(refreshScreen=null,quiet=false){
   if(quiet&&refreshScreen&&transient){staleStatus(refreshScreen,error);return;}
   failure(error,personHome);return;
  }
- if(refreshScreen&&!refreshScreen.isConnected)return;
+ if(replaced()||!refreshScreen&&await openRequestedInbox())return;
  S.status=status;
  const p=S.status.employee,suggested=S.status.suggested,open=S.status.open_since,today=S.status.state;
  // Jam hanya dikirim server untuk pemilik HP di HP-nya sendiri; bawahan yang diabsenkan atasan melihat keadaannya saja.
@@ -372,6 +373,7 @@ async function cutiScreen(receipt=''){
  let data;
  try{data=await signedRequest(S.device,'leave-context',{});}
  catch(error){message('Cuti belum dapat dimuat',error instanceof FormError?error.message:'Periksa koneksi dan coba lagi.',{tone:'warn',back:home,actions:'<button class="primary" data-action="leave-retry">Coba lagi</button>'});return;}
+ if(!receipt&&await openRequestedInbox())return;
  leaveTypes=data.leave_types;
  const today=data.today;
  show(`<section class="screen">
@@ -397,6 +399,7 @@ async function cutiScreen(receipt=''){
   <div class="permit-list">${data.items.map(item=>`<div class="card"><strong>${esc(leaveTypes.find(t=>t.code===item.leave_type)?.name||item.leave_type)}</strong><span>${esc(permitDate(item.dates[0]))}${item.dates.length>1?' – '+esc(permitDate(item.dates.at(-1))):''} · ${esc(item.day_count)} hari</span><span class="status ${permitTones[item.status]||'warn'}">${esc(leaveLabels[item.status]||item.status)}</span>${item.current_step?`<span class="small muted">Tahap ${esc(item.current_step)}/${esc(item.total_steps)} · ${esc(item.approver_name)}</span>`:''}<span>${esc(item.reason)}</span>${item.decision_note?`<span class="small muted">Catatan: ${esc(item.decision_note)}</span>`:''}</div>`).join('')||'<p class="muted">Belum ada pengajuan cuti.</p>'}</div>
   <button type="button" class="ghost" data-action="leave-retry">Perbarui status cuti</button>
  </section>`,true,null,'cuti');
+ offerRequestedInbox();
 }
 function leaveError(form,text){const el=form.querySelector('[data-leave-error]');el.textContent=text||'';el.hidden=!text;}
 function invalidateLeave(form,resetDates=false){
@@ -444,18 +447,20 @@ function permitDate(day){return new Intl.DateTimeFormat('id-ID',{day:'numeric',m
 async function permitScreen(receipt=''){
  const owner=S.context.device.owner;
  show('<section class="screen center"><div class="spinner"></div><p class="lead">Memuat izin…</p></section>',false);
- let items;
- try{({items}=await signedRequest(S.device,'permits',{}));}
+ let items,earliest_date,latest_date;
+ try{({items,earliest_date,latest_date}=await signedRequest(S.device,'permits',{}));}
  catch(error){message('Izin belum dapat dimuat',error instanceof FormError?error.message:'Periksa koneksi dan coba lagi.',{tone:'warn',back:home,actions:'<button class="primary" data-action="permit-retry">Coba lagi</button>'});return;}
- const today=witaDateKey(serverNow()),max=witaDateKey(serverNow()+31*86400000);
+ if(!receipt&&await openRequestedInbox())return;
+ // Batas tanggal dikirim server (attendanceRules.permitPastDays), jadi HP tidak menyimpan aturannya sendiri.
+ const today=witaDateKey(serverNow()),daysBack=Math.round((Date.parse(today)-Date.parse(earliest_date))/86400000);
  show(`<section class="screen">
   <h1>Izin</h1><div class="card person"><span class="muted small">Pemohon</span><span class="name">${esc(owner.name)}</span><span class="role">${esc([owner.position,owner.unit].filter(Boolean).join(' · '))}</span></div>
   ${receipt?`<div class="status ok" role="status">${esc(receipt)}</div>`:''}
   <form class="card permit-form" data-permit>
    <h2>Ajukan izin</h2>
-   <label class="field"><span>Tanggal izin</span><input type="date" name="work_date" value="${today}" max="${max}" required></label>
+   <label class="field"><span>Tanggal izin</span><input type="date" name="work_date" value="${today}" min="${esc(earliest_date)}" max="${esc(latest_date)}" required></label>
    <label class="field"><span>Alasan izin</span><textarea name="reason" rows="3" maxlength="500" required placeholder="Tuliskan alasan izin Anda"></textarea></label>
-   <p class="small muted">Izin satu hari akan dikirim ke atasan langsung melalui portal.</p>
+   <p class="small muted">Izin satu hari akan dikirim ke atasan langsung melalui portal.${daysBack>0?` Tanggalnya paling lama ${daysBack} hari ke belakang.`:''}</p>
    <p class="status bad" data-permit-error role="alert" hidden></p>
    <button type="submit" class="primary wide">Kirim pengajuan</button>
   </form>
@@ -463,6 +468,7 @@ async function permitScreen(receipt=''){
   <div class="permit-list">${items.map(item=>`<div class="card"><strong>${esc(permitDate(item.work_date))}</strong><span class="status ${permitTones[item.status]||''}">${esc(item.revoked_at?'Keterangan dicabut':permitLabels[item.status]||item.status)}</span><span>${esc(item.reason)}</span></div>`).join('')||'<p class="muted">Belum ada pengajuan izin.</p>'}</div>
   <button type="button" class="ghost" data-action="permit-retry">Perbarui status izin</button>
  </section>`,true,null,'izin');
+ offerRequestedInbox();
 }
 async function submitPermit(form){
  const button=form.querySelector('button'),errorBox=form.querySelector('[data-permit-error]');
@@ -484,23 +490,56 @@ async function submitPermit(form){
  }finally{if(bottomNav)bottomNav.querySelectorAll('button').forEach(el=>el.disabled=false);}
 }
 const inbox=createInbox({app,show,call:(action,payload)=>signedRequest(S.device,action,payload),escape:esc,openLeave:cutiScreen,openPermit:permitScreen});
-let openInboxOnHome=location.hash==='#notifikasi';
-navigator.serviceWorker?.addEventListener('message',async event=>{
- if(event.data?.type==='open-inbox'){
-  if(!bottomNav?.hidden&&!S.camera&&!S.attempt&&!app.querySelector('form'))await inbox(true);
-  else {openInboxOnHome=true;say('Notifikasi tersedia di menu Notifikasi.');}
- }else if(event.data?.type==='inbox-updated'&&S.context?.device?.status==='ACTIVE'){
-  try{updateBell((await signedRequest(S.device,'notification-count',{})).unread);}catch{}
+// Pemberitahuan yang diketuk langsung dibuka, kecuali layar sedang dimuat, absen sedang berjalan, atau
+// ada isian yang belum dikirim. Yang tertunda (inboxRequested) dibuka begitu layar berikutnya siap.
+let inboxRequested=location.hash==='#notifikasi';
+async function openRequestedInbox(){
+ if(!inboxRequested)return false;
+ inboxRequested=false;window.history.replaceState(null,'',location.pathname);
+ await openInbox();return true;
+}
+// Kembali ke pemilik HP supaya absen berikutnya tidak tercatat atas nama bawahan yang tadi dipilih.
+function openInbox(){S.person=S.context.device.owner;return inbox(true);}
+// Sesudah pengajuan terkirim, bukti kirimnya tampil dulu dan pemberitahuannya ditawarkan.
+function offerRequestedInbox(){if(inboxRequested){inboxRequested=false;pushBar('Ada pemberitahuan baru.',true);}}
+function pushBar(text,open=false){
+ app.querySelector('[data-push-bar]')?.remove();
+ const bar=document.createElement('div');bar.className='push-bar';bar.setAttribute('data-push-bar','');
+ bar.innerHTML=`<div class="push-box"><span>${esc(text)}</span><div>${open?'<button type="button" class="ghost" data-action="push-open">Buka</button>':''}<button type="button" class="ghost" data-action="push-close">Tutup</button></div></div>`;
+ app.querySelector('.screen')?.prepend(bar);say(text);
+}
+const formTouched=form=>[...form.querySelectorAll('input,textarea,select')].some(el=>el.type==='checkbox'||(el.tagName==='SELECT'?el.selectedIndex>0:el.value!==el.defaultValue));
+async function pushTapped(){
+ const recording=Boolean(S.camera||S.attempt);
+ if(S.context?.device?.status!=='ACTIVE'||recording||app.querySelector('.spinner')){
+  inboxRequested=true;
+  if(recording)pushBar('Ada pemberitahuan baru. Akan terbuka sesudah absen selesai.');
+  return;
  }
+ if(app.querySelector('.success')){inboxRequested=true;await done();return;}
+ const form=app.querySelector('[data-leave],[data-permit]');
+ if(form&&formTouched(form)){pushBar('Ada pemberitahuan baru. Isian yang belum dikirim akan hilang bila dibuka sekarang.',true);return;}
+ await openInbox();
+}
+// Lonceng ikut diperbarui saat aplikasi dibuka lagi, status diperbarui, atau pemberitahuan masuk. Layar
+// Notifikasi yang sedang terbuka memuat ulang daftarnya. Bila gagal, angka lama tetap tampil.
+async function refreshBell(){
+ if(S.context?.device?.status!=='ACTIVE')return;
+ try{if(!await inbox.refresh())updateBell((await signedRequest(S.device,'notification-count',{})).unread);}catch{}
+}
+navigator.serviceWorker?.addEventListener('message',event=>{
+ if(event.data?.type==='open-inbox')pushTapped().catch(error=>failure(error,home));
+ else if(event.data?.type==='inbox-updated')refreshBell();
 });
 bottomNav?.addEventListener('click',async event=>{
  const button=event.target.closest('[data-tab]');
- if(!button||button.disabled||button.getAttribute('aria-current')==='page')return;
+ // Tab yang sedang terbuka tidak dimuat ulang, kecuali Notifikasi supaya daftarnya bisa disegarkan.
+ if(!button||button.disabled||button.getAttribute('aria-current')==='page'&&button.dataset.tab!=='notifications')return;
  try{
   if(button.dataset.tab==='absensi'){await home();return;}
   if(button.dataset.tab==='cuti'){await cutiScreen();return;}
   if(button.dataset.tab==='izin'){await permitScreen();return;}
-  if(button.dataset.tab==='notifications'){openInboxOnHome=false;await inbox(true);}
+  if(button.dataset.tab==='notifications'){inboxRequested=false;await inbox(true);}
  }catch(error){failure(error,home);}
 });
 
@@ -718,7 +757,7 @@ app.addEventListener('click',async event=>{
  const action=el.dataset.action;
  try{
   if(action==='home'){S.retry=null;await home();return;}
-  if(action==='refresh-person'){await refreshPersonHome();return;}
+  if(action==='refresh-person'){refreshBell();await refreshPersonHome();return;}
   if(action==='retry'){const retry=S.retry;S.retry=null;if(retry)await retry();else await home();return;}
   if(action==='install'){if(S.install){S.install.prompt();await S.install.userChoice.catch(()=>{});S.install=null;el.hidden=true;}return;}
   if(action==='register'){el.disabled=true;await registerAndContinue('register',{token:el.dataset.token});return;}
@@ -733,6 +772,8 @@ app.addEventListener('click',async event=>{
   }
   if(action==='confirm-person'){S.person=S.candidate;S.candidate=null;await personHome();return;}
   if(action==='history'){historyScreen();return;}
+  if(action==='push-open'){await openInbox();return;}
+  if(action==='push-close'){el.closest('[data-push-bar]').remove();return;}
   if(action==='leave-retry'){await cutiScreen();return;}
   if(action==='leave-dates'){showLeaveDates(el.closest('[data-leave]'));return;}
   if(action==='leave-send'){await sendLeave(el.closest('[data-leave]'));return;}
@@ -764,13 +805,13 @@ app.addEventListener('submit',async event=>{
 });
 window.addEventListener('hashchange',()=>{const link=readFragment();if(link)registration(link);});
 document.addEventListener('visibilitychange',()=>{
- if(!document.hidden){refreshPersonHome({quiet:true});return;}
+ if(!document.hidden){refreshPersonHome({quiet:true});refreshBell();return;}
  if(S.camera?.session&&app.querySelector('video')?.srcObject&&!S.attempt?.photo){stopCapture();home();}
 });
 let captureInterrupted=false;
 window.addEventListener('pagehide',()=>{captureInterrupted=Boolean(S.camera&&!S.attempt?.photo);stopCapture();});
 window.addEventListener('pageshow',event=>{
- if(event.persisted){if(captureInterrupted)home();else refreshPersonHome({quiet:true});}
+ if(event.persisted){if(captureInterrupted)home();else{refreshPersonHome({quiet:true});refreshBell();}}
  captureInterrupted=false;
 });
 start().catch(error=>failure(error,()=>start()));

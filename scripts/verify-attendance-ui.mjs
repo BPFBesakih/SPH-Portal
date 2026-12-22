@@ -342,7 +342,7 @@ try{
   assert.equal(await page.locator('[data-action=pick]').count(),0,'tanpa tombol absen untuk orang lain');
   await shot(page,'hp-pemilik-tanpa-bawahan');
   const navigation=page.getByRole('navigation',{name:'Menu pegawai'});
-  assert.deepEqual(await navigation.getByRole('button').allTextContents().then(labels=>labels.map(x=>x.trim())),['Absensi','Cuti','Izin']);
+  assert.deepEqual(await navigation.locator('button > span:not(#notification-badge)').allTextContents(),['Absensi','Cuti','Izin','Notifikasi']);
   // Cuti is a cloud-only workflow; exercise its mobile UI against a fake owner-only transport.
   let leaveSent=false;
   const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
@@ -364,17 +364,26 @@ try{
   assert(leaveSent);await page.unroute('**/api/attendance-form/leave-*');
   await navigation.getByRole('button',{name:'Izin'}).click();
   await page.getByRole('heading',{name:'Ajukan izin'}).waitFor();
-  const permitDate=new Date(Date.now()+8*3600000+86400000).toISOString().slice(0,10);
-  await page.getByLabel('Tanggal izin').fill(permitDate);
+  const dayFromNow=days=>new Date(Date.now()+8*3600000+days*86400000).toISOString().slice(0,10);
+  assert.deepEqual(await page.getByLabel('Tanggal izin').evaluate(el=>[el.min,el.max]),[dayFromNow(-7),dayFromNow(31)],'batas tanggal dari server');
+  await page.getByText('Tanggalnya paling lama 7 hari ke belakang.').waitFor();
+  await page.getByLabel('Tanggal izin').fill(dayFromNow(1));
   await page.getByLabel('Alasan izin').fill('Keperluan izin uji');
   await page.getByRole('button',{name:'Kirim pengajuan'}).click();
   await page.getByText('Menunggu persetujuan',{exact:true}).waitFor();
   await shot(page,'hp-izin');
-  await tab('Persetujuan Izin');
+  // Lonceng portal atasan memuat izin yang menunggu tanpa memuat ulang halaman, dan hilang sesudah diputuskan.
+  const bellCount=count=>portal.waitForFunction(text=>[...document.querySelectorAll('[data-bell-count]')].every(el=>text?!el.hidden&&el.textContent===text:el.hidden),count);
+  await bellCount('');
+  await portal.evaluate(()=>window.dispatchEvent(new Event('focus')));await bellCount('1');
+  await portal.getByRole('button',{name:'Buka notifikasi'}).click();
+  await shot(portal,'portal-lonceng-izin');
+  await portal.locator('.bell-panel a',{hasText:'Izin menunggu persetujuan Anda'}).click();
+  await menu.getByRole('link',{name:'Persetujuan Izin',exact:true}).and(menu.locator('[aria-current=page]')).waitFor();
   const request=portal.locator('tr',{hasText:'Keperluan izin uji'});
   await request.getByRole('button',{name:'Setujui'}).click();
   await dialog().getByRole('button',{name:'Setujui izin'}).click();
-  await portal.getByText('Izin disetujui.',{exact:true}).waitFor();
+  await portal.getByText('Izin disetujui.',{exact:true}).waitFor();await bellCount('');
   await page.getByRole('button',{name:'Perbarui status izin'}).click();
   await page.getByText('Disetujui',{exact:true}).waitFor();
   await navigation.getByRole('button',{name:'Absensi'}).click();
@@ -389,6 +398,48 @@ try{
   assert.equal(await page.locator('[data-action=pick]').count(),0);
   assert.deepEqual(await page.evaluate(()=>window.__csp),[]);
   await own.close();
+ });
+ await check('phone inbox: the bell follows when the app returns; a tapped alert opens at once, after asking about a draft, or after the check-in',async()=>{
+  // Kotak notifikasi hanya ada di cloud, jadi balasannya tiruan. Push yang diketuk dikirim lewat pesan service worker.
+  let unread=1;
+  await hp.route('**/api/attendance-form/notification*',route=>route.fulfill({json:route.request().url().endsWith('/notification-count')?{unread}:
+   {unread,items:[{id:'uji',kind:'permit-approval',state:'PENDING',created_at:new Date().toISOString(),read_at:null}],next:null,subscribed:false,public_key:null}}));
+  const nav=name=>hp.getByRole('navigation',{name:'Menu pegawai'}).getByRole('button',{name:new RegExp('^'+name)}).click();
+  const tap=()=>hp.evaluate(()=>navigator.serviceWorker.dispatchEvent(new MessageEvent('message',{data:{type:'open-inbox'}})));
+  const resume=()=>hp.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  const badge=count=>hp.locator('#notification-badge',{hasText:new RegExp(`^${count}$`)}).waitFor();
+  const inbox=()=>hp.locator('[data-inbox] .notice-row').waitFor(),bar=hp.locator('[data-push-bar]');
+  await phone.setGeolocation({latitude:-8.37412,longitude:115.45121,accuracy:8});
+  await hp.reload();await hp.locator('.person .name',{hasText:'Kepala Uji'}).waitFor();
+  await resume();await badge(1);unread=2;await resume();await badge(2);
+  // Daftar yang sedang terbuka ikut dimuat ulang.
+  await nav('Notifikasi');await inbox();unread=3;await resume();await hp.getByText('Belum dibaca (3)',{exact:true}).waitFor();await badge(3);
+  // Layar biasa dan formulir kosong: langsung dibuka.
+  await nav('Izin');await hp.getByRole('heading',{name:'Ajukan izin'}).waitFor();await tap();await inbox();
+  // Layar yang masih dimuat: dibuka begitu siap.
+  await hp.route('**/api/attendance-form/permits',async route=>{await tap();await route.fallback();},{times:1});
+  await nav('Izin');await inbox();
+  // Isian yang belum dikirim tidak hilang tanpa bertanya.
+  await nav('Izin');await hp.getByLabel('Alasan izin').fill('Belum dikirim');await tap();
+  await bar.getByText('Isian yang belum dikirim akan hilang bila dibuka sekarang.').waitFor();
+  await shot(hp,'hp-pemberitahuan-saat-mengisi');
+  await bar.getByRole('button',{name:'Tutup'}).click();
+  assert.deepEqual([await bar.count(),await hp.getByLabel('Alasan izin').inputValue()],[0,'Belum dikirim']);
+  await tap();await bar.getByRole('button',{name:'Buka'}).click();await inbox();
+  // Absen yang sedang berjalan diselesaikan dulu, lalu pemberitahuannya terbuka sendiri.
+  await nav('Absensi');await hp.locator('[data-action=kind][data-kind=IN]').click();await screen('Selfie untuk absen MASUK');
+  await hp.locator('[data-action=shoot]:not([disabled])').waitFor({timeout:15000});
+  await tap();await bar.getByText('Akan terbuka sesudah absen selesai.').waitFor();
+  assert.deepEqual([await bar.getByRole('button').allTextContents(),await hp.locator('[data-action=shoot]').isEnabled()],[['Tutup'],true]);
+  await shot(hp,'hp-pemberitahuan-saat-absen');
+  await hp.locator('header').getByRole('button',{name:'Kembali'}).click();await inbox();
+  // Pemberitahuan lama tidak muncul lagi saat pindah tab.
+  await nav('Absensi');await hp.locator('.person .name',{hasText:'Kepala Uji'}).waitFor();
+  await nav('Izin');await hp.getByRole('heading',{name:'Ajukan izin'}).waitFor();
+  assert.equal(await hp.locator('[data-inbox],[data-push-bar]').count(),0);
+  assert.equal(one(db,'SELECT count(*) n FROM attendance_events WHERE employee_id=?',head.id).n,0);
+  await hp.unroute('**/api/attendance-form/notification*');
+  assert.deepEqual(await hp.evaluate(()=>window.__csp),[]);
  });
  await check('order on the phone: MASUK once a day, PULANG only after MASUK; a change made elsewhere is refused before the camera',async()=>{
   // HP atasan kembali ke pemiliknya, Kepala Uji, yang belum absen hari ini.

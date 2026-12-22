@@ -111,4 +111,10 @@ input[type=date]{font:inherit;padding:12px;border:2px solid var(--line);border-r
 .notice-row{display:flex;align-items:flex-start;flex-direction:column;gap:4px;text-align:left;background:transparent;color:inherit;text-decoration:none;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 4px}
 .notice-row:last-child{border-bottom:0}
 .notice-row small{color:var(--muted)}
+/* Pemberitahuan yang diketuk saat ada isian atau absen berjalan. Menimpa bagian atas layar tanpa
+   menggeser isinya, supaya tombol foto dan kolom yang sedang diisi tidak berpindah di HP kecil. */
+.push-bar{position:sticky;top:calc(8px + env(safe-area-inset-top));z-index:4;align-self:stretch;height:0;margin-bottom:-14px}
+.push-box{position:absolute;inset:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding:12px 8px 12px 14px;background:var(--card);border:2px solid var(--maroon);border-radius:14px;box-shadow:0 6px 20px rgba(35,27,29,.18);font-size:16px;text-align:left}
+.push-box span{flex:1 1 200px}
+.push-box div{display:flex;gap:4px;margin-left:auto}
 @media(max-width:360px){.bottom-nav{gap:0;padding-inline:3px}.bottom-nav button{padding-inline:2px;font-size:12px}}

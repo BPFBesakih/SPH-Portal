@@ -24,12 +24,12 @@ export function updateBell(count){
  badge.closest('button').setAttribute('aria-label',count?'Notifikasi, '+count+' belum dibaca':'Notifikasi');
 }
 export function createInbox({app,show,call,escape,openLeave,openPermit}){
- let filtered=false;
+ let filtered=false,open=null;
  async function screen(initial=false){
   if(initial)filtered=false;
   show('<section class="screen" data-inbox><h1>Notifikasi</h1><p role="status">Memuat notifikasi…</p></section>',true,null,'notifications');
   const root=app.querySelector('[data-inbox]');
-  let items=[],next=null,data,registration,subscription,busy=false;
+  let items=[],next=null,data,registration,subscription,busy=false,turn=0,paged=false;
   const supported='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
   function draw(message=''){
    if(!root.isConnected)return;
@@ -51,9 +51,9 @@ export function createInbox({app,show,call,escape,openLeave,openPermit}){
     '</section><p role="status">'+escape(message)+'</p>';
   }
   async function load(before=null){
-   const page=await call('notifications',{unread_only:filtered,before});
-   if(!root.isConnected)return;
-   data=page;next=page.next;items=before?[...items,...page.items]:page.items;
+   const current=++turn,page=await call('notifications',{unread_only:filtered,before});
+   if(!root.isConnected||current!==turn)return;
+   data=page;next=page.next;items=before?[...items,...page.items]:page.items;paged=Boolean(before);
    updateBell(data.unread);draw();
   }
   async function toggle(on){
@@ -90,6 +90,8 @@ export function createInbox({app,show,call,escape,openLeave,openPermit}){
    }catch(error){if(root.isConnected&&data)draw(error.message||'Notifikasi belum berhasil diperbarui.');}
    finally{busy=false;el.removeAttribute('aria-busy');}
   });
+  // Halaman tambahan yang sudah dibuka tidak dibuang; saat itu cukup angka loncengnya yang diperbarui.
+  open={root,reload:async()=>{if(!data||busy||paged)return false;await load();return true;}};
   try{
    await load();
    if(root.isConnected&&supported){
@@ -99,5 +101,7 @@ export function createInbox({app,show,call,escape,openLeave,openPermit}){
    }
   }catch(error){if(root.isConnected)root.innerHTML='<h1>Notifikasi</h1><p role="status">'+escape(error.message||'Notifikasi belum dapat dimuat.')+'</p><button class="ghost" data-retry>Coba lagi</button>';}
  }
+ // Muat ulang daftar bila layar ini sedang terbuka. Bila false, pemanggil memperbarui loncengnya sendiri.
+ screen.refresh=async()=>Boolean(open?.root.isConnected&&await open.reload());
  return screen;
 }
