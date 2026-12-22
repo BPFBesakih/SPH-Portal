@@ -101,8 +101,8 @@ test('no frame when metadata only, when video is paused, or when track ends',()=
 });
 
 test('PWA source and Pages copies are identical and cache version is bumped',()=>{
- for(const file of ['absen.js','absen-core.js','absen-birthday.js','sw.js'])assert.deepEqual(readFileSync(new URL(`../public/absen/${file}`,import.meta.url)),readFileSync(new URL(`../site-info/dist/absen/${file}`,import.meta.url)));
- assert.match(readFileSync(new URL('../public/absen/sw.js',import.meta.url),'utf8'),/sph-absen-v1\.9\.0/);
+ for(const file of ['absen.js','absen-core.js','absen-birthday.js','absen-notifications.js','index.html','absen.css','sw.js'])assert.deepEqual(readFileSync(new URL(`../public/absen/${file}`,import.meta.url)),readFileSync(new URL(`../site-info/dist/absen/${file}`,import.meta.url)));
+ assert.match(readFileSync(new URL('../public/absen/sw.js',import.meta.url),'utf8'),/sph-absen-v1\.10\.0/);
 });
 
 // Jalankan handler UI sebenarnya dengan DOM dan gateway palsu; tidak mengakses absensi produksi.
@@ -132,7 +132,7 @@ async function mockApp({ios=true,allowed=true,denyFirst=false}={}){
   createElement:()=>({getContext:()=>({drawImage(){}}),toBlob:cb=>cb(new Blob(['jpeg'],{type:'image/jpeg'}))})},
   navigator:{userAgent:ios?'iPhone':'Android',geolocation:{watchPosition(cb){cb({coords:{latitude:-8.3,longitude:115.4,accuracy:9},timestamp:Date.now()});return 1;},clearWatch(){}}},
   window:{addEventListener(){},scrollTo(){}},setInterval:()=>0,setTimeout,clearTimeout,clearInterval,
-  showBirthdays:async()=>false,createGpsWindow,cameraFrameReady,startFrontCamera:(video,options)=>startFrontCamera(video,{...options,mediaDevices}),
+  location:{hash:''},createInbox:()=>async()=>{},updateBell:()=>{},showBirthdays:async()=>false,createGpsWindow,cameraFrameReady,startFrontCamera:(video,options)=>startFrontCamera(video,{...options,mediaDevices}),
   serverNow:Date.now,uuid:()=> 'test-attempt',FormError:class extends Error{},
   signedRequest:async(_device,action,payload)=>{calls.push({action,payload});if(action==='check-location')return {allowed};if(action==='submit')return {kind:'IN',employee:{name:'Pegawai Uji'},recorded_at:new Date().toISOString(),within_point:true};throw Error('Unexpected action');},
   FileReader:class{readAsDataURL(){this.result='data:image/jpeg;base64,dGVzdA==';this.onload();}},

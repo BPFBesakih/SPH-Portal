@@ -7,8 +7,8 @@ import {all, one, run, insert, update, audit, assert, date, now, AppError} from 
 import {digest} from './auth.mjs';
 import {birthdaysToday, birthdayPhoto, photoResponse} from './birthdays.mjs';
 import {attendanceRules, witaDate, shiftDay, matchPoint, jumped, signatureMessage, cleanPublicKey, keyThumbprint, importPublicKey, verifySignature, checkoutHoursFor, withinCheckout, effectiveAttendance} from './attendance-rules.mjs';
-export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'birthdays', 'birthday-photo']);
-const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'birthdays', 'birthday-photo']);
+export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
+const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
 export const attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -26,6 +26,11 @@ export const attendanceFormLimits = Object.freeze({
     'leave-context': 300,
     'leave-preview': 120,
     'leave-submit': 60,
+    'notification-count': 800,
+    notifications: 800,
+    'notifications-read': 800,
+    'push-subscribe': 120,
+    'push-unsubscribe': 120,
     birthdays: 800,
     'birthday-photo': 2000
   },
@@ -40,6 +45,11 @@ export const attendanceFormLimits = Object.freeze({
     'leave-context': 60,
     'leave-preview': 60,
     'leave-submit': 15,
+    'notification-count': 120,
+    notifications: 90,
+    'notifications-read': 120,
+    'push-subscribe': 12,
+    'push-unsubscribe': 12,
     birthdays: 60,
     'birthday-photo': 120
   },
@@ -54,6 +64,11 @@ export const attendanceFormLimits = Object.freeze({
     'leave-context': 60,
     'leave-preview': 60,
     'leave-submit': 15,
+    'notification-count': 120,
+    notifications: 90,
+    'notifications-read': 120,
+    'push-subscribe': 12,
+    'push-unsubscribe': 12,
     birthdays: 60,
     'birthday-photo': 120
   }
@@ -735,7 +750,7 @@ export async function recordSubmission(db, deviceId, input, stored, nowMs = Date
   await run(db, 'UPDATE attendance_devices SET last_seen_at=? WHERE id=?', recordedAt, d.id);
   return await receiptOf(db, row);
 }
-export async function attendanceFormRequest({action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId, deviceLeave}) {
+export async function attendanceFormRequest({action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId, deviceLeave, notifications}) {
   assert(attendanceFormActions.includes(action), 'Alamat tidak ditemukan.', 404);
   assert(await runTx(async db => await takeAttendanceIpSlot(db, action, clientIp)), 'Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.', 429);
   if (action === 'registration') return await runTx(async db => await registrationPreview(db, body));
@@ -759,7 +774,19 @@ export async function attendanceFormRequest({action, body, clientIp, runTx, phot
   const auth = parseSignedRequest(body), device = await runTx(async db => await signingDevice(db, auth.deviceId));
   await verifySignedRequest(action, auth, device, nowMs);
   assert((await runTx(async db => await admitDeviceAction(db, action, auth.deviceId))).allowed, 'Terlalu banyak permintaan dari HP ini. Coba lagi beberapa menit kemudian.', 429);
-  if (action === 'context') return await runTx(async db => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
+  if (action === 'context') {
+    const context = await runTx(async db => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
+    if (notifications && auth.payload.notification_count === true && context.device.status === 'ACTIVE' && context.device.kind === 'PERSONAL') {
+      try {
+        context.unread = (await runTx(db => notifications(db, 'notification-count', {}, auth.deviceId))).unread;
+      } catch {}
+    }
+    return context;
+  }
+  if (['notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe'].includes(action)) {
+    assert(typeof notifications === 'function', 'Notifikasi belum tersedia pada layanan ini.', 503);
+    return await runTx(db => notifications(db, action, auth.payload, auth.deviceId));
+  }
   if (action === 'permits') return await runTx(async db => await ownerPermits(db, auth.deviceId));
   if (action === 'request-permit') return await runTx(async db => await requestPermit(db, auth.deviceId, auth.payload, requestId), {
     lock: `portal.permit:${device.owner_employee_id}`

@@ -821,7 +821,7 @@ function photoResponse(photo, data) {
 }
 
 // supabase/functions/_shared/portal/attendance-form.mjs
-var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit", "leave-context", "leave-preview", "leave-submit", "birthdays", "birthday-photo"]);
+var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit", "leave-context", "leave-preview", "leave-submit", "notification-count", "notifications", "notifications-read", "push-subscribe", "push-unsubscribe", "birthdays", "birthday-photo"]);
 var attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -839,6 +839,11 @@ var attendanceFormLimits = Object.freeze({
     "leave-context": 300,
     "leave-preview": 120,
     "leave-submit": 60,
+    "notification-count": 800,
+    notifications: 800,
+    "notifications-read": 800,
+    "push-subscribe": 120,
+    "push-unsubscribe": 120,
     birthdays: 800,
     "birthday-photo": 2e3
   },
@@ -853,6 +858,11 @@ var attendanceFormLimits = Object.freeze({
     "leave-context": 60,
     "leave-preview": 60,
     "leave-submit": 15,
+    "notification-count": 120,
+    notifications: 90,
+    "notifications-read": 120,
+    "push-subscribe": 12,
+    "push-unsubscribe": 12,
     birthdays: 60,
     "birthday-photo": 120
   },
@@ -867,6 +877,11 @@ var attendanceFormLimits = Object.freeze({
     "leave-context": 60,
     "leave-preview": 60,
     "leave-submit": 15,
+    "notification-count": 120,
+    notifications: 90,
+    "notifications-read": 120,
+    "push-subscribe": 12,
+    "push-unsubscribe": 12,
     birthdays: 60,
     "birthday-photo": 120
   }
@@ -1549,7 +1564,7 @@ async function recordSubmission(db, deviceId, input, stored, nowMs = Date.now())
   await run(db, "UPDATE attendance_devices SET last_seen_at=? WHERE id=?", recordedAt, d.id);
   return await receiptOf(db, row);
 }
-async function attendanceFormRequest({ action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId, deviceLeave: deviceLeave2 }) {
+async function attendanceFormRequest({ action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId, deviceLeave: deviceLeave2, notifications }) {
   assert(attendanceFormActions.includes(action), "Alamat tidak ditemukan.", 404);
   assert(await runTx(async (db) => await takeAttendanceIpSlot(db, action, clientIp)), "Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.", 429);
   if (action === "registration") return await runTx(async (db) => await registrationPreview(db, body));
@@ -1573,7 +1588,20 @@ async function attendanceFormRequest({ action, body, clientIp, runTx, photos, no
   const auth = parseSignedRequest(body), device = await runTx(async (db) => await signingDevice(db, auth.deviceId));
   await verifySignedRequest(action, auth, device, nowMs);
   assert((await runTx(async (db) => await admitDeviceAction(db, action, auth.deviceId))).allowed, "Terlalu banyak permintaan dari HP ini. Coba lagi beberapa menit kemudian.", 429);
-  if (action === "context") return await runTx(async (db) => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
+  if (action === "context") {
+    const context = await runTx(async (db) => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
+    if (notifications && auth.payload.notification_count === true && context.device.status === "ACTIVE" && context.device.kind === "PERSONAL") {
+      try {
+        context.unread = (await runTx((db) => notifications(db, "notification-count", {}, auth.deviceId))).unread;
+      } catch {
+      }
+    }
+    return context;
+  }
+  if (["notification-count", "notifications", "notifications-read", "push-subscribe", "push-unsubscribe"].includes(action)) {
+    assert(typeof notifications === "function", "Notifikasi belum tersedia pada layanan ini.", 503);
+    return await runTx((db) => notifications(db, action, auth.payload, auth.deviceId));
+  }
   if (action === "permits") return await runTx(async (db) => await ownerPermits(db, auth.deviceId));
   if (action === "request-permit") return await runTx(async (db) => await requestPermit(db, auth.deviceId, auth.payload, requestId), {
     lock: `portal.permit:${device.owner_employee_id}`
@@ -2102,6 +2130,92 @@ async function deviceLeave(db, action, body, identity) {
   return { id: result.id, status: result.status, duplicate: result.duplicate === true };
 }
 
+// supabase/functions/_shared/portal/personal-notifications.mjs
+var unreadCount = async (db, owner) => Number((await db.query("SELECT count(*) AS n FROM personal_notifications WHERE employee_id=$1 AND read_at IS NULL", [owner]))[0].n);
+var validId = (id) => typeof id === "string" && /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9223372036854775807n;
+function endpointUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "string" || raw.length > 2048 || url.protocol !== "https:" || url.port || url.username || url.password || url.hash || url.pathname === "/") return null;
+  const host = url.hostname;
+  if (host === "fcm.googleapis.com" && !url.pathname.startsWith("/fcm/send/") && !url.pathname.startsWith("/wp/")) return null;
+  if (!(host === "fcm.googleapis.com" || host === "updates.push.services.mozilla.com" || host.endsWith(".push.services.mozilla.com") || host === "web.push.apple.com" || host.endsWith(".push.apple.com") || host.endsWith(".notify.windows.com"))) return null;
+  return url;
+}
+async function deviceNotifications(db, action, payload, deviceId, publicKey) {
+  const [device] = await db.query("SELECT d.owner_employee_id AS owner FROM attendance_devices d JOIN employees e ON e.id=d.owner_employee_id WHERE d.id=$1 AND d.kind='PERSONAL' AND d.status='ACTIVE' AND e.is_active=1 FOR SHARE OF d,e", [deviceId]);
+  assert(device, "Pemberitahuan hanya tersedia untuk HP pribadi yang aktif.", 403);
+  const owner = device.owner;
+  if (action === "notification-count") return { unread: await unreadCount(db, owner) };
+  if (action === "notifications") {
+    const cursor = payload.before ?? null;
+    assert(cursor === null || validId(cursor), "Halaman notifikasi tidak valid.", 422);
+    const rows = await db.query(`SELECT id::text AS id,kind,state,created_at,read_at FROM personal_notifications n
+   WHERE employee_id=$1 AND ($2::bigint IS NULL OR n.id<$2) AND ($3=false OR read_at IS NULL)
+   ORDER BY n.id DESC LIMIT 31`, [owner, cursor, payload.unread_only === true]);
+    const subscription = await db.query("SELECT 1 FROM personal_push_devices WHERE device_id=$1 AND employee_id=$2", [deviceId, owner]);
+    return { items: rows.slice(0, 30), next: rows.length > 30 ? rows[29].id : null, unread: await unreadCount(db, owner), public_key: publicKey || null, subscribed: subscription.length > 0 };
+  }
+  if (action === "notifications-read") {
+    assert(validId(payload.id), "Nomor notifikasi tidak valid.", 422);
+    await db.query(`UPDATE personal_notifications SET read_at=now() WHERE employee_id=$1 AND read_at IS NULL
+   AND (id=$2 OR ($3 AND id<=$2))`, [owner, payload.id, payload.through === true]);
+    return { unread: await unreadCount(db, owner) };
+  }
+  if (action === "push-unsubscribe") {
+    await db.query("DELETE FROM personal_push_devices WHERE device_id=$1 AND employee_id=$2", [deviceId, owner]);
+    return { subscribed: false };
+  }
+  assert(action === "push-subscribe", "Alamat tidak ditemukan.", 404);
+  assert(publicKey, "Notifikasi layar HP belum diaktifkan oleh pengelola.", 503);
+  const url = endpointUrl(payload.endpoint);
+  assert(url, "Layanan notifikasi HP tidak didukung.", 422);
+  await db.query(`INSERT INTO personal_push_devices AS s(device_id,employee_id,endpoint) VALUES($1,$2,$3)
+  ON CONFLICT(device_id) DO UPDATE SET endpoint=excluded.endpoint,subscription_id=gen_random_uuid()
+  WHERE s.employee_id=excluded.employee_id AND s.endpoint<>excluded.endpoint`, [deviceId, owner, url.href]);
+  return { subscribed: true };
+}
+async function dispatchNotifications(runTx, send) {
+  const jobs = await runTx(async (db) => {
+    const rows = await db.query(`WITH batch AS (SELECT q.device_id FROM personal_push_queue q
+    JOIN personal_push_devices s USING(device_id) JOIN attendance_devices d ON d.id=s.device_id
+    JOIN employees e ON e.id=d.owner_employee_id WHERE q.due_at<=now() AND e.is_active=1
+    AND d.status='ACTIVE' AND d.kind='PERSONAL' AND d.owner_employee_id=s.employee_id
+    ORDER BY q.due_at,q.device_id LIMIT 20 FOR UPDATE OF q SKIP LOCKED)
+   UPDATE personal_push_queue q SET lease=gen_random_uuid(),due_at=now()+interval '2 minutes' FROM batch b, personal_push_devices s
+   WHERE q.device_id=b.device_id AND s.device_id=b.device_id
+   RETURNING q.device_id,q.generation,q.attempts,q.lease,s.subscription_id,s.endpoint`);
+    await db.query(`DELETE FROM personal_push_devices s USING employees e WHERE s.employee_id=e.id AND e.is_active<>1`);
+    return rows;
+  });
+  async function deliver(job) {
+    let status;
+    try {
+      status = await send(job.endpoint);
+    } catch {
+      status = 0;
+    }
+    await runTx(async (db) => {
+      if (status === 404 || status === 410) {
+        await db.query("DELETE FROM personal_push_devices WHERE device_id=$1 AND subscription_id=$2", [job.device_id, job.subscription_id]);
+      }
+      const args = [job.device_id, job.lease, job.generation];
+      if (status >= 200 && status < 300 || status === 404 || status === 410 || job.attempts >= 4) {
+        await db.query("DELETE FROM personal_push_queue WHERE device_id=$1 AND lease=$2 AND generation=$3", args);
+      }
+      await db.query(`UPDATE personal_push_queue SET lease=NULL, attempts=CASE WHEN generation=$3 THEN attempts+1 ELSE 0 END,
+    due_at=CASE WHEN generation=$3 THEN now()+ interval '1 minute'*power(2,attempts) ELSE now() END
+    WHERE device_id=$1 AND lease=$2`, args);
+    });
+  }
+  for (let start = 0; start < jobs.length; start += 5) await Promise.all(jobs.slice(start, start + 5).map(deliver));
+  return { processed: jobs.length };
+}
+
 // supabase/functions/attendance-form/index.ts
 var pool;
 async function transaction(client, work, options = {}) {
@@ -2180,12 +2294,26 @@ var index_default = { fetch: withSupabase({ auth: "secret" }, async (req) => {
     if (!pool) pool = postgres(env.SUPABASE_DB_URL, { prepare: false, max: 1, idle_timeout: 20, connect_timeout: 10, onnotice: () => {
     } });
     const runTx = (work, options) => transaction(pool, work, options);
+    const pushReady = Boolean(env.WEB_PUSH_PUBLIC_KEY && env.WEB_PUSH_PRIVATE_KEY && env.WEB_PUSH_SUBJECT);
+    if (b.operation === "dispatch-notifications") {
+      assert(pushReady, "Konfigurasi Web Push belum lengkap.", 503);
+      const { default: webPush } = await import("npm:web-push@3.6.7");
+      const result2 = await dispatchNotifications(runTx, async (endpoint) => {
+        const url = endpointUrl(endpoint);
+        if (!url) return 410;
+        const headers = webPush.getVapidHeaders(url.origin, env.WEB_PUSH_SUBJECT, env.WEB_PUSH_PUBLIC_KEY, env.WEB_PUSH_PRIVATE_KEY, "aes128gcm");
+        const response = await fetch(url, { method: "POST", headers: { ...headers, TTL: "3600", Urgency: "normal" }, redirect: "error", signal: AbortSignal.timeout(8e3) });
+        await response.body?.cancel();
+        return response.status;
+      });
+      return Response.json({ ok: true, result: result2 }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (b.operation === "retention") {
       const task = retention(runTx, env, requestId, b.body.force === true);
       if (background(task)) return Response.json({ ok: true, result: { started: true } }, { headers: { "Cache-Control": "no-store" } });
       return Response.json({ ok: true, result: await task }, { headers: { "Cache-Control": "no-store" } });
     }
-    const result = await attendanceFormRequest({ action: b.operation, body: b.body, clientIp: b.client_ip, runTx, photos: drivePhotos(env), requestId, deviceLeave });
+    const result = await attendanceFormRequest({ action: b.operation, body: b.body, clientIp: b.client_ip, runTx, photos: drivePhotos(env), requestId, deviceLeave, notifications: (db, action, payload, id) => deviceNotifications(db, action, payload, id, pushReady ? env.WEB_PUSH_PUBLIC_KEY : null) });
     if (attendanceRetentionDue(b.operation, result)) background(retention(runTx, env, requestId));
     return Response.json({ ok: true, result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

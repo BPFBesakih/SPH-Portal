@@ -1,4 +1,5 @@
 import {createGpsWindow,cameraFrameReady,startFrontCamera,loadDevice,saveDevice,forgetDevice,loadPending,savePending,clearPending,persistStorage,newKeys,publicKeyOf,request,signedRequest,replacementProof,serverNow,syncClock,uuid,FormError} from './absen-core.js';
+import {createInbox,updateBell} from './absen-notifications.js';
 import {showBirthdays} from './absen-birthday.js';
 
 // Halaman absen BP Besakih. Alur harian dibuat sesingkat mungkin untuk pegawai yang
@@ -218,7 +219,7 @@ async function home(){
  stopCapture();S.attempt=null;
  if(!S.device?.device_id){unregistered();return;}
  show('<section class="screen center"><div class="spinner"></div><p class="lead">Memuat…</p></section>',false);
- try{S.context=await signedRequest(S.device,'context',{people_format:'direct-reports'});}
+ try{S.context=await signedRequest(S.device,'context',{people_format:'direct-reports',notification_count:true});}
  catch(error){if(error.status===401&&!error.details?.code){unregistered('Pendaftaran HP ini tidak dikenali lagi. Minta tautan baru kepada SDM.');return;}failure(error,home);return;}
  const d=S.context.device;
  if(d.status==='PENDING'){await waitApproval();return;}
@@ -229,6 +230,8 @@ async function home(){
  if(S.person&&!choices().some(p=>p.id===S.person.id))S.person=null;
  if(!S.person&&d.owner)S.person=d.owner;
  if(!S.person){inactive('REVOKED');return;}
+ updateBell(S.context.unread);
+ if(openInboxOnHome){openInboxOnHome=false;history.replaceState(null,'',location.pathname);await inbox(true);return;}
  await personHome();
 }
 // Grup "team" berisi bawahan yang boleh diabsenkan dari HP ini.
@@ -480,13 +483,24 @@ async function submitPermit(form){
   errorBox.hidden=false;button.disabled=false;form.querySelectorAll('input,textarea').forEach(el=>el.disabled=false);
  }finally{if(bottomNav)bottomNav.querySelectorAll('button').forEach(el=>el.disabled=false);}
 }
+const inbox=createInbox({app,show,call:(action,payload)=>signedRequest(S.device,action,payload),escape:esc,openLeave:cutiScreen,openPermit:permitScreen});
+let openInboxOnHome=location.hash==='#notifikasi';
+navigator.serviceWorker?.addEventListener('message',async event=>{
+ if(event.data?.type==='open-inbox'){
+  if(!bottomNav?.hidden&&!S.camera&&!S.attempt&&!app.querySelector('form'))await inbox(true);
+  else {openInboxOnHome=true;say('Notifikasi tersedia di menu Notifikasi.');}
+ }else if(event.data?.type==='inbox-updated'&&S.context?.device?.status==='ACTIVE'){
+  try{updateBell((await signedRequest(S.device,'notification-count',{})).unread);}catch{}
+ }
+});
 bottomNav?.addEventListener('click',async event=>{
  const button=event.target.closest('[data-tab]');
  if(!button||button.disabled||button.getAttribute('aria-current')==='page')return;
  try{
   if(button.dataset.tab==='absensi'){await home();return;}
   if(button.dataset.tab==='cuti'){await cutiScreen();return;}
-  if(button.dataset.tab==='izin'){await permitScreen();}
+  if(button.dataset.tab==='izin'){await permitScreen();return;}
+  if(button.dataset.tab==='notifications'){openInboxOnHome=false;await inbox(true);}
  }catch(error){failure(error,home);}
 });
 
