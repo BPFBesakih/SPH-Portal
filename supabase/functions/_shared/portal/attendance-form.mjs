@@ -7,8 +7,8 @@ import {all, one, run, insert, update, audit, assert, date, now, AppError} from 
 import {digest} from './auth.mjs';
 import {birthdaysToday, birthdayPhoto, photoResponse} from './birthdays.mjs';
 import {attendanceRules, witaDate, shiftDay, matchPoint, jumped, signatureMessage, cleanPublicKey, keyThumbprint, importPublicKey, verifySignature, checkoutHoursFor, withinCheckout, effectiveAttendance} from './attendance-rules.mjs';
-export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
-const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
+export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'leave-cancel', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
+const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'leave-cancel', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
 export const attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -26,6 +26,7 @@ export const attendanceFormLimits = Object.freeze({
     'leave-context': 300,
     'leave-preview': 120,
     'leave-submit': 60,
+    'leave-cancel': 60,
     'notification-count': 800,
     notifications: 800,
     'notifications-read': 800,
@@ -45,6 +46,7 @@ export const attendanceFormLimits = Object.freeze({
     'leave-context': 60,
     'leave-preview': 60,
     'leave-submit': 15,
+    'leave-cancel': 15,
     'notification-count': 120,
     notifications: 90,
     'notifications-read': 120,
@@ -64,6 +66,7 @@ export const attendanceFormLimits = Object.freeze({
     'leave-context': 60,
     'leave-preview': 60,
     'leave-submit': 15,
+    'leave-cancel': 15,
     'notification-count': 120,
     notifications: 90,
     'notifications-read': 120,
@@ -806,7 +809,7 @@ export async function attendanceFormRequest({action, body, clientIp, runTx, phot
   if (action === 'request-permit') return await runTx(async db => await requestPermit(db, auth.deviceId, auth.payload, requestId), {
     lock: `portal.permit:${device.owner_employee_id}`
   });
-  if (['leave-context', 'leave-preview', 'leave-submit'].includes(action)) {
+  if (['leave-context', 'leave-preview', 'leave-submit', 'leave-cancel'].includes(action)) {
     assert(typeof deviceLeave === 'function', 'Fitur cuti tersedia pada layanan cloud. Hubungi SDM bila diperlukan.', 503);
     return await runTx(async db => {
       const {device: current, owner} = await activeDevice(db, auth.deviceId);

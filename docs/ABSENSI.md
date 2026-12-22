@@ -187,24 +187,27 @@ Tanpa migrasi dan tanpa mengubah data. Hanya portal (Hari ini, Absen saya, rinci
 
 Belum dirilis. Urutan ini berlaku untuk seluruh isi PR dan menggantikan SHA serta versi cache di catatan PR sebelumnya. Rincian tiap bagian: [CUTI-HP-TERDAFTAR.md](CUTI-HP-TERDAFTAR.md), [NOTIFIKASI-HP.md](NOTIFIKASI-HP.md), [ULANG-TAHUN.md](ULANG-TAHUN.md).
 
-1. Simpan salinan versi aktif `attendance-form` dan `portal-api`.
+0. Jalankan `supabase/checks/check-leave-approval-readiness.sql` (hanya membaca). Periksa jenjang/akun atasan yang belum siap sebelum pilot; pengajuan baru ditolak bila akun atasan belum aktif. Tidak ada pengalihan otomatis ke SDM.
+1. Simpan salinan versi aktif `attendance-form`, `portal-api`, dan `leave-form`.
 2. Migrasi, berurutan. Semuanya menambah tabel atau kolom baru; berhenti bila salah satu gagal.
    1. `20261221120000_attendance_permit_requests.sql`
    2. `20261222100000_leave_attendance_device.sql`
    3. `20261222110000_personal_notifications.sql`. Bila berkas ini sudah pernah dijalankan dari revisi sebelum pengaman notifikasi (22 Desember 2026), jangan diulang: jalankan enam fungsinya saja (`personal_notice` dan lima `notify_…`) dengan `CREATE OR REPLACE FUNCTION`.
-3. Edge `attendance-form` → `ca2a81366e56e32e3479979d4b691f745915a580deca6aabe4a8822e91034301`.
-4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `f0176ee3463676843964889895b850fc7ad9a47807e8c35c6375c292f57ced30`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
-5. Merge PR: cache `/absen/` `sph-absen-v1.11.0`, bundel `/app/` `portal-ce0100d92650.js` + `portal-13fe0b31c8bb.css`. HP tidak perlu didaftarkan ulang.
+3. Edge `attendance-form` → `a787de3fcd605b228fb1adf2f3b55d5be7da8bdbf3381973aac35212711273ac`.
+4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `e0bd8c0a091c97fde69a3915ec533c97334ed2a60f44d6e6e891017c1e39ae4f`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
+   - Edge `leave-form` (formulir lama `/cuti/`) → `40cc2e30310ac507fc38e5a8d264ef729a0e541d9fd8de8c366f6e7401b42230`. Wajib diperbarui bersama dua paket lainnya.
+5. Merge PR: cache `/absen/` `sph-absen-v1.12.0`, bundel `/app/` `portal-ce0100d92650.js` + `portal-13fe0b31c8bb.css`. HP tidak perlu didaftarkan ulang.
 6. Notifikasi ke layar HP memerlukan kunci VAPID dan jadwal, lihat NOTIFIKASI-HP.md. Tanpa langkah ini lonceng di aplikasi tetap berjalan.
 7. Uji dengan HP pegawai dan HP atasan, satu Android dan satu iPhone:
    - absen MASUK di iPhone: **Nyalakan kamera**, foto, kirim;
    - ajukan izin dari HP pegawai; lonceng atasan di portal dan di HP bertambah, dan hilang sesudah diputuskan;
-   - ajukan cuti pada tanggal izin itu: ditolak dengan keterangan tanggalnya;
+   - ajukan cuti pada tanggal izin menunggu/tercatat itu dari HP, portal, dan formulir lama: ditolak;
+   - uji atasan tahap kedua tanpa akun aktif, pembatalan cuti menunggu serta pembatalan cuti disetujui; saldo dipulihkan sesuai status;
    - tutup aplikasi, buka lagi: angka lonceng mengikuti pemberitahuan terbaru.
 
 Urutan migrasi → Edge → `portal-api` → Pages dianjurkan. Bila Pages lebih dulu, absen tetap berjalan; hanya menu Cuti, Izin, dan Notifikasi yang belum dapat dimuat.
 
-Rollback: kembalikan kedua Edge dan Pages ke versi sebelumnya. Tabel baru dan pengajuan yang sudah masuk dibiarkan.
+Rollback: kembalikan ketiga Edge dan Pages ke versi sebelumnya. Tabel baru dan pengajuan yang sudah masuk dibiarkan.
 
 ## Riwayat pemasangan awal Tahap 1 (November 2026)
 

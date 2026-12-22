@@ -97,3 +97,70 @@ test('sakit or dinas luar on the same date does not stop a leave request',async(
  try{assert.equal((await call(owner,'leave-submit',payload())).status,'PENDING');}
  finally{await f.db.query("UPDATE attendance_day_notes SET revoked_at=$2,revoked_by=$3 WHERE id=$1",[id,new Date().toISOString(),f.actors.boss.id]);}
 });
+
+test('all approvers need active portal accounts before a request, including stage two and the old form',async()=>{
+ const user=f.actors.director.id,token=await f.link(false);
+ await f.db.query('UPDATE public.app_users SET employee_id=NULL WHERE id=$1',[user]);
+ try{
+  const ctx=await call(owner,'leave-context');
+  assert.equal(ctx.can_request,false);assert.match(ctx.request_block_reason,/Akun portal atasan/);
+  assert.equal((await f.form('context',{token})).can_request,false);
+  const missing=e=>e.status===409&&/Akun portal atasan/.test(e.message);
+  await assert.rejects(()=>call(owner,'leave-preview',payload()),missing);
+  await assert.rejects(()=>call(owner,'leave-submit',payload()),missing);
+  await assert.rejects(()=>f.route('employee','','POST',payload()),missing);
+  await assert.rejects(()=>f.form('submit',{token,...payload()}),missing);
+  assert.equal((await call(owner,'leave-context')).reserved_days,0);
+ }finally{await f.db.query("UPDATE public.app_users SET employee_id='employee-director' WHERE id=$1",[user]);}
+});
+
+test('disabled next approver blocks advancing but does not prevent rejection',async()=>{
+ const result=await call(owner,'leave-submit',payload()),user=f.actors.director.id;
+ await f.db.query('UPDATE public.app_users SET employee_id=NULL WHERE id=$1',[user]);
+ try{
+  await assert.rejects(()=>f.decide('boss',result.id),e=>e.status===409&&/Akun portal atasan/.test(e.message));
+  assert.equal((await f.row(result.id)).approver_employee_id,'employee-boss');
+  await f.decide('boss',result.id,'reject');
+  assert.equal((await call(owner,'leave-context')).reserved_days,0);
+ }finally{await f.db.query("UPDATE public.app_users SET employee_id='employee-director' WHERE id=$1",[user]);}
+});
+
+test('signed owner cancellation releases a pending reservation, with ownership and version enforced',async()=>{
+ const result=await call(owner,'leave-submit',payload()),ctx=await call(owner,'leave-context'),item=ctx.items[0];
+ assert.equal(item.can_cancel,true);assert(Number.isInteger(item.row_version));
+ const input={request_id:result.id,row_version:item.row_version,note:'Tidak jadi cuti'};
+ await assert.rejects(()=>call(peer,'leave-cancel',input),e=>e.status===403);
+ await assert.rejects(()=>call(owner,'leave-cancel',{...input,row_version:item.row_version+1}),e=>e.status===409);
+ assert.equal((await call(owner,'leave-cancel',input)).status,'CANCELLED');
+ assert.equal((await call(owner,'leave-context')).reserved_days,0);
+ assert.equal((await call(owner,'leave-context')).available_days,12);
+ await assert.rejects(()=>call(owner,'leave-cancel',input),e=>e.status===409);
+});
+
+test('cancellation after approval follows both existing approval stages and returns balance only at the end',async()=>{
+ const result=await call(owner,'leave-submit',payload());
+ await f.decide('boss',result.id);await f.decide('director',result.id);
+ const item=(await call(owner,'leave-context')).items[0];
+ assert.equal(item.can_cancel,true);
+ const cancelled=await call(owner,'leave-cancel',{request_id:result.id,row_version:item.row_version,note:'Ubah rencana'});
+ assert.equal(cancelled.status,'CANCELLATION_PENDING');
+ assert.equal((await call(owner,'leave-context')).available_days,11);
+ await f.decide('boss',result.id,'approve-cancel');
+ assert.equal((await call(owner,'leave-context')).available_days,11);
+ await f.decide('director',result.id,'approve-cancel');
+ assert.equal((await call(owner,'leave-context')).available_days,12);
+ assert.equal((await call(owner,'leave-context')).items[0].status,'CANCELLED');
+});
+
+test('pending permit blocks a new leave preview and submission on all channels',async()=>{
+ const token=await f.link(false);
+ await call(owner,'request-permit',{client_key:randomUUID(),work_date:today(),reason:'Keperluan'});
+ try{
+  const conflict=e=>e.status===409&&/pengajuan izin/.test(e.message);
+  await assert.rejects(()=>call(owner,'leave-preview',payload()),conflict);
+  await assert.rejects(()=>call(owner,'leave-submit',payload()),conflict);
+  await assert.rejects(()=>f.route('employee','','POST',payload()),conflict);
+  await assert.rejects(()=>f.form('submit',{token,...payload()}),conflict);
+  assert.equal((await call(owner,'leave-context')).reserved_days,0);
+ }finally{await f.db.query('DELETE FROM attendance_permit_requests');}
+});

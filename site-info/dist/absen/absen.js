@@ -394,12 +394,31 @@ async function cutiScreen(receipt=''){
    <p class="status bad" data-leave-error role="alert" hidden></p>
    <button type="submit" class="primary wide" data-review>Periksa pengajuan</button>
    <button type="button" data-action="leave-send" class="primary wide" hidden>Kirim pengajuan</button>
-  </form>`:`<div class="status warn">${data.eligible?'Data jenjang atasan belum lengkap. Hubungi pengelola Kontrol Cuti.':'Status pegawai tidak memenuhi syarat pengajuan cuti.'}</div>`}
+  </form>`:`<div class="status warn">${data.eligible?esc(data.request_block_reason||'Data jenjang atasan belum lengkap. Hubungi pengelola Kontrol Cuti.'):'Status pegawai tidak memenuhi syarat pengajuan cuti.'}</div>`}
   <h2>Riwayat cuti saya</h2>
-  <div class="permit-list">${data.items.map(item=>`<div class="card"><strong>${esc(leaveTypes.find(t=>t.code===item.leave_type)?.name||item.leave_type)}</strong><span>${esc(permitDate(item.dates[0]))}${item.dates.length>1?' – '+esc(permitDate(item.dates.at(-1))):''} · ${esc(item.day_count)} hari</span><span class="status ${permitTones[item.status]||'warn'}">${esc(leaveLabels[item.status]||item.status)}</span>${item.current_step?`<span class="small muted">Tahap ${esc(item.current_step)}/${esc(item.total_steps)} · ${esc(item.approver_name)}</span>`:''}<span>${esc(item.reason)}</span>${item.decision_note?`<span class="small muted">Catatan: ${esc(item.decision_note)}</span>`:''}</div>`).join('')||'<p class="muted">Belum ada pengajuan cuti.</p>'}</div>
+  <div class="permit-list">${data.items.map(item=>`<div class="card"><strong>${esc(leaveTypes.find(t=>t.code===item.leave_type)?.name||item.leave_type)}</strong><span>${esc(permitDate(item.dates[0]))}${item.dates.length>1?' – '+esc(permitDate(item.dates.at(-1))):''} · ${esc(item.day_count)} hari</span><span class="status ${permitTones[item.status]||'warn'}">${esc(leaveLabels[item.status]||item.status)}</span>${item.current_step?`<span class="small muted">Tahap ${esc(item.current_step)}/${esc(item.total_steps)} · ${esc(item.approver_name)}</span>`:''}<span>${esc(item.reason)}</span>${item.decision_note?`<span class="small muted">Catatan: ${esc(item.decision_note)}</span>`:''}${item.can_cancel?leaveCancelForm(item):''}</div>`).join('')||'<p class="muted">Belum ada pengajuan cuti.</p>'}</div>
   <button type="button" class="ghost" data-action="leave-retry">Perbarui status cuti</button>
  </section>`,true,null,'cuti');
  offerRequestedInbox();
+}
+function leaveCancelForm(item){
+ const label=item.status==='PENDING'?'Batalkan pengajuan':'Ajukan pembatalan cuti';
+ return `<details><summary>${label}</summary><form class="permit-form" data-leave-cancel data-id="${esc(item.id)}" data-version="${esc(item.row_version)}">
+  <p class="small muted">${item.status==='PENDING'?'Pengajuan yang masih menunggu dibatalkan dan saldo yang ditahan dilepas.':'Pembatalan cuti yang sudah disetujui menunggu persetujuan atasan sesuai jenjang.'}</p>
+  <label class="field"><span>Alasan pembatalan</span><textarea name="note" rows="2" maxlength="2000" required></textarea></label>
+  <p class="status bad" data-leave-error role="alert" hidden></p><button class="secondary wide" type="submit">${label}</button>
+ </form></details>`;
+}
+async function cancelLeave(form){
+ if(!form.reportValidity())return;
+ const payload={request_id:form.dataset.id,row_version:Number(form.dataset.version),note:form.elements.note.value.trim()};
+ if(!payload.note){leaveError(form,'Isi alasan pembatalan.');return;}
+ leaveError(form,'');leaveBusy(form,true);
+ try{
+  const result=await signedRequest(S.device,'leave-cancel',payload);
+  await cutiScreen(result.status==='CANCELLED'?'Pengajuan cuti dibatalkan.':'Permintaan pembatalan terkirim. Menunggu persetujuan atasan.');
+ }catch(error){leaveError(form,error instanceof FormError?error.message:'Pembatalan belum dapat dikonfirmasi. Perbarui status cuti sebelum mencoba lagi.');}
+ finally{leaveBusy(form,false);}
 }
 function leaveError(form,text){const el=form.querySelector('[data-leave-error]');el.textContent=text||'';el.hidden=!text;}
 function invalidateLeave(form,resetDates=false){
@@ -517,8 +536,8 @@ async function pushTapped(){
   return;
  }
  if(app.querySelector('.success')){inboxRequested=true;await done();return;}
- const form=app.querySelector('[data-leave],[data-permit]');
- if(form&&formTouched(form)){pushBar('Ada pemberitahuan baru. Isian yang belum dikirim akan hilang bila dibuka sekarang.',true);return;}
+ const forms=[...app.querySelectorAll('[data-leave],[data-permit],[data-leave-cancel]')];
+ if(forms.some(formTouched)){pushBar('Ada pemberitahuan baru. Isian yang belum dikirim akan hilang bila dibuka sekarang.',true);return;}
  await openInbox();
 }
 // Lonceng ikut diperbarui saat aplikasi dibuka lagi, status diperbarui, atau pemberitahuan masuk. Layar
@@ -797,6 +816,7 @@ app.addEventListener('input',event=>{
 app.addEventListener('submit',async event=>{
  const permit=event.target.closest('[data-permit]');
  if(permit){event.preventDefault();await submitPermit(permit);return;}
+ const cancelling=event.target.closest('[data-leave-cancel]');if(cancelling){event.preventDefault();await cancelLeave(cancelling);return;}
  const leave=event.target.closest('[data-leave]');if(leave){event.preventDefault();await reviewLeave(leave);return;}
  const form=event.target.closest('[data-paste]');if(!form)return;event.preventDefault();
  const text=form.querySelector('input').value.trim(),match=text.match(/#(daftar|sesi)=([a-f0-9]{64})/);

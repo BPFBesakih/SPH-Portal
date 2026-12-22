@@ -102,7 +102,7 @@ test('no frame when metadata only, when video is paused, or when track ends',()=
 
 test('PWA source and Pages copies are identical and cache version is bumped',()=>{
  for(const file of ['absen.js','absen-core.js','absen-birthday.js','absen-notifications.js','index.html','absen.css','sw.js'])assert.deepEqual(readFileSync(new URL(`../public/absen/${file}`,import.meta.url)),readFileSync(new URL(`../site-info/dist/absen/${file}`,import.meta.url)));
- assert.match(readFileSync(new URL('../public/absen/sw.js',import.meta.url),'utf8'),/sph-absen-v1\.11\.0/);
+ assert.match(readFileSync(new URL('../public/absen/sw.js',import.meta.url),'utf8'),/sph-absen-v1\.12\.0/);
 });
 
 // Jalankan handler UI sebenarnya dengan DOM dan gateway palsu; tidak mengakses absensi produksi.
