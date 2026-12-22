@@ -27,6 +27,8 @@ ALTER TABLE portal.personal_push_devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE portal.personal_push_queue ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON portal.personal_notifications,portal.personal_push_devices,portal.personal_push_queue FROM PUBLIC,anon,authenticated,service_role;
 
+-- Notifications must never block the request that raises them. Every function below runs inside the
+-- leave, permit, purchasing or archive transaction, so a failure is logged (SQLSTATE only) and dropped.
 CREATE FUNCTION portal.personal_notice(recipient text, event_key text, kind text, state text) RETURNS void
 LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN
@@ -34,12 +36,16 @@ BEGIN
  INSERT INTO portal.personal_notifications(employee_id,event_key,kind,state)
  SELECT recipient,$2,$3,$4 FROM portal.employees e WHERE e.id=recipient AND e.is_active=1
  ON CONFLICT DO NOTHING;
- IF FOUND THEN
+ IF NOT FOUND THEN RETURN; END IF;
+ -- A push subscription removed at the same moment must not undo the inbox entry above.
+ BEGIN
   INSERT INTO portal.personal_push_queue AS q(device_id)
   SELECT device_id FROM portal.personal_push_devices WHERE employee_id=recipient ORDER BY device_id
   ON CONFLICT(device_id) DO UPDATE SET generation=q.generation+1,
     due_at=CASE WHEN q.lease IS NULL THEN now() ELSE q.due_at END;
- END IF;
+ EXCEPTION WHEN OTHERS THEN RAISE WARNING 'personal push queue skipped: %',SQLSTATE;
+ END;
+EXCEPTION WHEN OTHERS THEN RAISE WARNING 'personal notice skipped: %',SQLSTATE;
 END $$;
 
 CREATE FUNCTION portal.notify_leave_change() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
@@ -52,6 +58,7 @@ BEGIN
   CASE WHEN pending THEN 'leave-approval' ELSE 'leave-result' END,
   CASE WHEN TG_OP='UPDATE' AND OLD.status='CANCELLATION_PENDING' AND NEW.status='APPROVED' THEN 'CANCELLATION_REJECTED' ELSE NEW.status END);
  RETURN NEW;
+EXCEPTION WHEN OTHERS THEN RAISE WARNING 'notify_leave_change skipped: %',SQLSTATE; RETURN NEW;
 END $$;
 CREATE TRIGGER personal_leave AFTER INSERT OR UPDATE OF status,approver_employee_id ON portal.leave_requests FOR EACH ROW EXECUTE FUNCTION portal.notify_leave_change();
 
@@ -66,6 +73,7 @@ BEGIN
  PERFORM portal.personal_notice(recipient,concat('permit:',NEW.id,':',NEW.status),
   CASE WHEN NEW.status='PENDING' THEN 'permit-approval' ELSE 'permit-result' END,NEW.status);
  RETURN NEW;
+EXCEPTION WHEN OTHERS THEN RAISE WARNING 'notify_permit_change skipped: %',SQLSTATE; RETURN NEW;
 END $$;
 CREATE TRIGGER personal_permit AFTER INSERT OR UPDATE OF status ON portal.attendance_permit_requests FOR EACH ROW EXECUTE FUNCTION portal.notify_permit_change();
 
@@ -90,6 +98,7 @@ BEGIN
   PERFORM portal.personal_notice(recipient,concat('purchase-step:',NEW.id,':',NEW.row_version),'purchase-approval',NEW.step_kind);
  END LOOP;
  RETURN NEW;
+EXCEPTION WHEN OTHERS THEN RAISE WARNING 'notify_purchase_step skipped: %',SQLSTATE; RETURN NEW;
 END $$;
 CREATE TRIGGER personal_purchase_step AFTER INSERT OR UPDATE OF status,target_employee_id ON portal.purchase_approval_steps FOR EACH ROW EXECUTE FUNCTION portal.notify_purchase_step();
 
@@ -102,6 +111,7 @@ BEGIN
   PERFORM portal.personal_notice(NEW.pic_employee_id,concat('purchase-pic:',NEW.id,':',NEW.row_version),'purchase-assigned',NEW.status);
  END IF;
  RETURN NEW;
+EXCEPTION WHEN OTHERS THEN RAISE WARNING 'notify_purchase_change skipped: %',SQLSTATE; RETURN NEW;
 END $$;
 CREATE TRIGGER personal_purchase_change AFTER UPDATE OF status,pic_employee_id ON portal.purchase_requests FOR EACH ROW EXECUTE FUNCTION portal.notify_purchase_change();
 
@@ -110,6 +120,7 @@ BEGIN
  PERFORM portal.personal_notice(u.employee_id,concat('archive:',NEW.id),'archive',NEW.notification_type)
  FROM public.app_users u WHERE u.id=NEW.recipient_user_id AND u.status='ACTIVE';
  RETURN NEW;
+EXCEPTION WHEN OTHERS THEN RAISE WARNING 'notify_archive_recipient skipped: %',SQLSTATE; RETURN NEW;
 END $$;
 CREATE TRIGGER personal_archive AFTER INSERT ON portal.archive_notifications FOR EACH ROW EXECUTE FUNCTION portal.notify_archive_recipient();
 

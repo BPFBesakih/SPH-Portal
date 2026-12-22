@@ -6,7 +6,7 @@ import {randomBytes} from 'node:crypto';
 import {all, one, run, insert, update, tx, audit as localAudit, assert, date, instant, now, today} from './db.mjs';
 import {digest, has as localHas, can as localCan} from './auth.mjs';
 import {attendanceRules, witaDate, shiftDay, parseFlags, buildRecap, dayStatus} from './attendance-rules.mjs';
-import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey, checkoutLimits} from './attendance-form.mjs';
+import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey, checkoutLimits, activeLeaveOn} from './attendance-form.mjs';
 const localDeps = {
   has: localHas,
   can: localCan,
@@ -710,7 +710,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       let noteId = null;
       if (b.status === 'APPROVED') {
         assert(!await one(db, 'SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL', person.id, row.work_date), 'Tanggal ini sudah memiliki keterangan absensi.', 409);
-        assert(!(await leaveDays(db, row.work_date, row.work_date)).some(day => day.employee_id === person.id), 'Tanggal ini sudah tercatat sebagai cuti.', 409);
+        assert(!await activeLeaveOn(db, person.id, row.work_date), 'Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak izin ini, atau tolak/batalkan cutinya lebih dulu.', 409);
         noteId = (await insert(db, 'attendance_day_notes', {
           employee_id: person.id,
           work_date: row.work_date,
@@ -744,6 +744,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     const note = typeof b.note === 'string' ? b.note.trim().slice(0, 500) : '';
     return await tx(db, async () => {
       assert(!await one(db, 'SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL', b.employee_id, day), 'Tanggal ini sudah punya keterangan. Cabut dulu bila ingin mengganti.', 409);
+      assert(b.kind !== 'IZIN' || !await activeLeaveOn(db, b.employee_id, day), 'Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak atau batalkan cutinya dulu bila ingin mencatat izin.', 409);
       const row = await insert(db, 'attendance_day_notes', {
         employee_id: b.employee_id,
         work_date: day,

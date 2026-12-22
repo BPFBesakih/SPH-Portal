@@ -1260,6 +1260,43 @@ test('approval of izin does not replace an existing manual note',async t=>{
  assert.equal(one(f.db,'SELECT status FROM attendance_permit_requests WHERE id=?',pending.id).status,'PENDING');
  assert.equal(one(f.db,'SELECT kind FROM attendance_day_notes WHERE employee_id=?',f.e.guard.id).kind,'SAKIT');
 });
+test('izin from the phone: 7 days back, 31 ahead; older dates are recorded by the supervisor',async t=>{
+ const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard}),day=offset=>shiftDay(today(),offset);
+ const form=async(action,body)=>f.form(action,await sign(device,action,body));
+ const ask=(offset,client_key=randomUUID())=>form('request-permit',{client_key,work_date:day(offset),reason:'Keperluan keluarga'});
+ const page=await form('permits',{});
+ assert.deepEqual([page.earliest_date,page.latest_date],[day(-attendanceRules.permitPastDays),day(attendanceRules.permitFutureDays)]);
+ assert.equal(attendanceRules.permitPastDays,attendanceRules.correctionDays,'sama dengan batas koreksi atasan');
+ await assert.rejects(ask(-8),e=>errorWith(422)(e)&&/paling lambat diajukan 7 hari.*atasan langsung/.test(e.message));
+ await assert.rejects(ask(32),errorWith(422));
+ const key=randomUUID(),first=await ask(-7,key);
+ assert.equal((await ask(31)).status,'PENDING');
+ // Kiriman ulang yang balasannya hilang tetap dikenali walau tanggalnya baru saja lewat batas.
+ run(f.db,'UPDATE attendance_permit_requests SET work_date=? WHERE id=?',day(-8),first.id);
+ assert.equal((await ask(-8,key)).id,first.id);
+ const note=await f.route(f.users.staff,'notes','POST',{employee_id:f.e.guard.id,work_date:day(-9),kind:'IZIN'});
+ assert.equal(note.kind,'IZIN');
+});
+test('izin and cuti never share a date: request, approval and manual note',async t=>{
+ const f=fixture(t),device=await registerDevice(f,{owner:f.e.guard}),day=today();
+ // Tabel hari cuti hanya ada di PostgreSQL; di sini cukup kolom yang dibaca Absensi.
+ f.db.exec('CREATE TABLE leave_request_days(request_id TEXT,employee_id TEXT,work_date TEXT,leave_type TEXT,state TEXT)');
+ const leave=state=>{run(f.db,'DELETE FROM leave_request_days');run(f.db,"INSERT INTO leave_request_days VALUES('cuti',?,?,'ANNUAL',?)",f.e.guard.id,day,state);};
+ const ask=async()=>f.form('request-permit',await sign(device,'request-permit',{client_key:randomUUID(),work_date:day,reason:'Keperluan'}));
+ const cuti=e=>errorWith(409)(e)&&/cuti/.test(e.message);
+ for(const state of ['PENDING','APPROVED']){leave(state);await assert.rejects(ask(),cuti,state);}
+ leave('RELEASED');const request=await ask();
+ for(const state of ['PENDING','APPROVED']){
+  leave(state);
+  await assert.rejects(f.route(f.users.staff,`permits/${request.id}/decision`,'POST',{status:'APPROVED',row_version:1}),cuti,state);
+  await assert.rejects(f.route(f.users.staff,'notes','POST',{employee_id:f.e.guard.id,work_date:day,kind:'IZIN'}),cuti,state);
+ }
+ assert.equal(one(f.db,'SELECT status FROM attendance_permit_requests WHERE id=?',request.id).status,'PENDING');
+ assert.equal(all(f.db,'SELECT * FROM attendance_day_notes').length,0);
+ // Menolak izin dan mencatat sakit atau dinas luar tetap boleh pada hari cuti.
+ await f.route(f.users.staff,`permits/${request.id}/decision`,'POST',{status:'REJECTED',row_version:1});
+ await f.route(f.users.staff,'notes','POST',{employee_id:f.e.guard.id,work_date:day,kind:'SAKIT'});
+});
 test('review queue and reference photos: flagged check-ins, decisions, selfie viewing audited',async t=>{
  const f=fixture(t),{day}=await attendanceDay(f),q=`from=${day}&to=${day}`;
  let review=await f.route(f.users.staff,'review','GET',{},q);

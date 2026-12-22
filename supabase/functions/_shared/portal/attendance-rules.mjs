@@ -19,6 +19,8 @@ export const attendanceRules = Object.freeze({
   photoRetentionDays: 90,
   referenceRetentionDays: 90,
   correctionDays: 7,
+  permitPastDays: 7,
+  permitFutureDays: 31,
   signatureSkewMinutes: 10,
   registrationDays: 7,
   sessionMinutesMax: 30,

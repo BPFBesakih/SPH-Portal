@@ -57,6 +57,46 @@ test('permit, purchasing and archive events target their assigned recipients',as
  assert.equal((await push('peer','notifications')).unread,0);
 });
 
+test('a notification failure never blocks leave, permit, purchasing or archive work',async()=>{
+ const count=async(table,where='true')=>Number((await f.db.query(`SELECT count(*) n FROM ${table} WHERE ${where}`))[0].n);
+ const permit=day=>insert(f.db,'attendance_permit_requests',{employee_id:owner,device_id:phones.employee.id,client_key:randomUUID(),work_date:day,reason:'Fixture',status:'PENDING'});
+ const leave=day=>f.route('employee','','POST',{client_key:randomUUID(),leave_type:'MARRIAGE',dates:[day],reason:'Fixture'});
+ const breakOn=table=>f.pg.exec(`CREATE FUNCTION fixture_break() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'fixture';END$$;CREATE TRIGGER fixture_break BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION fixture_break()`);
+ const repair=()=>f.pg.exec('DROP FUNCTION fixture_break() CASCADE');
+ await push('boss','push-subscribe',{endpoint});
+ // Antrean push gagal: pengajuan tersimpan dan lonceng tetap terisi.
+ await breakOn('personal_push_queue');
+ try{
+  await permit('2026-12-16');assert.equal((await push('boss','notifications')).items[0].kind,'permit-approval');
+  await leave('2026-12-17');assert.equal((await push('boss','notifications')).items[0].kind,'leave-approval');
+  assert.equal((await push('boss','notifications')).unread,2);
+ }finally{await repair();}
+ // Kotak notifikasinya sendiri gagal: pekerjaan utama tetap tersimpan.
+ await breakOn('personal_notifications');
+ try{
+  const request=await permit('2026-12-18');
+  await f.db.query("UPDATE attendance_permit_requests SET status='REJECTED',decided_by=$1,decided_at='now' WHERE id=$2",[f.actors.boss.id,request.id]);
+  assert.equal(await count('attendance_permit_requests',`id='${request.id}' AND status='REJECTED'`),1);
+  const cuti=await leave('2026-12-19');await f.decide('boss',cuti.id);await f.decide('director',cuti.id);
+  assert.equal((await f.row(cuti.id)).status,'APPROVED');
+  const purchase=await insert(f.db,'purchase_requests',{request_code:randomUUID(),requester_employee_id:owner,submitted_by:f.actors.employee.id,org_unit_id:'test-unit',requester_name:'Fixture',requester_no:'01',position_name:'Test',unit_name:'Test',request_date:'2026-12-01',needed_on:'2026-12-05',status:'pending_acknowledgement',estimated_total:1});
+  await insert(f.db,'purchase_approval_steps',{request_id:purchase.id,object_type:'REQUEST',object_id:purchase.id,cycle_no:1,step_kind:'ACKNOWLEDGE',target_kind:'EMPLOYEE',target_employee_id:'employee-boss',target_label:'Fixture',status:'PENDING'});
+  await f.db.query("UPDATE purchase_requests SET status='returned' WHERE id=$1",[purchase.id]);
+  const archive=await insert(f.db,'archive_notifications',{event_id:randomUUID(),notification_type:'HUMAS_DAILY_SUMMARY',recipient_user_id:f.actors.director.id,summary_date:'2026-12-11'});
+  assert.deepEqual([await count('purchase_requests',`id='${purchase.id}' AND status='returned'`),await count('purchase_approval_steps',`request_id='${purchase.id}'`),await count('archive_notifications',`id='${archive.id}'`)],[1,1,1]);
+  assert.equal(await count('personal_notifications'),2,'hanya dua pemberitahuan sebelum gangguan');
+ }finally{await repair();}
+ await permit('2026-12-20');assert.equal((await push('boss','notifications')).unread,3,'normal kembali sesudah gangguan');
+ assert.equal(await count('personal_push_queue'),1);
+});
+
+test('every notification trigger swallows its own error',async()=>{
+ // Pemicu baru pada tabel kerja harus memakai pengaman yang sama.
+ const rows=await f.db.query("SELECT DISTINCT p.proname,p.prosrc FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgname LIKE 'personal\\_%' AND NOT t.tgisinternal ORDER BY 1");
+ assert.deepEqual(rows.map(r=>r.proname).filter(name=>name.startsWith('notify_')),['notify_archive_recipient','notify_leave_change','notify_permit_change','notify_purchase_change','notify_purchase_step']);
+ for(const row of rows.filter(r=>r.proname.startsWith('notify_')))assert.match(row.prosrc,/EXCEPTION WHEN OTHERS THEN RAISE WARNING/,row.proname);
+});
+
 test('signed Pages request binds the owner, keyset pagination and mark-through preserve newer and foreign notices',async()=>{
  for(let i=0;i<33;i++)await emit('notice-'+i);
  await emit('peer','employee-peer');

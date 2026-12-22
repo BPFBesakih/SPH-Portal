@@ -65,3 +65,35 @@ test('an active registered employee without a portal account can apply for speci
  const result=await call(device,'leave-submit',payload('MARRIAGE'));assert.equal((await f.row(result.id)).employee_id,'employee-deviceonly');
  await f.decide('boss',result.id);await f.decide('director',result.id);assert.equal((await call(device,'leave-context')).items[0].status,'APPROVED');
 });
+
+test('izin and cuti on one date: either request is refused, and the last approval checks again',async()=>{
+ const day=today(),notes=()=>f.db.query("SELECT id FROM attendance_day_notes WHERE employee_id='employee-employee' AND revoked_at IS NULL");
+ const note=()=>insert(f.db,'attendance_day_notes',{employee_id:'employee-employee',work_date:day,kind:'IZIN',note:'Keperluan',created_by:f.actors.boss.id});
+ const revoke=id=>f.db.query("UPDATE attendance_day_notes SET revoked_at=$2,revoked_by=$3 WHERE id=$1",[id,new Date().toISOString(),f.actors.boss.id]);
+ const izin=e=>e.status===409&&/sudah tercatat izin di Absensi/.test(e.message);
+ const permit=()=>call(owner,'request-permit',{client_key:randomUUID(),work_date:day,reason:'Keperluan'});
+ const recorded=await note();
+ try{
+  await assert.rejects(()=>call(owner,'leave-preview',payload()),izin);
+  await assert.rejects(()=>call(owner,'leave-submit',payload()),izin);
+  await assert.rejects(()=>f.route('employee','','POST',payload()),izin,'pengajuan dari portal ikut diperiksa');
+ }finally{await revoke(recorded.id);}
+ const leave=await call(owner,'leave-submit',payload());
+ await assert.rejects(permit,e=>e.status===409&&/pengajuan cuti/.test(e.message));
+ // Formulir cuti lama dan pengajuan bersamaan bisa melewati pemeriksaan awal, jadi keputusan memeriksa lagi.
+ const late=await note();
+ await assert.rejects(()=>f.decide('boss',leave.id),izin);assert.equal((await f.row(leave.id)).status,'PENDING');
+ await revoke(late.id);await f.decide('boss',leave.id);
+ const later=await note();
+ await assert.rejects(()=>f.decide('director',leave.id),izin);
+ await f.decide('director',leave.id,'reject');assert.equal((await f.row(leave.id)).status,'REJECTED','menolak cuti selalu boleh');
+ assert.equal((await call(owner,'leave-context')).available_days,12);
+ await revoke(later.id);assert.equal((await notes()).length,0);
+ assert.equal((await permit()).status,'PENDING','cuti yang ditolak membebaskan tanggalnya');
+ await f.db.query('DELETE FROM attendance_permit_requests');
+});
+test('sakit or dinas luar on the same date does not stop a leave request',async()=>{
+ const {id}=await insert(f.db,'attendance_day_notes',{employee_id:'employee-employee',work_date:today(),kind:'DINAS_LUAR',created_by:f.actors.boss.id});
+ try{assert.equal((await call(owner,'leave-submit',payload())).status,'PENDING');}
+ finally{await f.db.query("UPDATE attendance_day_notes SET revoked_at=$2,revoked_by=$3 WHERE id=$1",[id,new Date().toISOString(),f.actors.boss.id]);}
+});

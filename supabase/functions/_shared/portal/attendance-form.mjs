@@ -363,9 +363,21 @@ async function activeDevice(db, deviceId) {
     owner
   };
 }
+function permitRange(nowMs = Date.now()) {
+  const day = witaDate(nowMs);
+  return {
+    earliest_date: shiftDay(day, -attendanceRules.permitPastDays),
+    latest_date: shiftDay(day, attendanceRules.permitFutureDays)
+  };
+}
+export async function activeLeaveOn(db, employeeId, day) {
+  if (typeof db.query !== 'function' && !await one(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='leave_request_days'")) return false;
+  return Boolean(await one(db, "SELECT request_id FROM leave_request_days WHERE employee_id=? AND work_date=? AND state IN ('PENDING','APPROVED') LIMIT 1", employeeId, day));
+}
 async function ownerPermits(db, deviceId) {
   const {owner} = await activeDevice(db, deviceId);
   return {
+    ...permitRange(),
     items: await all(db, 'SELECT r.id,r.work_date,r.reason,r.status,n.revoked_at FROM attendance_permit_requests r LEFT JOIN attendance_day_notes n ON n.id=r.day_note_id WHERE r.employee_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT 30', owner.id)
   };
 }
@@ -381,10 +393,13 @@ async function requestPermit(db, deviceId, payload, requestId) {
       status: prior.status
     };
   }
-  assert(day <= shiftDay(witaDate(Date.now()), 31), 'Keterangan paling jauh 31 hari ke depan.');
+  const {earliest_date, latest_date} = permitRange();
+  assert(day <= latest_date, `Izin paling jauh ${attendanceRules.permitFutureDays} hari ke depan.`);
+  assert(day >= earliest_date, `Izin paling lambat diajukan ${attendanceRules.permitPastDays} hari sesudah tanggalnya. Untuk tanggal yang lebih lama, minta atasan langsung mencatatnya di portal.`);
   assert(!owner.ambiguous && owner.supervisor_employee_id && owner.supervisor_employee_id !== owner.id && await one(db, "SELECT u.id FROM users u JOIN employees e ON e.id=u.employee_id WHERE u.employee_id=? AND u.status='ACTIVE' AND e.is_active=1 LIMIT 1", owner.supervisor_employee_id), 'Atasan langsung belum tersedia di portal. Hubungi SDM untuk memeriksa penempatan dan akun atasan.', 409);
   assert(!await one(db, "SELECT id FROM attendance_permit_requests WHERE employee_id=? AND work_date=? AND status='PENDING'", owner.id, day), 'Pengajuan tanggal ini sedang menunggu persetujuan.', 409);
   assert(!await one(db, 'SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL', owner.id, day), 'Tanggal ini sudah memiliki keterangan absensi.', 409);
+  assert(!await activeLeaveOn(db, owner.id, day), 'Tanggal ini sudah punya pengajuan cuti. Lihat statusnya di menu Cuti.', 409);
   const row = await insert(db, 'attendance_permit_requests', {
     employee_id: owner.id,
     device_id: deviceId,
