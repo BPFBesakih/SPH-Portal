@@ -15,13 +15,15 @@ import { Buffer as __archives_Buffer } from "node:buffer";
 import { randomUUID as __archives_randomUUID } from "node:crypto";
 import { createHash as __archives_createHash } from "node:crypto";
 import { randomUUID as __attendance_randomUUID } from "node:crypto";
-import { Buffer as __attendance_Buffer3 } from "node:buffer";
+import { Buffer as __attendance_Buffer4 } from "node:buffer";
 import { randomBytes as __attendance_randomBytes } from "node:crypto";
 import { createHash as __attendance_createHash } from "node:crypto";
 import { Buffer as __attendance_Buffer } from "node:buffer";
 import { createHash as __attendance_createHash2, webcrypto as __attendance_webcrypto } from "node:crypto";
+import { Buffer as __attendance_Buffer3 } from "node:buffer";
+import { createHash as __attendance_createHash4, randomUUID as __attendance_randomUUID2 } from "node:crypto";
 import { Buffer as __attendance_Buffer2 } from "node:buffer";
-import { createHash as __attendance_createHash3, randomUUID as __attendance_randomUUID2 } from "node:crypto";
+import { createHash as __attendance_createHash3 } from "node:crypto";
 // supabase/functions/_shared/portal/leave-control.mjs
 async function leaveControlEligible(db, user) {
   if (!user?.id) return false;
@@ -10060,15 +10062,17 @@ async function visitsSheetRequest(client, identity, storage, b, env, authorize) 
 // --- Modul Absensi, dibangkitkan dari lib/attendance*.mjs (build-attendance-deploy.mjs) ---
 const __attendance = (() => {
   const randomUUID = __attendance_randomUUID;
-  const Buffer3 = __attendance_Buffer3;
+  const Buffer4 = __attendance_Buffer4;
   const randomBytes = __attendance_randomBytes;
   const createHash = __attendance_createHash;
   const Buffer = __attendance_Buffer;
   const createHash2 = __attendance_createHash2;
   const webcrypto = __attendance_webcrypto;
+  const Buffer3 = __attendance_Buffer3;
+  const createHash4 = __attendance_createHash4;
+  const randomUUID2 = __attendance_randomUUID2;
   const Buffer2 = __attendance_Buffer2;
   const createHash3 = __attendance_createHash3;
-  const randomUUID2 = __attendance_randomUUID2;
 // supabase/functions/_shared/portal/arrays.mjs
 async function asyncMap(items, fn) {
   const out = [];
@@ -10163,7 +10167,7 @@ var shiftFields = `s.code, s.name,
   substr(CAST(s.late_time AS TEXT),1,5) AS late_time, s.end_day_offset`;
 var positionShiftGroups = [{
   positions: ["BPB_S_P056"],
-  shifts: ["50001", "50002"]
+  shifts: ["50001", "50002", "10000", "10001"]
 }, {
   positions: ["BPB_OP_P044", "BPB_OP_P069"],
   shifts: ["20001", "20002", "20003", "20004"]
@@ -10569,7 +10573,15 @@ function buildRecap({ employees, events = [], corrections = [], notes = [], leav
 }
 
 // supabase/functions/_shared/portal/attendance-form.mjs
-var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit"]);
+
+// supabase/functions/_shared/portal/birthdays.mjs
+var birthdayRules = Object.freeze({
+  upcomingDays: 14
+});
+var birthdayModes = Object.freeze(["photo", "initials", "hidden"]);
+
+// supabase/functions/_shared/portal/attendance-form.mjs
+var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit", "leave-context", "leave-preview", "leave-submit", "notification-count", "notifications", "notifications-read", "push-subscribe", "push-unsubscribe", "birthdays", "birthday-photo"]);
 var attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -10583,7 +10595,17 @@ var attendanceFormLimits = Object.freeze({
     "check-location": 800,
     submit: 800,
     permits: 800,
-    "request-permit": 300
+    "request-permit": 300,
+    "leave-context": 300,
+    "leave-preview": 120,
+    "leave-submit": 60,
+    "notification-count": 800,
+    notifications: 800,
+    "notifications-read": 800,
+    "push-subscribe": 120,
+    "push-unsubscribe": 120,
+    birthdays: 800,
+    "birthday-photo": 2e3
   },
   device: {
     context: 120,
@@ -10592,7 +10614,17 @@ var attendanceFormLimits = Object.freeze({
     "check-location": 120,
     submit: 60,
     permits: 120,
-    "request-permit": 30
+    "request-permit": 30,
+    "leave-context": 60,
+    "leave-preview": 60,
+    "leave-submit": 15,
+    "notification-count": 120,
+    notifications: 90,
+    "notifications-read": 120,
+    "push-subscribe": 12,
+    "push-unsubscribe": 12,
+    birthdays: 60,
+    "birthday-photo": 120
   },
   sharedDevice: {
     context: 300,
@@ -10601,7 +10633,17 @@ var attendanceFormLimits = Object.freeze({
     "check-location": 300,
     submit: 150,
     permits: 120,
-    "request-permit": 30
+    "request-permit": 30,
+    "leave-context": 60,
+    "leave-preview": 60,
+    "leave-submit": 15,
+    "notification-count": 120,
+    notifications: 90,
+    "notifications-read": 120,
+    "push-subscribe": 12,
+    "push-unsubscribe": 12,
+    birthdays: 60,
+    "birthday-photo": 120
   }
 });
 var peopleSql = `SELECT e.id,e.full_name,e.is_active,ep.supervisor_employee_id,p.org_unit_id,p.name position_name,p.is_active position_active,u.name unit_name
@@ -10889,7 +10931,7 @@ async function photoOf(db, user, deps, event, scope, kind) {
   return {
     event_id: event.id,
     mime_type: "image/jpeg",
-    data: Buffer3.from(data).toString("base64")
+    data: Buffer4.from(data).toString("base64")
   };
 }
 function tokenPair() {
