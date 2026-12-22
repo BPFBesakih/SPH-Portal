@@ -38,13 +38,17 @@ Tahap 1 mencatat jam **MASUK** dan **PULANG** dengan selfie dan lokasi GPS dari 
    - HP memuat ulang status saat aplikasi kembali aktif, saat tanggal WITA berganti, dan saat batas pulang pemilik HP lewat. Sesudah atasan memasukkan koreksi, pegawai juga bisa menekan **Perbarui status**. Bila muat ulang otomatis gagal karena sinyal atau server sedang sibuk, status lama tetap tampil dengan catatan "Status belum bisa diperbarui"; layar galat penuh hanya muncul bila tombol **Perbarui status** yang gagal.
    - **Perlu dicek** tetap menandai absen pulang lama yang tanpa absen masuk. Tanda ini juga muncul jika catatan masuk pasangannya disisihkan atau koreksi yang mencatat jam masuk dicabut. Sama dengan Rekap, tanda ini hilang begitu ada jam masuk yang berlaku sebelum absen pulang itu (misalnya atasan mencatat jam masuk); absen pulang lama yang tercatat sebelum jam masuk tetap ditandai.
 8. **Absen lebih awal.** Jam masuk yang tercatat mengikuti waktu aktual server. Untuk Sekretariat Senin–Jumat, absen pukul 07.30 WITA diterima di area yang diizinkan. Jadwalnya tetap 08.00–16.00, dengan batas mulai terlambat 08.16. Jika absen pulang pukul 16.00, rentang kehadirannya 8 jam 30 menit. Modul ini belum menghitung lembur.
+9. **Izin dari HP** (PR #67). Pemilik HP pribadi mengajukan izin satu hari lewat menu **Izin**. Atasan langsung memutuskan di **Absensi → Persetujuan Izin**; persetujuan mencatat keterangan Izin di rekap.
+   - Tanggalnya paling lama **7 hari ke belakang** (sama dengan batas koreksi atasan) dan 31 hari ke depan. Untuk tanggal yang lebih lama, atasan langsung mencatat keterangannya sendiri di portal. Batas ini dikirim server ke HP (`permitPastDays` dan `permitFutureDays` di `lib/attendance-rules.mjs`).
+   - **Satu tanggal tidak bisa berisi izin sekaligus cuti.** Izin ditolak bila tanggalnya punya cuti yang menunggu atau disetujui, dan cuti ditolak bila tanggalnya sudah tercatat izin. Keputusan atasan memeriksa sekali lagi, jadi pengajuan yang masuk bersamaan atau lewat formulir `/cuti/` tetap tertahan di tahap persetujuan. Keterangan Izin yang dicatat manual di portal mengikuti aturan yang sama; Sakit dan Dinas luar tidak dibatasi.
+   - Izin yang menunggu tampil di lonceng portal atasan langsung, dan di lonceng HP-nya sesudah migrasi notifikasi dipasang ([NOTIFIKASI-HP.md](NOTIFIKASI-HP.md)).
 
 ## Siapa melihat dan mengubah apa
 
 | Peran | Lihat | Ubah |
 |---|---|---|
 | Pegawai (akun tertaut) | Absen sendiri (tab *Absen saya*) | — (absen harian di HP mengikuti cakupan pada bagian **Cara kerja singkat**) |
-| Atasan (penempatan utama) | Bawahan langsung dan tidak langsung | Hanya bawahan **langsung**: keterangan, koreksi jam (≤ 7 hari), menyisihkan absen salah nama, penilaian, foto acuan |
+| Atasan (penempatan utama) | Bawahan langsung dan tidak langsung | Hanya bawahan **langsung**: persetujuan izin, keterangan, koreksi jam (≤ 7 hari), menyisihkan absen salah nama, penilaian, foto acuan |
 | Pengelola Absensi (`ABSENSI_PENGELOLA`) | Sesuai cakupan role | Semua di atas tanpa batas 7 hari, HP Absen, titik absen (cakupan seluruh organisasi) |
 | Koordinator HP Absen (`ABSENSI_KOORDINATOR`) | Absen sendiri | Mendaftarkan/menonaktifkan HP dan membuka sesi untuk unit cakupannya |
 | Super Admin | Semua | Semua |
@@ -178,6 +182,29 @@ Tanpa migrasi dan tanpa mengubah data. Hanya portal (Hari ini, Absen saya, rinci
 2. Edge `attendance-form` → `0db5f339a19f47e2760552003dcab22053548082a0d3605e6e2bed1d23887dc5` **boleh ditunda**. Berkasnya berubah karena ikut membundel `attendance-schedule.mjs`, tetapi perilaku HP sama dengan `7994d5ae…`: bukti MASUK dan riwayat HP tetap hanya menilai pegawai berjadwal tetap.
 3. Merge PR: bundel `/app/` `portal-db74b2bf9d3a.js` + `portal-17362bdcfe12.css`. Bila Pages lebih dulu dari `portal-api`, portal hanya belum menampilkan keterangan shift perkiraan.
 4. Uji di portal: buka rincian rekap petugas Kunjungan, Parkir, atau Shuttle yang sudah absen pulang; di kolom Masuk tampil *Perkiraan: …* dan keterangan terlambat, di kolom Pulang *Kurang … dari … jam* atau *Jam kerja cukup*. Ekspor Excel punya kolom baru *Shift perkiraan* dan *Kurang jam (menit)* (Rincian harian) serta *Hari kurang jam* dan *Menit kurang jam* (Ringkasan).
+
+### PR #67 — kamera iPhone, Cuti dan Izin dari HP, notifikasi, ulang tahun
+
+Belum dirilis. Urutan ini berlaku untuk seluruh isi PR dan menggantikan SHA serta versi cache di catatan PR sebelumnya. Rincian tiap bagian: [CUTI-HP-TERDAFTAR.md](CUTI-HP-TERDAFTAR.md), [NOTIFIKASI-HP.md](NOTIFIKASI-HP.md), [ULANG-TAHUN.md](ULANG-TAHUN.md).
+
+1. Simpan salinan versi aktif `attendance-form` dan `portal-api`.
+2. Migrasi, berurutan. Semuanya menambah tabel atau kolom baru; berhenti bila salah satu gagal.
+   1. `20261221120000_attendance_permit_requests.sql`
+   2. `20261222100000_leave_attendance_device.sql`
+   3. `20261222110000_personal_notifications.sql`. Bila berkas ini sudah pernah dijalankan dari revisi sebelum pengaman notifikasi (22 Desember 2026), jangan diulang: jalankan enam fungsinya saja (`personal_notice` dan lima `notify_…`) dengan `CREATE OR REPLACE FUNCTION`.
+3. Edge `attendance-form` → `ca2a81366e56e32e3479979d4b691f745915a580deca6aabe4a8822e91034301`.
+4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `f0176ee3463676843964889895b850fc7ad9a47807e8c35c6375c292f57ced30`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
+5. Merge PR: cache `/absen/` `sph-absen-v1.11.0`, bundel `/app/` `portal-ce0100d92650.js` + `portal-13fe0b31c8bb.css`. HP tidak perlu didaftarkan ulang.
+6. Notifikasi ke layar HP memerlukan kunci VAPID dan jadwal, lihat NOTIFIKASI-HP.md. Tanpa langkah ini lonceng di aplikasi tetap berjalan.
+7. Uji dengan HP pegawai dan HP atasan, satu Android dan satu iPhone:
+   - absen MASUK di iPhone: **Nyalakan kamera**, foto, kirim;
+   - ajukan izin dari HP pegawai; lonceng atasan di portal dan di HP bertambah, dan hilang sesudah diputuskan;
+   - ajukan cuti pada tanggal izin itu: ditolak dengan keterangan tanggalnya;
+   - tutup aplikasi, buka lagi: angka lonceng mengikuti pemberitahuan terbaru.
+
+Urutan migrasi → Edge → `portal-api` → Pages dianjurkan. Bila Pages lebih dulu, absen tetap berjalan; hanya menu Cuti, Izin, dan Notifikasi yang belum dapat dimuat.
+
+Rollback: kembalikan kedua Edge dan Pages ke versi sebelumnya. Tabel baru dan pengajuan yang sudah masuk dibiarkan.
 
 ## Riwayat pemasangan awal Tahap 1 (November 2026)
 

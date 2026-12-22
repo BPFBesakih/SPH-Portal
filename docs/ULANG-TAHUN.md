@@ -49,12 +49,7 @@ Rincian pelaksanaannya:
 
 ## Rilis
 
-Bersama bagian lain PR #67, dengan urutan:
-
-1. Migrasi `20261221120000_attendance_permit_requests.sql` (pengajuan Izin; tidak terkait ulang tahun).
-2. Edge `attendance-form`, SHA-256 `d65e9417c22c4a4c6d97696046939dbbab7bd0fe398021c4d13a06d678a34ca7`.
-3. Edge `portal-api`, SHA-256 `2f2c4da1856fda5f07a970ef8d1c630ffa295a733f45e689bf13d90f9221990c`. Paket ini ditambal di atas snapshot PR #67 `7d7223fcea084326ff69373b15449dd3c7bf2068cf3be0c47d72e3abb8e21f24`. Bila versi yang tayang berbeda dari master, tambal ulang dari versi itu.
-4. Merge PR (halaman portal dan `/absen/`, cache `sph-absen-v1.8.0`).
+Bersama bagian lain PR #67. Urutan, SHA-256, dan versi cache ada di `docs/ABSENSI.md` → **Rilis pembaruan** → **PR #67**.
 
 Edge lama dengan halaman baru, atau sebaliknya, tetap aman: ucapannya hanya tidak tampil.
 
