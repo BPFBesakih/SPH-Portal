@@ -238,8 +238,111 @@ try {
   await mobile.getByLabel('Kode / barcode aset').fill('BP.06.27');await mobile.getByLabel('Kode / barcode aset').press('Enter');
   await mobile.getByText('Aset tidak ditemukan.',{exact:false}).waitFor();
   assert.equal(await mobile.getByRole('heading',{name:'Aset ditemukan'}).count(),0);
+  // Reinventarisasi. Pengelola merapikan penulisan lokasi lama ke daftar baku.
+  const sub=one(db,"SELECT id,category_id FROM asset_subcategories WHERE code='27'"),pemda=insert(db,'asset_categories',{ownership:'PEMDA',code:'08',name:'Aktiva Pemda',life_months:48});
+  const pemdaSub=insert(db,'asset_subcategories',{ownership:'PEMDA',category_id:pemda.id,code:'22',name:'Lampu'});
+  const old=(code,name,legacy_location,extra={})=>insert(db,'assets',{ownership:'REGULER',category_id:sub.category_id,subcategory_id:sub.id,code,barcode:code,name,acquired_on:'2023-10-01',acquisition_cost:0,life_months:48,status:'Tersedia',condition:'Baik',legacy_id:'ui-'+code,legacy_location,...extra});
+  old('BP.06.27.10-2023.301','Kursi rapat','GUDANG LT.1');old('BP.06.27.10-2023.302','Meja rapat','Gudang Lantai 1');old('BP.06.27.10-2023.303','Rak arsip','Sekertariat');old('BP.06.27.10-2023.304','Lemari arsip','Sekretariat');old('BP.06.27.10-2023.305','Kipas angin','Pos Jaga Timur');
+  old('PEMDA.08.22.569','Lampu taman','gudang lantai 1',{ownership:'PEMDA',category_id:pemda.id,subcategory_id:pemdaSub.id});
+  await go(manager,'asset-locations');
+  await manager.getByRole('link',{name:'Rapikan lokasi lama'}).click();
+  const row=text=>manager.locator('.asset-location-table tbody tr').filter({has:manager.locator('.asset-location-texts',{hasText:text})});
+  await row('GUDANG LT.1').waitFor();
+  const linkButton=manager.getByRole('button',{name:'Hubungkan yang dicentang'});
+  assert(await linkButton.isDisabled(),'Tidak ada yang tersimpan tanpa centang.');
+  assert.equal(await row('GUDANG LT.1').locator('[data-text]').count(),3);
+  assert.match(await row('Sekertariat').locator('.asset-location-similar').textContent(),/Mirip dengan: Sekretariat/);
+  await manager.getByLabel('Centang semua').check();
+  await row('Pos Jaga Timur').locator('[data-text]').uncheck();
+  await row('GUDANG LT.1').getByRole('combobox').fill('Gudang Lantai 1');
+  await row('Sekertariat').getByRole('combobox').fill('Sekretariat');
+  await manager.locator('[data-location-count]',{hasText:'5 penulisan, 5 aset dicentang'}).waitFor();
+  if(process.env.ASSET_UI_SHOTS){await manager.waitForTimeout(7000);await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/lokasi-lama.png',fullPage:true});}
+  await linkButton.click();
+  await dialog.getByText('2 lokasi baru ditambahkan ke daftar:').waitFor();
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/lokasi-konfirmasi.png'});
+  assert.equal(one(db,'SELECT count(*) n FROM asset_locations').n,0);
+  await submit('Hubungkan');
+  await row('Pos Jaga Timur').waitFor();
+  assert.equal(await manager.locator('.asset-location-table tbody tr').count(),1);
+  assert.deepEqual([one(db,'SELECT count(*) n FROM asset_locations').n,one(db,'SELECT count(*) n FROM assets WHERE location_id IS NOT NULL').n],[2,5]);
+  // Hubungan yang keliru diperbaiki dari tab Sudah dihubungkan.
+  await manager.getByRole('link',{name:'Sudah dihubungkan'}).click();
+  await row('GUDANG LT.1').getByText('GUDANG LT.1').click();
+  await manager.getByRole('button',{name:'Pindahkan yang dicentang'}).click();
+  await manager.getByText('Ganti lokasi baku untuk "GUDANG LT.1"',{exact:false}).waitFor();
+  await row('GUDANG LT.1').getByRole('combobox').fill('Gudang Lantai 2');
+  await manager.getByRole('button',{name:'Pindahkan yang dicentang'}).click();await submit('Hubungkan');
+  await manager.locator('.asset-location-table tbody tr').nth(2).waitFor();
+  // Saringan Lokasi menemukan aset impor yang sudah dihubungkan.
+  await go(manager,'asset-list');await manager.getByText('Saringan lainnya').click();
+  await manager.getByLabel('Lokasi',{exact:true}).selectOption({label:'Sekretariat'});await manager.getByRole('button',{name:'Terapkan'}).click();
+  await manager.getByText('Kursi rapat',{exact:true}).waitFor({state:'detached'});await manager.getByText('Lemari arsip',{exact:true}).waitFor();
+  assert.equal(await manager.locator('.asset-register tbody tr').count(),2);
+  // Edit Data Aset: lokasi bisa diganti, lokasi baru diberi tahu lebih dulu, perpindahan masuk History.
+  await manager.getByRole('button',{name:'Edit',exact:true}).first().click();
+  assert.equal(await dialog.getByLabel('Lokasi',{exact:false}).inputValue(),'Sekretariat');
+  await dialog.getByLabel('Lokasi',{exact:false}).fill('Ruang Arsip');
+  await dialog.getByText('Akan ditambahkan sebagai lokasi baru.',{exact:false}).waitFor();
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/edit-lokasi.png'});
+  await submit();
+  assert.equal(one(db,"SELECT notes FROM asset_events WHERE kind='Pindah Lokasi'").notes,'Diubah lewat Edit Data Aset · Lokasi: Sekretariat → Ruang Arsip');
+
+  // Petugas di HP: ruangan dipilih sekali, BP dan Pemda dicek bergantian.
+  const widthOk=async label=>assert(await mobile.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth),label+' melampaui layar HP.');
+  await go(mobile,'asset-check');
+  const room=mobile.getByLabel('Lokasi sekarang'),codeField=mobile.getByLabel('Kode / barcode aset'),form=mobile.locator('[data-check-form]');
+  await room.fill('Ruang Entah');await mobile.getByText('minta Pengelola Aset menambahkannya',{exact:false}).waitFor();
+  await room.fill('Ruang Arsip');await room.press('Tab');
+  await codeField.fill('BP.06.27.10-2023.301');await codeField.press('Enter');await form.waitFor();
+  assert.equal(await form.getByLabel('Lokasi',{exact:false}).inputValue(),'Ruang Arsip');
+  assert.equal(await mobile.locator('[data-move-note]').textContent(),'Lokasi akan diubah dari Gudang Lantai 2 ke Ruang Arsip.');
+  await form.getByText('Rusak ringan').click();await form.getByLabel('Nama Pengguna').fill('Tamu Pura');
+  if(process.env.ASSET_UI_SHOTS){await mobile.waitForTimeout(7000);await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-cek-cepat.png',fullPage:true});}
+  await widthOk('Cek Cepat');
+  await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await form.waitFor({state:'detached'});
+  await mobile.getByRole('heading',{name:'Baru dicek · 1 barang'}).waitFor();await mobile.getByText('Kursi rapat tersimpan.').waitFor();
+  if(process.env.ASSET_UI_SHOTS)await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-cek-tersimpan.png'});
+  const chair=one(db,"SELECT a.*,l.name location FROM assets a JOIN asset_locations l ON l.id=a.location_id WHERE a.code='BP.06.27.10-2023.301'");
+  assert.deepEqual([chair.location,chair.condition,chair.legacy_employee,chair.status],['Ruang Arsip','Rusak Ringan','Tamu Pura','Digunakan']);
+  assert.equal(await codeField.inputValue(),'');
+  // Label Pemda di halaman yang sama; ruangan tetap terisi setelah halaman dimuat ulang.
+  await mobile.reload();await mobile.locator('[data-asset-page="asset-check"][data-bound]').waitFor();
+  assert.equal(await room.inputValue(),'Ruang Arsip');
+  await codeField.fill('PEMDA.08.22.569');await codeField.press('Enter');await form.waitFor();
+  await mobile.locator('[data-check-result]').getByText('Aset Pemda',{exact:true}).waitFor();
+  // Bila data lebih dulu diubah petugas lain, simpanan ditolak dan barang bisa dimuat ulang.
+  db.prepare("UPDATE assets SET row_version=row_version+1 WHERE code='PEMDA.08.22.569'").run();
+  await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await mobile.getByRole('button',{name:'Muat ulang barang ini'}).click();
+  await mobile.locator('[data-check-form] .form-error:empty').waitFor({state:'attached'});
+  await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await form.waitFor({state:'detached'});
+  // Barang tidak ketemu: lokasi dan pengguna terkunci, laporannya menunggu persetujuan.
+  await codeField.fill('BP.06.27.10-2023.305');await codeField.press('Enter');await form.waitFor();
+  await form.getByText('Tidak ketemu/hilang').click();
+  assert(await form.getByLabel('Lokasi',{exact:false}).isDisabled());
+  await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await form.waitFor({state:'detached'});
+  assert.deepEqual(Object.values(one(db,"SELECT h.kind,h.decision,h.location_id FROM asset_events h JOIN assets a ON a.id=h.asset_id WHERE a.code='BP.06.27.10-2023.305'")),['Hilang','PENDING',null]);
+  await codeField.fill('BP.06.27.10-2023.305');await codeField.press('Enter');
+  await mobile.getByText('dilaporkan tidak ketemu dan menunggu persetujuan',{exact:false}).waitFor();
+  assert.equal(await form.count(),0);
+  if(process.env.ASSET_UI_SHOTS)await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-cek-tertunda.png',fullPage:true});
+  await widthOk('Daftar baru dicek');
+  // Kamera terbuka lagi setelah menyimpan dan tidak membaca label yang sama dua kali.
+  const showQr=code=>mobile.evaluate(async image=>{
+    const canvas=window.uiQr||=Object.assign(document.createElement('canvas'),{width:360,height:360}),frame=new Image();
+    frame.src='data:image/svg+xml,'+encodeURIComponent(image);await frame.decode();
+    const draw=canvas.getContext('2d');draw.fillStyle='white';draw.fillRect(0,0,360,360);draw.drawImage(frame,30,30,300,300);
+    navigator.mediaDevices.getUserMedia=async()=>{const stream=canvas.captureStream(8),timer=setInterval(()=>{draw.fillRect(0,0,1,1);if(stream.getTracks()[0].readyState==='ended')clearInterval(timer);},100);return stream;};
+  },encodeQR(code,'svg',{ecc:'medium'}));
+  await showQr('BP.06.27.10-2023.302');
+  await mobile.getByRole('button',{name:'Kamera'}).click();await form.waitFor();
+  await form.getByRole('button',{name:'Simpan dan lanjut'}).click();
+  await mobile.locator('[data-camera-status]',{hasText:'Meja rapat tersimpan. Arahkan kamera ke label berikutnya.'}).waitFor();
+  await showQr('BP.06.27.10-2023.304');
+  await mobile.locator('[data-check-result]').getByRole('heading',{name:'Lemari arsip'}).waitFor();
+  await form.getByRole('button',{name:'Lewati'}).click();await mobile.locator('dialog[open]').waitFor();await mobile.keyboard.press('Escape');
   assert.deepEqual(failures,[]);
-  console.log('Lulus: desktop dan HP, register, cetak QR massal, ekspor, History, mutasi, laporan, kamera QR sintetis, dan batas izin.');
+  console.log('Lulus: desktop dan HP, register, cetak QR massal, ekspor, History, mutasi, laporan, kamera QR sintetis, batas izin, rapikan lokasi lama, dan Cek Cepat.');
 } finally {
   await browser?.close();await new Promise(done=>server.close(done));db.close();rmSync(dir,{recursive:true,force:true});
 }

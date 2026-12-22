@@ -8,16 +8,45 @@ Ruang kerja **Aset** tersedia di pemilih modul Portal untuk akun dengan izin ase
 - **Daftar Aset** menyediakan pencarian, saringan, detail, pencetakan QR satu atau beberapa unit dan ekspor hasil saringan bagi peran yang berhak. Kode vendor lama dengan titik atau tanda hubung tetap disimpan persis. Aset BP baru mendapat nomor lanjutan per kategori dan subkategori. **Jumlah** menghasilkan satu kode untuk setiap unit. Pilih **Urutan → Terakhir diinput** untuk menampilkan aset yang paling baru dicatat di atas beserta kolom **Diinput** (WITA). Untuk data hasil impor, waktu itu adalah waktu input di platform lama. Data impor yang tidak membawa waktu input dari platform lama tampil **Tidak tercatat** dan diletakkan paling akhir, bukan dianggap terbaru karena waktu impornya. Ekspor mengikuti urutan yang dipilih.
 - **Cetak label** membuat satu label QR berukuran 50 × 30 mm per halaman untuk printer label thermal Clabel, tanpa aplikasi Clabel trade. **Susunan label** memilih QR + kode (seperti label yang sudah tertempel) atau QR + nama aset + kode; pilihan diingat di browser itu. Pengaturan sekali per komputer: pasang driver Windows Clabel (unduhan "Print Driver" di situs Clabel) sehingga printer muncul di Printer & scanner, lalu di **Preferensi pencetakan** (Printing preferences) printer itu set ukuran kertas 50 × 30 mm dan jenis kertas label bercelah (gap). Saat mencetak dari Chrome/Edge: pilih printer label, Margin **Default**, Skala **Default**, matikan **Header dan footer**. Cetak satu label uji dulu setiap kali ganti gulungan stiker.
 - **Nama Pengguna** diketik bebas seperti platform lama, misalnya nama pegawai, tamu, atau ruangan. Daftar pegawai muncul sebagai saran. Nama yang sama dengan nama satu pegawai aktif otomatis ditautkan ke pegawai itu (huruf besar/kecil, spasi di tepi, dan spasi ganda diabaikan, baik pada nama yang diketik maupun nama di data pegawai); nama lain disimpan sebagai teks. Isian kosong atau hanya tanda strip (`-`, `--`) berarti tanpa pengguna. Di Tambah Aset, mengisi nama mengubah Status menjadi Digunakan. Mengubah atau mengosongkan Nama Pengguna di **Edit Data Aset** otomatis mencatat Penyerahan atau Pengembalian bertanggal hari ini di History, dengan catatan `Pengguna: lama → baru`, dan status ikut Digunakan atau Tersedia. Data lama yang bernama pengguna tetapi statusnya bukan Digunakan (mis. Tersedia atau Perbaikan) tetap mencatat Pengembalian saat namanya dikosongkan; statusnya tidak berubah dan catatannya diberi `Status tetap …`.
-- **History** mencatat pengecekan, penyerahan, pengembalian, perbaikan, hilang dan penghapusan. Tanggal mengikuti WITA. Pencatatan mundur hingga 30 hari meminta alasan. Penyerahan mencatat pengguna baru (nama bebas, lokasi tujuan boleh dikosongkan), pengembalian mengosongkan pemegang. Keduanya menambahkan `Pengguna: lama → baru` ke catatan. Laporan hilang dan penghapusan menunggu keputusan pengelola. Persetujuan dengan tanggal keluar yang memengaruhi periode penyusutan tertutup akan ditolak. Tambahkan berita acara untuk penghapusan. Pembatalan pencatatan aset memerlukan alasan.
+- **Lokasi** selalu dipilih dari daftar baku di **Pengaturan → Lokasi**. Huruf besar/kecil dan spasi ganda diabaikan saat dicocokkan. Pengelola Aset dapat mengetik lokasi yang belum ada; layar memberi tahu bahwa nama itu akan ditambahkan sebagai lokasi baru. Petugas hanya dapat memilih yang sudah ada, supaya daftarnya tidak kembali beragam. Mengubah Lokasi di **Edit Data Aset** otomatis mencatat **Pindah Lokasi** bertanggal hari ini di History dengan catatan `Lokasi: lama → baru`. Kondisi dan status tetap diubah lewat Tambah Riwayat/Pengecekan atau Cek Cepat.
+- **History** mencatat pengecekan, penyerahan, pengembalian, perbaikan, hilang dan penghapusan. Tanggal mengikuti WITA. Pencatatan mundur hingga 30 hari meminta alasan. Penyerahan mencatat pengguna baru (nama bebas, lokasi tujuan boleh dikosongkan), pengembalian mengosongkan pemegang. Keduanya menambahkan `Pengguna: lama → baru` ke catatan. Setiap riwayat yang memindahkan barang menambahkan `Lokasi: lama → baru`. Laporan hilang dan penghapusan menunggu keputusan pengelola. Persetujuan dengan tanggal keluar yang memengaruhi periode penyusutan tertutup akan ditolak. Tambahkan berita acara untuk penghapusan. Pembatalan pencatatan aset memerlukan alasan.
 - **Inventory** memuat data barang, satuan, kategori, group, ambang stok dan kartu stok. Petugas mencatat barang masuk dan keluar. Pengelola dapat melakukan opname, koreksi dan mutasi pembalik. Saldo sesudah mutasi harus nol atau lebih. Satuan terkunci setelah barang memiliki saldo atau riwayat mutasi. Daftar Inventory juga memiliki **Urutan → Terakhir diinput**.
 - **Penyusutan** menampilkan perhitungan bulanan mulai bulan perolehan. **Laporan** menampilkan harga perolehan, beban bulan ini, akumulasi, nilai buku dan jumlah aset per kelompok. Angka penyusutan dan laporan menggambarkan posisi akhir bulan: aset yang dibatalkan karena salah input tidak dihitung, dan aset Hilang atau Dihapuskan tidak dihitung lagi mulai bulan keluarnya. Keuangan dapat menyimpan saldo awal yang disahkan dan menutup bulan, termasuk bulan tanpa aset. Angka periode tertutup dibaca kembali dari snapshot. Gunakan ekspor Excel atau **Cetak / PDF** untuk laporan bertanda tangan.
+
+## Inventarisasi ulang
+
+### 1. Rapikan lokasi lama (Pengelola Aset, sekali di awal)
+
+Aset impor menyimpan lokasi sebagai teks bebas (`assets.legacy_location`), sehingga belum muncul di saringan Lokasi. Buka **Pengaturan → Lokasi → Rapikan lokasi lama**.
+
+1. Portal mengelompokkan penulisan yang setara, misalnya `GUDANG LT.1` dan `Gudang Lantai 1`, lalu mengusulkan satu nama. Angka yang berbeda (Lantai 1 dan Lantai 2) tidak pernah digabung. Penulisan yang mirip, misalnya beda satu huruf, hanya diberi keterangan **Mirip dengan**.
+2. Centang penulisan yang benar dan perbaiki nama lokasi bakunya. Beri nama yang sama pada dua baris untuk menyatukannya.
+3. Tekan **Hubungkan yang dicentang**, periksa ringkasan jumlah aset dan lokasi baru, lalu simpan. Tidak ada yang berubah sebelum langkah ini.
+
+Perapian bukan perpindahan barang, jadi tidak masuk History; jejaknya ada di audit (`LINK`). Teks aslinya tetap disimpan. Hubungan yang keliru diperbaiki di **Sudah dihubungkan**. Aset yang lokasinya sudah dikonfirmasi lewat pengecekan atau diubah lewat Edit tidak ikut berpindah.
+
+### 2. Cek Cepat (petugas, per ruangan)
+
+1. Buka **Cek Cepat** di HP dan pilih **Lokasi sekarang**. Pilihan itu diingat di peramban sampai diganti.
+2. Pindai label dengan **Kamera** atau scanner, atau ketik kodenya. Aset BP dan Pemda dicari sekaligus.
+3. Pilih hasil: Baik, Rusak ringan, Rusak berat, atau Tidak ketemu/hilang. Periksa Lokasi dan Nama Pengguna. Bila berbeda dari catatan, layar menuliskan perubahan yang akan disimpan.
+4. Tekan **Simpan dan lanjut**. Kamera terbuka lagi untuk barang berikutnya dan mengabaikan label yang baru saja diproses.
+
+Satu simpanan mencatat **Pengecekan** dan tanggal terakhir dicek. Perubahan pengguna menjadi riwayat Penyerahan atau Pengembalian tersendiri. Semuanya tersimpan bersama atau tidak sama sekali. Bila sinyal terputus saat menyimpan dan muncul pesan data sudah berubah, tekan **Muat ulang barang ini**; tanda **Sudah dicek hari ini** berarti simpanan sebelumnya sudah masuk. Cek Cepat memerlukan sambungan internet.
+
+- Barang tanpa label atau label rusak: **Hilang Barcode**.
+- Barang yang tidak ketemu: ketik kodenya, pilih **Tidak ketemu/hilang**. Status resmi Hilang menunggu persetujuan Pengelola Aset. Pengelola menemukan usulannya di Daftar Aset lewat **Saringan lainnya → Hasil inventarisasi → Tidak ketemu/hilang**, lalu **Lihat usulan kehilangan**.
+- Lokasi yang belum ada di daftar: petugas meminta Pengelola Aset menambahkannya.
+- Aset berstatus Hilang atau Dihapuskan yang ternyata ditemukan belum bisa dikembalikan ke register lewat layar. Catat kodenya untuk Pengelola.
+
+Jangan mulai merapikan lokasi atau Cek Cepat selama data di portal masih berupa impor pratinjau yang akan dihapus. Skrip hapus pratinjau (PR #57) menolak berjalan bila sudah ada data yang dibuat di portal; bila dipaksa, daftar lokasi, hubungan lokasi, dan hasil pengecekan ikut terhapus.
 
 ## Akses
 
 | Template peran | Tugas utama |
 | --- | --- |
-| ASET_PETUGAS | Membaca register, mengecek aset, mencatat History dan mencetak label. Nilai perolehan dan nilai buku disembunyikan. |
-| ASET_PENGELOLA | Mengelola register dan daftar referensi, memeriksa kejadian, menyetujui penghapusan atau kehilangan dan membatalkan kesalahan. |
+| ASET_PETUGAS | Membaca register, mengecek aset (termasuk Cek Cepat), mencatat History dan mencetak label. Memilih lokasi dari daftar, tidak menambah lokasi baru. Nilai perolehan dan nilai buku disembunyikan. |
+| ASET_PENGELOLA | Mengelola register dan daftar referensi, merapikan dan menambah lokasi, memeriksa kejadian, menyetujui penghapusan atau kehilangan dan membatalkan kesalahan. |
 | ASET_KEUANGAN | Memeriksa nilai, menyetujui saldo awal, menutup bulan serta mengekspor laporan aset dan rekap persediaan. |
 | ASET_PIMPINAN | Melihat nilai, register, penyusutan dan laporan aset. |
 | PERSEDIAAN_PETUGAS | Membaca barang dan mencatat mutasi masuk atau keluar. |
@@ -70,5 +99,16 @@ Rollback: deploy kembali salinan `portal-api` dan revert merge. Nama yang sudah 
 ### Rilis label 50 × 30 mm
 
 Hanya Pages (berkas `public/assets.js`, `public/asset-ui.js`, `public/assets.css`); tanpa migrasi dan tanpa deploy `portal-api`. Rollback: revert merge.
+
+### Rilis lokasi baku dan Cek Cepat
+
+Tanpa migrasi: memakai tabel `asset_locations` dan kolom `assets.location_id`/`legacy_location` yang sudah ada.
+
+1. Simpan salinan `portal-api` aktif, lalu deploy `supabase/deploy/portal-api/index.ts` SHA-256 `b2ca58dfc23def30a647eb16539924c02714da5a5be3c7859c6d402abe15ca6f`, dibangun dari snapshot master `c8cdabc` (`de44d78f943de0b75e12cab5a635e9b1e427198da735fbc8805f6f34c1a6bbda`). Bila SHA-256 versi aktif lain, jalankan `node scripts/build-assets-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya.
+2. Merge ke `master`; Pages menayangkan bundel `portal-98c951da3c7a.js`.
+
+Deploy `portal-api` sebelum merge. Pages baru dengan API lama mengabaikan Nama Pengguna yang diubah di Cek Cepat, menolak perubahan Lokasi di Edit Data Aset, dan tidak menampilkan **Rapikan lokasi lama**. API baru dengan Pages lama aman.
+
+Rollback: deploy kembali salinan `portal-api` dan revert merge. Lokasi yang sudah dihubungkan dan riwayat yang sudah tercatat tetap tampil dengan versi lama. Untuk melepas hubungan yang belum dikonfirmasi: `UPDATE portal.assets SET location_id=NULL,row_version=row_version+1 WHERE location_id IS NOT NULL AND legacy_location IS NOT NULL AND voided_at IS NULL;`
 
 Integrasi penerimaan Pengadaan, Asetku, permintaan barang oleh unit dan cakupan per unit mengikuti tahap setelah operasional awal.

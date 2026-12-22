@@ -196,4 +196,32 @@ try{
   const returned=await one(db,"SELECT kind,notes FROM asset_events WHERE asset_id=? AND notes LIKE '%Status tetap%'",fresh.id);
   assert.deepEqual([returned.kind,returned.notes],['Pengembalian','Diubah lewat Edit Data Aset · Pengguna: Ruang Rapat → — · Status tetap Tersedia']);
   console.log('PASS pencocokan nama pegawai berspasi ganda dan Pengembalian data lama tercatat');
+
+  // Reinventarisasi: penulisan lokasi lama dihubungkan ke daftar baku, lalu Cek Cepat menyimpan kondisi, lokasi dan pengguna sekaligus.
+  const kind=await one(db,"SELECT category_id,subcategory_id,ownership FROM assets WHERE id='asset-1'");
+  const old=(n,legacy_location)=>insert(db,'assets',{...kind,code:'BP.06.27.10-2023.'+n,barcode:'BP.06.27.10-2023.'+n,name:'Kursi '+n,acquired_on:'2023-10-01',acquisition_cost:0,life_months:48,status:'Tersedia',condition:'Baik',legacy_id:'lok-'+n,legacy_location});
+  const chairs=[await old('901','GUDANG LT.1'),await old('902','Gudang Lantai 1'),await old('903','Pos Jaga')];
+  const openTexts=async()=>(await route(manager,'assets/location-texts')).rows.map(r=>[r.text,r.total,r.pemda]);
+  const waiting=await openTexts();
+  for(const text of ['GUDANG LT.1','Gudang Lantai 1','Pos Jaga'])assert.deepEqual(waiting.find(r=>r[0]===text),[text,1,0]);
+  await assert.rejects(route(officer,'assets/location-texts'),e=>e.status===403);
+  // Gateway membungkus tiap permintaan dalam satu transaksi, jadi satu baris yang ditolak membatalkan semuanya.
+  await pg.exec('BEGIN');
+  await assert.rejects(route(manager,'assets/location-links','','POST',{links:[{texts:['GUDANG LT.1'],name:'Gudang Lantai 1'},{texts:['Tidak ada'],name:'Lain'}]}),e=>e.status===409);
+  await pg.exec('ROLLBACK');
+  assert.equal((await one(db,'SELECT location_id FROM assets WHERE id=?',chairs[0].id)).location_id,null);
+  assert.deepEqual(await route(manager,'assets/location-links','','POST',{links:[{texts:['GUDANG LT.1','Gudang Lantai 1'],name:'Gudang Lantai 1'},{texts:['Pos Jaga'],name:'Pos Jaga'}]}),{assets:3,created:2});
+  const store=await one(db,"SELECT id FROM asset_locations WHERE name='Gudang Lantai 1'"),guardPost=await one(db,"SELECT id FROM asset_locations WHERE name='Pos Jaga'");
+  assert.equal((await route(officer,'assets/register','location_id='+store.id)).total,2);
+  const checked=await route(officer,'assets/events','','POST',{asset_id:chairs[0].id,kind:'Pengecekan',condition:'Rusak Ringan',event_date:today(),location_id:guardPost.id,holder_name:'I Wayan Sudi',row_version:2});
+  assert.deepEqual([checked.asset.location_name,checked.asset.condition,checked.asset.employee_id,checked.asset.status,checked.asset.last_checked_on],['Pos Jaga','Rusak Ringan',spaced.id,'Digunakan',today()]);
+  assert.equal(checked.event.notes,'Lokasi: Gudang Lantai 1 → Pos Jaga');
+  assert.equal((await one(db,'SELECT count(*) n FROM asset_events WHERE asset_id=?',chairs[0].id)).n,2);
+  await assert.rejects(route(officer,'assets/events','','POST',{asset_id:chairs[1].id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_name:'Ruang Entah',row_version:2}),/belum ada di daftar/);
+  // Memperbaiki hubungan yang keliru tidak memindahkan barang yang tempatnya sudah dikonfirmasi.
+  assert.deepEqual(await route(manager,'assets/location-links','','POST',{links:[{texts:['GUDANG LT.1','Gudang Lantai 1'],from_location_id:store.id,location_id:guardPost.id}]}),{assets:1,created:0});
+  const relocated=(await route(manager,'assets/register/'+chairs[2].id,'','PATCH',{location_name:'Ruang Arsip',row_version:2})).asset;
+  assert.equal(relocated.location_name,'Ruang Arsip');
+  assert.equal((await one(db,'SELECT notes FROM asset_events WHERE asset_id=?',chairs[2].id)).notes,'Diubah lewat Edit Data Aset · Lokasi: Pos Jaga → Ruang Arsip');
+  console.log('PASS lokasi baku, Cek Cepat dan perubahan lokasi lewat Edit Data Aset');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}

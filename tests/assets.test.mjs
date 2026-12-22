@@ -6,6 +6,7 @@ import { seedPermissions } from '../lib/auth.mjs';
 import { assetRoutes, assetScanToken } from '../lib/assets.mjs';
 import { claimFile, fileAllowed } from '../lib/files.mjs';
 import { assetFinanceRoutes } from '../lib/inventory.mjs';
+import { suggestLocations } from '../public/asset-locations.js';
 
 function fixture(t) {
  const db=openDb(':memory:');
@@ -276,4 +277,123 @@ test('Hasil inventarisasi memiliki empat pilihan dan kehilangan tetap melalui pe
  assert.equal(detail().status,'Hilang');assert.equal(detail().pending_loss,0);assert.equal(list('Hilang').length,1);
  assert.equal(detail().condition,'Rusak Berat'); // histori kondisi fisik tidak disamarkan.
  assert.equal(get(db,'assets',asset.id).retired_on,today());
+});
+
+test('Lokasi di Edit Data Aset: mengikuti daftar baku, tercatat di History, dan lokasi baru hanya dari Pengelola',t=>{
+ const {db,manager,officer,call,body,location}=fixture(t);
+ const histories=id=>call(officer,'GET','assets/events',{},{asset_id:id}).rows;
+ const a=call(manager,'POST','assets/register',{...body,quantity:1,location_name:' gudang '}).rows[0];
+ assert.deepEqual([a.location_id,a.location_name],[location.id,'Gudang']);
+ // Lokasi yang sama tidak menambah riwayat.
+ const same=call(manager,'PATCH','assets/register/'+a.id,{location_id:location.id,row_version:a.row_version}).asset;
+ assert.equal(histories(a.id).length,0);
+ // Nama baru dari Pengelola masuk ke daftar satu kali saja, walau ditulis dengan huruf dan spasi berbeda.
+ const moved=call(manager,'PATCH','assets/register/'+a.id,{location_name:'Ruang  Rapat',row_version:same.row_version}).asset;
+ assert.equal(moved.location_name,'Ruang Rapat');
+ const [event]=histories(a.id);
+ assert.deepEqual([event.kind,event.event_date,event.notes,event.from_location_id,event.location_id,event.decision],
+  ['Pindah Lokasi',today(),'Diubah lewat Edit Data Aset · Lokasi: Gudang → Ruang Rapat',location.id,moved.location_id,'APPROVED']);
+ const other=call(manager,'POST','assets/register',{...body,quantity:1,location_name:'RUANG RAPAT',operation_id:randomUUID()}).rows[0];
+ assert.equal(other.location_id,moved.location_id);
+ assert.equal(one(db,'SELECT count(*) n FROM asset_locations').n,2);
+ assert.throws(()=>call(manager,'POST','assets/locations',{name:'ruang rapat'}),{status:409});
+ // Kondisi dan status tetap hanya lewat riwayat; petugas tidak bisa mengedit data aset.
+ assert.throws(()=>call(manager,'PATCH','assets/register/'+a.id,{condition:'Rusak Berat',row_version:moved.row_version}),/status atau kondisi/);
+ assert.throws(()=>call(officer,'PATCH','assets/register/'+a.id,{location_id:location.id,row_version:moved.row_version}),{status:403});
+ // Lokasi dan Nama Pengguna yang diubah bersama menghasilkan dua riwayat; pengosongan lokasi juga tercatat.
+ const both=call(manager,'PATCH','assets/register/'+a.id,{location_id:null,holder_name:'Tamu',row_version:moved.row_version}).asset;
+ assert.deepEqual([both.location_name,both.employee_name,both.status],[null,'Tamu','Digunakan']);
+ assert.deepEqual(histories(a.id).map(e=>e.kind).sort(),['Penyerahan','Pindah Lokasi','Pindah Lokasi']);
+ assert(histories(a.id).some(e=>e.notes==='Diubah lewat Edit Data Aset · Lokasi: Ruang Rapat → —'));
+ // Selama ada laporan kehilangan yang menunggu, lokasi tidak bisa diubah.
+ call(officer,'POST','assets/events',{asset_id:a.id,kind:'Hilang',event_date:today(),row_version:both.row_version});
+ assert.throws(()=>call(manager,'PATCH','assets/register/'+a.id,{location_id:location.id,row_version:get(db,'assets',a.id).row_version}),{status:409});
+});
+
+test('Cek Cepat: kondisi, lokasi dan pengguna tersimpan sekali kirim, untuk aset BP dan Pemda',t=>{
+ const {db,manager,officer,call,body,location}=fixture(t);
+ const employee=insert(db,'employees',{employee_no:'0008',full_name:'Ni Luh Sari',employment_status:'AKTIF',joined_on:'2024-01-01'});
+ const room=call(manager,'POST','assets/locations',{name:'Ruang Arsip'}).item;
+ const a=call(manager,'POST','assets/register',{...body,quantity:1,location_id:location.id}).rows[0];
+ const check=(asset,extra)=>call(officer,'POST','assets/events',{asset_id:asset.id,kind:'Pengecekan',event_date:today(),row_version:asset.row_version,...extra});
+ const {event,asset}=check(a,{condition:'Rusak Ringan',location_id:room.id,holder_name:'ni luh sari',notes:'Roda patah'});
+ assert.deepEqual([asset.condition,asset.location_name,asset.employee_id,asset.status,asset.last_checked_on],['Rusak Ringan','Ruang Arsip',employee.id,'Digunakan',today()]);
+ assert.equal(event.notes,'Roda patah · Lokasi: Gudang → Ruang Arsip');
+ assert.equal(event.recorded_by,officer.id);
+ assert.equal(Object.hasOwn(asset,'acquisition_cost'),false); // petugas tetap tidak menerima harga
+ const rows=()=>call(officer,'GET','assets/events',{},{asset_id:a.id}).rows;
+ assert.equal(rows().find(e=>e.kind==='Penyerahan').notes,'Diubah lewat Cek Cepat · Pengguna: — → Ni Luh Sari');
+ // Kiriman ulang karena sinyal putus ditolak tanpa mencatat dua kali.
+ assert.throws(()=>check(a,{condition:'Rusak Ringan',location_id:room.id,holder_name:'ni luh sari'}),{status:409});
+ assert.equal(rows().length,2);
+ // Tanpa perubahan lokasi dan pengguna, hanya satu Pengecekan tanpa catatan perpindahan.
+ const again=check(asset,{condition:'Baik',location_id:room.id});
+ assert.deepEqual([again.event.notes,again.asset.location_id,again.asset.employee_id],[null,room.id,employee.id]);
+ // Petugas tidak bisa menambah lokasi di luar daftar, dan penolakannya tidak menyimpan apa pun.
+ assert.throws(()=>check(again.asset,{condition:'Baik',location_name:'Ruang Entah',holder_name:'Lain'}),/belum ada di daftar/);
+ assert.equal(get(db,'assets',a.id).row_version,again.asset.row_version);
+ assert.equal(rows().length,3);
+ // Barang dalam perbaikan tidak bisa berganti pengguna lewat pengecekan; seluruh kiriman dibatalkan.
+ const repair=call(officer,'POST','assets/events',{asset_id:a.id,kind:'Perbaikan',event_date:today(),row_version:again.asset.row_version}).asset;
+ assert.throws(()=>check(repair,{condition:'Baik',holder_name:'Tamu'}),/perbaikan/);
+ assert.equal(rows().length,4);
+ // Aset Pemda hasil impor dipindai tanpa memilih kelompok dan memakai lokasi yang sama.
+ const cat=call(manager,'POST','assets/categories',{ownership:'PEMDA',code:'08',name:'Aktiva Pemda',life_months:48}).item;
+ const sub=call(manager,'POST','assets/subcategories',{ownership:'PEMDA',category_id:cat.id,code:'22',name:'Lampu'}).item;
+ insert(db,'assets',{ownership:'PEMDA',code:'PEMDA.08.22.569',barcode:'PEMDA.08.22.569',name:'Lampu taman',category_id:cat.id,subcategory_id:sub.id,acquired_on:'2020-01-01',acquisition_cost:0,life_months:48,status:'Tersedia',condition:'Baik',legacy_id:'p1',legacy_location:'R. Arsip'});
+ const lamp=call(officer,'GET','assets/scan',{}, {code:'PEMDA.08.22.569'}).asset;
+ assert.deepEqual([lamp.ownership,lamp.location_id,lamp.location_name],['PEMDA',null,'R. Arsip']);
+ const done=check(lamp,{condition:'Baik',location_id:room.id});
+ assert.deepEqual([done.asset.location_name,done.event.notes],['Ruang Arsip','Lokasi: R. Arsip → Ruang Arsip']);
+});
+
+test('Penulisan lokasi lama dihubungkan ke daftar baku tanpa kehilangan teks asli, dan bisa diperbaiki',t=>{
+ const {db,manager,officer,call,cat,sub,location}=fixture(t);
+ const imported=(n,text,extra={})=>insert(db,'assets',{ownership:'REGULER',code:'BP.06.27.10-2023.'+n,barcode:'BP.06.27.10-2023.'+n,name:'Kursi '+n,category_id:cat.id,subcategory_id:sub.id,
+  acquired_on:'2023-10-01',acquisition_cost:1000,life_months:48,status:'Tersedia',condition:'Baik',legacy_id:'l'+n,legacy_location:text,...extra});
+ const ids=['001','002','003','004','005'].map((n,i)=>imported(n,['GUDANG','Gudang ','Ruang Rapat Lt 1','R. Rapat lt.1',null][i]).id);
+ imported('006','GUDANG',{voided_at:now(),void_reason:'uji'});
+ const texts=(status='OPEN')=>call(manager,'GET','assets/location-texts',{},{status});
+ assert.deepEqual(texts().rows.map(r=>[r.text,r.total,r.pemda]),[['GUDANG',1,0],['Gudang ',1,0],['R. Rapat lt.1',1,0],['Ruang Rapat Lt 1',1,0]]);
+ assert.deepEqual(texts().totals,{assets:5,linked:0,blank:1});
+ assert.throws(()=>call(officer,'GET','assets/location-texts'),{status:403});
+ const link=(user,links)=>call(user,'POST','assets/location-links',{links});
+ assert.throws(()=>link(officer,[{texts:['GUDANG'],location_id:location.id}]),{status:403});
+ assert.throws(()=>link(manager,[]),{status:422});
+ assert.throws(()=>link(manager,[{texts:['GUDANG'],name:' '}]),/Isi lokasi baku/);
+ assert.throws(()=>link(manager,[{texts:['GUDANG'],location_id:'tidak-ada'}]),{status:409});
+ // Satu penulisan yang tidak dikenal membatalkan seluruh kiriman.
+ assert.throws(()=>link(manager,[{texts:['GUDANG'],location_id:location.id},{texts:['Tidak ada'],name:'Lain'}]),{status:409});
+ assert.equal(texts().totals.linked,0);assert.equal(one(db,'SELECT count(*) n FROM asset_locations').n,1);
+ assert.deepEqual(link(manager,[{texts:['GUDANG','Gudang '],location_id:location.id},{texts:['Ruang Rapat Lt 1','R. Rapat lt.1'],name:'Ruang Rapat Lantai 1'}]),{assets:4,created:1});
+ assert.equal(texts().rows.length,0);
+ // Saringan Lokasi kini menemukan aset impor; perapian bukan perpindahan barang, jadi tidak masuk History.
+ assert.equal(call(officer,'GET','assets/register',{}, {location_id:location.id}).total,2);
+ assert.equal(one(db,'SELECT count(*) n FROM asset_events').n,0);
+ assert.equal(get(db,'assets',ids[0]).legacy_location,'GUDANG');
+ assert.equal(one(db,"SELECT count(*) n FROM audit_events WHERE action='LINK'").n,1);
+ // Aset yang lokasinya sudah dikonfirmasi di lapangan tidak ikut berpindah saat hubungan diperbaiki.
+ const rapat=get(db,'assets',ids[2]);
+ call(officer,'POST','assets/events',{asset_id:rapat.id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_id:rapat.location_id,row_version:rapat.row_version});
+ assert.deepEqual(link(manager,[{texts:['R. Rapat lt.1'],from_location_id:rapat.location_id,name:'Ruang Rapat Lantai 2'}]),{assets:1,created:1});
+ assert.equal(get(db,'assets',ids[2]).location_id,rapat.location_id);
+ assert.equal(call(officer,'GET','assets/register/'+ids[3]).asset.location_name,'Ruang Rapat Lantai 2');
+ assert.deepEqual(texts('LINKED').rows.map(r=>[r.text,r.location_name]),[['GUDANG','Gudang'],['Gudang ','Gudang'],['R. Rapat lt.1','Ruang Rapat Lantai 2']]);
+ // Edit Data Aset yang memilih nama sama dengan teks lama hanya menautkan, tanpa riwayat.
+ const plain=imported('007','gudang');
+ call(manager,'PATCH','assets/register/'+plain.id,{location_id:location.id,row_version:1});
+ assert.deepEqual([get(db,'assets',plain.id).location_id,one(db,'SELECT count(*) n FROM asset_events WHERE asset_id=?',plain.id).n],[location.id,0]);
+});
+
+test('Usulan lokasi baku mengelompokkan penulisan yang setara dan memisahkan lantai yang berbeda',()=>{
+ const rows=[['GUDANG LT.1',3],['Gudang Lantai 1',5],['Gudang lantai1',1],['Gudang Lantai 2',2],['R. Rapat',4],['Ruangan Rapat',1],['Sekretariat',9],['Sekertariat',1],['-',1]].map(([text,total])=>({text,total,pemda:0}));
+ const groups=suggestLocations(rows,[{id:'x',name:'Ruang Rapat'}]);
+ const by=name=>groups.find(g=>g.name===name);
+ assert.deepEqual(by('Gudang Lantai 1').texts.map(r=>r.text),['Gudang Lantai 1','GUDANG LT.1','Gudang lantai1']);
+ assert.equal(by('Gudang Lantai 1').total,9);
+ assert.deepEqual(by('Gudang Lantai 2').texts.map(r=>r.text),['Gudang Lantai 2']);
+ assert.deepEqual(by('Gudang Lantai 1').similar,[]); // angka lantai berbeda bukan salah ketik
+ assert.deepEqual(by('Ruang Rapat').texts.map(r=>r.text),['R. Rapat','Ruangan Rapat']); // memakai nama yang sudah ada di daftar
+ assert.deepEqual([by('Sekretariat').similar,by('Sekertariat').similar],[['Sekertariat'],['Sekretariat']]);
+ assert.equal(groups.reduce((sum,g)=>sum+g.texts.length,0),rows.length);
 });

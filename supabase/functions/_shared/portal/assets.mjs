@@ -77,6 +77,47 @@ async function holderName(db, a) {
   return a.employee_id ? (await one(db, 'SELECT full_name FROM employees WHERE id=?', a.employee_id))?.full_name ?? '' : a.legacy_employee ?? '';
 }
 const transferNote = (from, to) => 'Pengguna: ' + (from || '—') + ' → ' + (to || '—');
+const locationNote = (from, to) => 'Lokasi: ' + (from || '—') + ' → ' + (to || '—');
+async function assetLocationInput(db, user, b, label = 'Lokasi') {
+  if (b.location_id) {
+    const id = await assetActiveReference(db, 'asset_locations', b.location_id, label);
+    return {
+      id,
+      name: (await get(db, 'asset_locations', id)).name
+    };
+  }
+  const typed = optionalText(typeof b.location_name === 'string' ? b.location_name.trim().replace(/\s+/g, ' ') : b.location_name, label, 180);
+  if (!typed) return b.location_id === undefined && b.location_name === undefined ? undefined : {
+    id: null,
+    name: ''
+  };
+  return await assetLocationNamed(db, user, typed, label);
+}
+async function assetLocationFind(db, name) {
+  return (await all(db, 'SELECT id,name FROM asset_locations ORDER BY name')).find(row => holderKey(row.name) === holderKey(name));
+}
+async function assetLocationNamed(db, user, name, label = 'Lokasi') {
+  const found = await assetLocationFind(db, name);
+  if (found) return {
+    id: found.id,
+    name: found.name
+  };
+  assert(await can(db, user, 'assets.registry.manage'), label + ' "' + name + '" belum ada di daftar. Pilih dari daftar atau minta Pengelola Aset menambahkannya.');
+  const row = await insert(db, 'asset_locations', {
+    name,
+    org_unit_id: null
+  });
+  await audit(db, user, 'CREATE', 'asset_locations', row.id, {
+    name
+  });
+  return {
+    id: row.id,
+    name: row.name
+  };
+}
+async function locationName(db, a) {
+  return a.location_id ? (await one(db, 'SELECT name FROM asset_locations WHERE id=?', a.location_id))?.name ?? '' : a.legacy_location ?? '';
+}
 const joinNotes = (...parts) => parts.filter(Boolean).join(' · ') || null;
 async function assetMasters(db, owner) {
   const where = owner ? ' WHERE ownership=?' : '', args = owner ? [enumValue(owner, owners, 'Kepemilikan')] : [];
@@ -94,6 +135,9 @@ async function assetSaveMaster(db, user, resource, id, b) {
     name: text(b.name ?? old.name, 'Nama', 180)
   };
   if (resource === 'locations') {
+    fields.name = fields.name.replace(/\s+/g, ' ');
+    const same = await assetLocationFind(db, fields.name);
+    assert(!same || same.id === id, 'Lokasi "' + (same?.name ?? '') + '" sudah ada di daftar.', 409);
     fields.org_unit_id = await assetActiveReference(db, 'org_units', b.org_unit_id === undefined ? old.org_unit_id : b.org_unit_id, 'Bidang');
   } else {
     fields.ownership = enumValue((b.ownership ?? old.ownership) ?? 'REGULER', owners, 'Kepemilikan');
@@ -110,6 +154,73 @@ async function assetSaveMaster(db, user, resource, id, b) {
   await audit(db, user, id ? 'UPDATE' : 'CREATE', table, result.id);
   return {
     item: result
+  };
+}
+async function assetLocationTexts(db, q) {
+  const linked = enumValue(q.get('status') || 'OPEN', ['OPEN', 'LINKED'], 'Status') === 'LINKED';
+  const rows = await all(db, `SELECT a.legacy_location AS text,a.location_id,l.name AS location_name,count(*) AS total,
+  count(CASE WHEN a.ownership='PEMDA' THEN 1 END) AS pemda FROM assets a LEFT JOIN asset_locations l ON l.id=a.location_id
+  WHERE a.voided_at IS NULL AND trim(coalesce(a.legacy_location,''))<>'' AND a.location_id IS ` + (linked ? 'NOT NULL' : 'NULL') + `
+  GROUP BY a.legacy_location,a.location_id,l.name ORDER BY a.legacy_location,l.name`);
+  const totals = await one(db, `SELECT count(*) AS assets,count(a.location_id) AS linked,
+  count(CASE WHEN a.location_id IS NULL AND trim(coalesce(a.legacy_location,''))='' THEN 1 END) AS blank FROM assets a WHERE a.voided_at IS NULL`);
+  const count = row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Number(value)]));
+  return {
+    rows: rows.map(row => ({
+      ...row,
+      total: Number(row.total),
+      pemda: Number(row.pemda)
+    })),
+    totals: count(totals)
+  };
+}
+async function assetLinkLocations(db, user, b) {
+  const links = b.links;
+  assert(Array.isArray(links) && links.length && links.length <= 300, 'Pilih 1 sampai 300 lokasi.');
+  const known = new Map((await all(db, 'SELECT id,name FROM asset_locations')).map(row => [holderKey(row.name), row])), done = [];
+  const ids = new Set([...known.values()].map(row => row.id));
+  let assets = 0, created = 0;
+  for (const link of links) {
+    const texts = link?.texts;
+    assert(Array.isArray(texts) && texts.length && texts.length <= 100 && texts.every(v => typeof v === 'string' && v.trim() && v.length <= 2000), 'Penulisan lama tidak valid.');
+    let target = link.location_id;
+    if (target) assert(ids.has(target), 'Lokasi tidak ditemukan. Muat ulang halaman.', 409); else {
+      assert(typeof link.name === 'string' && link.name.trim(), 'Isi lokasi baku untuk "' + texts[0] + '".');
+      const name = text(link.name, 'Lokasi', 180).replace(/\s+/g, ' ');
+      let row = known.get(holderKey(name));
+      if (!row) {
+        row = await insert(db, 'asset_locations', {
+          name,
+          org_unit_id: null
+        });
+        await audit(db, user, 'CREATE', 'asset_locations', row.id, {
+          name
+        });
+        known.set(holderKey(name), row);
+        created++;
+      }
+      target = row.id;
+    }
+    const previous = link.from_location_id ? text(link.from_location_id, 'Lokasi sebelumnya', 100) : null;
+    const result = await run(db, 'UPDATE assets SET location_id=?,updated_at=?,row_version=row_version+1 WHERE voided_at IS NULL AND location_id ' + (previous ? '=?' : 'IS NULL') + ' AND legacy_location IN (' + texts.map(() => '?').join(',') + ')', target, now(), ...previous ? [previous] : [], ...texts);
+    const changed = Number(result.changes);
+    assert(changed > 0, 'Penulisan "' + texts[0] + '" sudah dihubungkan. Muat ulang halaman.', 409);
+    assets += changed;
+    done.push({
+      location_id: target,
+      texts,
+      assets: changed,
+      ...previous ? {
+        from_location_id: previous
+      } : {}
+    });
+  }
+  await audit(db, user, 'LINK', 'asset_locations', 'legacy', {
+    links: done
+  });
+  return {
+    assets,
+    created
   };
 }
 async function assetColumns(db, user) {
@@ -241,11 +352,11 @@ async function assetMetadata(db, user, b, old) {
     fields.employee_id = holder.employee_id;
     fields.legacy_employee = holder.legacy_employee;
     assert(fields.status === 'Digunakan' === Boolean(holder.name), 'Isi Nama Pengguna untuk aset Digunakan. Aset Tersedia harus tanpa pengguna.');
-    fields.location_id = await assetActiveReference(db, 'asset_locations', b.location_id, 'Lokasi');
+    fields.location_id = (await assetLocationInput(db, user, b))?.id ?? null;
     fields.org_unit_id = await assetActiveReference(db, 'org_units', b.org_unit_id, 'Bidang');
   } else {
-    for (const key of ['status', 'condition', 'location_id']) {
-      assert(b[key] === undefined || (b[key] || null) === (old[key] || null), 'Gunakan Tambah Riwayat untuk mengubah lokasi, status, atau kondisi.');
+    for (const key of ['status', 'condition']) {
+      assert(b[key] === undefined || (b[key] || null) === (old[key] || null), 'Gunakan Tambah Riwayat untuk mengubah status atau kondisi.');
     }
     if (b.org_unit_id !== undefined) fields.org_unit_id = await assetActiveReference(db, 'org_units', b.org_unit_id, 'Bidang');
   }
@@ -306,26 +417,65 @@ async function assetEdit(db, user, id, b, voiding) {
   const first = await one(db, 'SELECT min(event_date) AS first_date FROM asset_events WHERE asset_id=?', id);
   assert(!first?.first_date || fields.acquired_on <= first.first_date, 'Tanggal perolehan melampaui riwayat pertama.');
   assert(old.row_version === b.row_version, 'Data sudah berubah. Muat ulang sebelum menyimpan.', 409);
-  let holderChanges = {};
-  if (b.holder_name !== undefined || b.employee_id !== undefined) {
-    const next = await assetHolder(db, b);
-    const changed = next.employee_id && old.employee_id ? next.employee_id !== old.employee_id : holderKey(next.name) !== holderKey(await holderName(db, old));
-    if (changed) holderChanges = await assetHolderEvent(db, user, old, next); else if (next.employee_id && !old.employee_id) holderChanges = {
-      employee_id: next.employee_id,
-      legacy_employee: null
-    };
-  }
+  const extra = {
+    ...await assetLocationChange(db, user, old, b),
+    ...await assetHolderChange(db, user, old, b, 'Diubah lewat Edit Data Aset')
+  };
   await update(db, 'assets', id, b.row_version, {
     ...fields,
-    ...holderChanges
+    ...extra
   });
   await audit(db, user, 'UPDATE', 'assets', id, {
-    fields: [...Object.keys(fields), ...Object.keys(holderChanges)]
+    fields: [...Object.keys(fields), ...Object.keys(extra)]
   });
   return await assetDetail(db, user, id);
 }
-async function assetHolderEvent(db, user, a, holder) {
-  assert(!await one(db, "SELECT id FROM asset_events WHERE asset_id=? AND decision='PENDING'", a.id), 'Selesaikan persetujuan yang terbuka untuk aset ini.', 409);
+async function assertNoPending(db, id) {
+  assert(!await one(db, "SELECT id FROM asset_events WHERE asset_id=? AND decision='PENDING'", id), 'Selesaikan persetujuan yang terbuka untuk aset ini.', 409);
+}
+async function assetLocationChange(db, user, a, b) {
+  const next = await assetLocationInput(db, user, b);
+  if (!next || next.id === a.location_id && (next.id || !a.legacy_location)) return {};
+  const from = await locationName(db, a), changes = {
+    location_id: next.id,
+    legacy_location: null
+  };
+  if (holderKey(from) === holderKey(next.name)) return changes;
+  await assertNoPending(db, a.id);
+  assert(!a.retired_on && !['Hilang', 'Dihapuskan'].includes(a.status), 'Aset sudah keluar dari register.', 409);
+  const event = await insert(db, 'asset_events', {
+    asset_id: a.id,
+    kind: 'Pindah Lokasi',
+    event_date: today(),
+    backdate_reason: null,
+    notes: joinNotes('Diubah lewat Edit Data Aset', locationNote(from, next.name)),
+    condition: null,
+    from_location_id: a.location_id,
+    from_employee_id: a.employee_id,
+    location_id: next.id,
+    employee_id: null,
+    decision: 'APPROVED',
+    recorded_by: user.id
+  });
+  await audit(db, user, 'RECORD', 'asset_events', event.id, {
+    asset_id: a.id,
+    kind: 'Pindah Lokasi',
+    source: 'edit'
+  });
+  return changes;
+}
+async function assetHolderChange(db, user, a, b, source) {
+  if (b.holder_name === undefined && b.employee_id === undefined) return {};
+  const next = await assetHolder(db, b);
+  const changed = next.employee_id && a.employee_id ? next.employee_id !== a.employee_id : holderKey(next.name) !== holderKey(await holderName(db, a));
+  if (changed) return await assetHolderEvent(db, user, a, next, source);
+  return next.employee_id && !a.employee_id ? {
+    employee_id: next.employee_id,
+    legacy_employee: null
+  } : {};
+}
+async function assetHolderEvent(db, user, a, holder, source) {
+  await assertNoPending(db, a.id);
   const kind = holder.name ? 'Penyerahan' : 'Pengembalian';
   const keepStatus = kind === 'Pengembalian' && a.status !== 'Digunakan';
   const h = {
@@ -333,7 +483,7 @@ async function assetHolderEvent(db, user, a, holder) {
     kind,
     event_date: today(),
     backdate_reason: null,
-    notes: joinNotes('Diubah lewat Edit Data Aset', transferNote(await holderName(db, a), holder.name), keepStatus && 'Status tetap ' + a.status),
+    notes: joinNotes(source, transferNote(await holderName(db, a), holder.name), keepStatus && 'Status tetap ' + a.status),
     condition: null,
     from_location_id: a.location_id,
     from_employee_id: a.employee_id,
@@ -347,7 +497,7 @@ async function assetHolderEvent(db, user, a, holder) {
   await audit(db, user, 'RECORD', 'asset_events', event.id, {
     asset_id: a.id,
     kind,
-    source: 'edit'
+    source
   });
   return changes;
 }
@@ -430,7 +580,7 @@ async function assetRecordEvent(db, user, b) {
   const backdate_reason = day < current ? text(b.backdate_reason, 'Alasan tanggal mundur', 500) : null;
   const latest = await one(db, "SELECT max(event_date) last_date FROM asset_events WHERE asset_id=? AND decision='APPROVED'", a.id);
   assert(!latest?.last_date || latest.last_date <= day, 'Tanggal mendahului riwayat terakhir. Periksa kembali riwayat aset.');
-  assert(!await one(db, "SELECT id FROM asset_events WHERE asset_id=? AND decision='PENDING'", a.id), 'Selesaikan persetujuan yang terbuka untuk aset ini.', 409);
+  await assertNoPending(db, a.id);
   const files = b.file_ids ?? [];
   assert(Array.isArray(files) && files.length <= 8 && files.every(id => typeof id === 'string') && new Set(files).size === files.length, 'Daftar lampiran tidak valid.');
   assert(kind !== 'Penghapusan' || files.length, 'Berita acara wajib dilampirkan untuk penghapusan.');
@@ -440,16 +590,20 @@ async function assetRecordEvent(db, user, b) {
     legacy_employee: null,
     name: ''
   } : null;
+  const checking = kind === 'Pengecekan' && (b.holder_name !== undefined || b.employee_id !== undefined);
+  assert(!checking || day === current, 'Nama Pengguna hanya bisa diubah pada pengecekan hari ini.');
+  const location = await assetLocationInput(db, user, b, 'Lokasi tujuan'), from = await locationName(db, a);
+  const moved = location?.id && holderKey(location.name) !== holderKey(from);
   const h = {
     asset_id: a.id,
     kind,
     event_date: day,
     backdate_reason,
-    notes: joinNotes(optionalText(b.notes, 'Catatan', 2000), holder && transferNote(await holderName(db, a), holder.name)),
+    notes: joinNotes(optionalText(b.notes, 'Catatan', 2000), holder && transferNote(await holderName(db, a), holder.name), moved && locationNote(from, location.name)),
     condition: b.condition ? enumValue(b.condition, conditions, 'Kondisi') : null,
     from_location_id: a.location_id,
     from_employee_id: a.employee_id,
-    location_id: await assetActiveReference(db, 'asset_locations', b.location_id, 'Lokasi tujuan'),
+    location_id: location?.id ?? null,
     employee_id: holder?.employee_id ?? null,
     decision: pending ? 'PENDING' : 'APPROVED',
     recorded_by: user.id
@@ -464,13 +618,18 @@ async function assetRecordEvent(db, user, b) {
       file_id: id
     });
   }
-  await update(db, 'assets', a.id, b.row_version, pending ? {} : changes);
+  const holderChanges = checking ? await assetHolderChange(db, user, a, b, 'Diubah lewat Cek Cepat') : {};
+  await update(db, 'assets', a.id, b.row_version, pending ? {} : {
+    ...changes,
+    ...holderChanges
+  });
   await audit(db, user, pending ? 'SUBMIT' : 'RECORD', 'asset_events', event.id, {
     asset_id: a.id,
     kind
   }, backdate_reason || '');
   return {
-    event
+    event,
+    asset: (await assetDetail(db, user, a.id)).asset
   };
 }
 async function assetDecide(db, user, id, b) {
@@ -617,6 +776,14 @@ export async function assetRoutes({db, user, p, method, body = {}, url}) {
   if (method === 'GET' && p.length === 2 && resource === 'masters') {
     await requireAsset(db, user, 'assets.registry.read');
     return await assetMasters(db, q.get('ownership'));
+  }
+  if (resource === 'location-texts' && method === 'GET' && p.length === 2) {
+    await requireAsset(db, user, 'assets.registry.manage');
+    return await assetLocationTexts(db, q);
+  }
+  if (resource === 'location-links' && method === 'POST' && p.length === 2) {
+    await requireAsset(db, user, 'assets.registry.manage');
+    return await tx(db, async () => await assetLinkLocations(db, user, body));
   }
   if (method === 'GET' && p.length === 2 && resource === 'overview') {
     await requireAsset(db, user, 'assets.registry.read');
