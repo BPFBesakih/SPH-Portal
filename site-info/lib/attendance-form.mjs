@@ -3,7 +3,7 @@
 // HP, selfie, dan lokasi diperiksa di Edge; isinya tidak pernah dicatat di sini.
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'};
 const respond=(body,status=200)=>Response.json(body,{status,headers});
-const actions='registration|register|session|session-register|context|search|person|check-location|submit|permits|request-permit|birthdays|birthday-photo';
+const actions='registration|register|session|session-register|context|search|person|check-location|submit|permits|request-permit|leave-context|leave-preview|leave-submit|birthdays|birthday-photo';
 const pathPattern=new RegExp(`^/api/attendance-form/(${actions})$`);
 // Rincian galat yang boleh diteruskan ke HP: jam server dan jarak ke titik absen.
 function safeDetails(details){

@@ -361,17 +361,79 @@ function historyScreen(){
 }
 
 /* ---------- Pengajuan pegawai ---------- */
-function cutiScreen(){
+const leaveLabels={PENDING:'Menunggu persetujuan',APPROVED:'Disetujui',REJECTED:'Ditolak',CANCELLED:'Dibatalkan',CANCELLATION_PENDING:'Menunggu pembatalan'};
+let leaveTypes=[];
+async function cutiScreen(receipt=''){
+ const owner=S.context.device.owner;
+ show('<section class="screen center"><div class="spinner"></div><p class="lead">Memuat cuti…</p></section>',false);
+ let data;
+ try{data=await signedRequest(S.device,'leave-context',{});}
+ catch(error){message('Cuti belum dapat dimuat',error instanceof FormError?error.message:'Periksa koneksi dan coba lagi.',{tone:'warn',back:home,actions:'<button class="primary" data-action="leave-retry">Coba lagi</button>'});return;}
+ leaveTypes=data.leave_types;
+ const today=data.today;
  show(`<section class="screen">
-  <h1>Cuti</h1><p class="muted">Lihat saldo, ajukan cuti tahunan atau cuti khusus, dan cek status melalui akun portal Anda.</p>
-  <a class="primary button wide" href="/app/#leaves" target="_blank" rel="noopener">Buka modul Cuti</a>
-  <form class="card screen" data-leave-link>
-   <h2>Sudah menerima tautan cuti dari SDM?</h2>
-   <label class="field"><span>Tempel tautan formulir</span><input type="url" name="link" inputmode="url" autocomplete="off" required placeholder="https://bpbesakih.com/cuti/#token=…"></label>
-   <button class="secondary wide" type="submit">Buka formulir</button>
-   <p class="small muted">Gunakan tautan resmi yang diberikan SDM jika belum memiliki akun portal.</p>
-  </form>
+  <h1>Cuti</h1><div class="card person"><span class="muted small">Pemohon</span><span class="name">${esc(owner.name)}</span><span class="role">${esc([owner.position,owner.unit].filter(Boolean).join(' · '))}</span></div>
+  <div class="card leave-balance"><span class="muted">Sisa cuti tahunan tersedia</span><strong>${esc(data.available_days)} hari</strong><span class="small muted">${esc(data.reserved_days)} hari ditahan untuk pengajuan yang menunggu persetujuan</span></div>
+  ${receipt?`<div class="status ok" role="status">${esc(receipt)}</div>`:''}
+  ${data.can_request?`<form class="card permit-form" data-leave>
+   <h2>Ajukan cuti</h2>
+   <label class="field"><span>Jenis cuti</span><select name="leave_type" required>${leaveTypes.map(t=>`<option value="${esc(t.code)}">${esc(t.name)}</option>`).join('')}</select></label>
+   <p class="small muted" data-leave-policy>${esc(leaveTypes[0]?.note)}</p>
+   <label class="field"><span>Tanggal mulai</span><input type="date" name="from" value="${esc(today)}" min="${esc(today)}" required></label>
+   <label class="field"><span>Tanggal selesai</span><input type="date" name="to" value="${esc(today)}" min="${esc(today)}" required></label>
+   <button type="button" class="secondary wide" data-action="leave-dates">Pilih tanggal</button>
+   <div class="leave-dates" data-leave-dates></div>
+   <label class="field"><span>Alasan cuti</span><textarea name="reason" rows="3" maxlength="2000" required placeholder="Tuliskan alasan cuti Anda"></textarea></label>
+   <div class="small muted">Persetujuan: ${esc(data.approvers.join(' → '))}</div>
+   <div data-leave-preview aria-live="polite"></div>
+   <p class="status bad" data-leave-error role="alert" hidden></p>
+   <button type="submit" class="primary wide" data-review>Periksa pengajuan</button>
+   <button type="button" data-action="leave-send" class="primary wide" hidden>Kirim pengajuan</button>
+  </form>`:`<div class="status warn">${data.eligible?'Data jenjang atasan belum lengkap. Hubungi pengelola Kontrol Cuti.':'Status pegawai tidak memenuhi syarat pengajuan cuti.'}</div>`}
+  <h2>Riwayat cuti saya</h2>
+  <div class="permit-list">${data.items.map(item=>`<div class="card"><strong>${esc(leaveTypes.find(t=>t.code===item.leave_type)?.name||item.leave_type)}</strong><span>${esc(permitDate(item.dates[0]))}${item.dates.length>1?' – '+esc(permitDate(item.dates.at(-1))):''} · ${esc(item.day_count)} hari</span><span class="status ${permitTones[item.status]||'warn'}">${esc(leaveLabels[item.status]||item.status)}</span>${item.current_step?`<span class="small muted">Tahap ${esc(item.current_step)}/${esc(item.total_steps)} · ${esc(item.approver_name)}</span>`:''}<span>${esc(item.reason)}</span>${item.decision_note?`<span class="small muted">Catatan: ${esc(item.decision_note)}</span>`:''}</div>`).join('')||'<p class="muted">Belum ada pengajuan cuti.</p>'}</div>
+  <button type="button" class="ghost" data-action="leave-retry">Perbarui status cuti</button>
  </section>`,true,null,'cuti');
+}
+function leaveError(form,text){const el=form.querySelector('[data-leave-error]');el.textContent=text||'';el.hidden=!text;}
+function invalidateLeave(form,resetDates=false){
+ if(resetDates)form.querySelector('[data-leave-dates]').replaceChildren();
+ form.querySelector('[data-leave-preview]').replaceChildren();form.querySelector('[data-review]').hidden=false;form.querySelector('[data-action=leave-send]').hidden=true;
+ delete form.dataset.planned;leaveError(form,'');
+}
+function showLeaveDates(form){
+ invalidateLeave(form,true);
+ const from=form.elements.from.value,to=form.elements.to.value,type=leaveTypes.find(t=>t.code===form.elements.leave_type.value);
+ const start=Date.parse(from),end=Date.parse(to),n=(end-start)/86400000+1;
+ if(!type||!Number.isInteger(n)||n<1||n>366||from<form.elements.from.min||to<form.elements.to.min){leaveError(form,'Pilih rentang tanggal yang sah (maksimal 366 hari).');return;}
+ if(type.calendar_days&&n>type.max_days){leaveError(form,`Cuti ini maksimal ${type.entitlement}.`);return;}
+ const dates=Array.from({length:n},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
+ form.querySelector('[data-leave-dates]').innerHTML=`<p class="small muted">${type.calendar_days?'Seluruh hari kalender dalam rentang dipilih.':'Centang hanya hari kerja Anda, termasuk akhir pekan jika dijadwalkan bekerja.'}</p>${dates.map(d=>`<label class="leave-date"><input type="checkbox" name="leave_date" value="${esc(d)}" ${type.calendar_days?'checked disabled':''}><span>${esc(permitDate(d))}</span></label>`).join('')}`;
+}
+function leaveBusy(form,busy){
+ form.querySelectorAll('input,textarea,select,button').forEach(el=>{if(busy){if(!el.disabled){el.disabled=true;el.dataset.leaveBusy='1';}}else if(el.dataset.leaveBusy){el.disabled=false;delete el.dataset.leaveBusy;}});
+ bottomNav?.querySelectorAll('button').forEach(el=>el.disabled=busy);
+}
+async function reviewLeave(form){
+ invalidateLeave(form);
+ const payload={dates:[...form.querySelectorAll('[name=leave_date]:checked')].map(el=>el.value),leave_type:form.elements.leave_type.value,reason:form.elements.reason.value.trim()};
+ if(!payload.dates.length||!payload.reason){leaveError(form,'Pilih tanggal cuti dan isi alasan.');return;}
+ leaveBusy(form,true);
+ try{
+  const result=await signedRequest(S.device,'leave-preview',payload),type=leaveTypes.find(t=>t.code===payload.leave_type);
+  const canonical=JSON.stringify(payload);if(form.dataset.payload!==canonical){form.dataset.payload=canonical;form.dataset.key=uuid();}
+  form.dataset.planned=canonical;
+  form.querySelector('[data-leave-preview]').innerHTML=`<div class="card"><strong>${esc(type.name)} · ${esc(result.day_count)} ${type.calendar_days?'hari kalender':'hari kerja'}</strong><p>${result.dates.map(d=>esc(permitDate(d))).join(', ')}</p><p class="small muted">${esc(result.approvers.join(' → '))}</p>${result.conflicts.length?`<p class="status warn">Ada cuti bersamaan di unit Anda: ${result.conflicts.map(d=>esc(permitDate(d))).join(', ')}. Pengajuan tetap diperbolehkan.</p>`:''}<p class="small muted">${type.deducts_balance?'Saldo ditahan dan baru dipotong setelah persetujuan terakhir.':'Cuti khusus tidak mengurangi saldo tahunan.'}</p></div>`;
+  form.querySelector('[data-review]').hidden=true;form.querySelector('[data-action=leave-send]').hidden=false;
+ }catch(error){leaveError(form,error instanceof FormError?error.message:'Pengajuan belum dapat diperiksa. Coba lagi.');}
+ finally{leaveBusy(form,false);}
+}
+async function sendLeave(form){
+ if(!form.dataset.planned||!form.reportValidity())return;
+ leaveError(form,'');leaveBusy(form,true);
+ try{const result=await signedRequest(S.device,'leave-submit',{...JSON.parse(form.dataset.planned),client_key:form.dataset.key});await cutiScreen(result.status==='PENDING'?'Pengajuan terkirim. Menunggu persetujuan atasan.':leaveLabels[result.status]||'Pengajuan telah tercatat.');}
+ catch(error){leaveError(form,error instanceof FormError?error.message:'Pengiriman belum dapat dikonfirmasi. Coba lagi.');}
+ finally{leaveBusy(form,false);}
 }
 const permitLabels={PENDING:'Menunggu persetujuan',APPROVED:'Disetujui',REJECTED:'Ditolak'};
 const permitTones={PENDING:'warn',APPROVED:'ok',REJECTED:'bad'};
@@ -423,7 +485,7 @@ bottomNav?.addEventListener('click',async event=>{
  if(!button||button.disabled||button.getAttribute('aria-current')==='page')return;
  try{
   if(button.dataset.tab==='absensi'){await home();return;}
-  if(button.dataset.tab==='cuti'){cutiScreen();return;}
+  if(button.dataset.tab==='cuti'){await cutiScreen();return;}
   if(button.dataset.tab==='izin'){await permitScreen();}
  }catch(error){failure(error,home);}
 });
@@ -657,6 +719,9 @@ app.addEventListener('click',async event=>{
   }
   if(action==='confirm-person'){S.person=S.candidate;S.candidate=null;await personHome();return;}
   if(action==='history'){historyScreen();return;}
+  if(action==='leave-retry'){await cutiScreen();return;}
+  if(action==='leave-dates'){showLeaveDates(el.closest('[data-leave]'));return;}
+  if(action==='leave-send'){await sendLeave(el.closest('[data-leave]'));return;}
   if(action==='permit-retry'){await permitScreen();return;}
   if(action==='kind'){chooseKind(el.dataset.kind);return;}
   if(action==='kind-confirmed'){await capture(el.dataset.kind,true);return;}
@@ -670,21 +735,14 @@ app.addEventListener('click',async event=>{
  }catch(error){failure(error,null);}
 });
 app.addEventListener('input',event=>{
+ const cuti=event.target.closest('[data-leave]');if(cuti){const range=['from','to','leave_type'].includes(event.target.name);invalidateLeave(cuti,range);if(event.target.name==='leave_type')cuti.querySelector('[data-leave-policy]').textContent=leaveTypes.find(t=>t.code===event.target.value)?.note||'';return;}
  if(event.target.matches('[data-session-search]')){app.querySelector('[data-session-list]').innerHTML=sessionList(event.target.value);return;}
  if(event.target.matches('[data-search]')){app.querySelector('[data-lists]').innerHTML=pickerLists(event.target.value);}
 });
 app.addEventListener('submit',async event=>{
  const permit=event.target.closest('[data-permit]');
  if(permit){event.preventDefault();await submitPermit(permit);return;}
- const leave=event.target.closest('[data-leave-link]');
- if(leave){
-  event.preventDefault();const input=leave.elements.link;
-  let link;try{link=new URL(input.value.trim());}catch{}
-  if(!link||link.origin!==location.origin||link.pathname!=='/cuti/'||!/^#token=[a-f0-9]{64}$/.test(link.hash)){
-   input.setCustomValidity('Masukkan tautan cuti resmi dari SDM.');leave.reportValidity();input.setCustomValidity('');return;
-  }
-  window.open(link.pathname+link.hash,'_blank','noopener');return;
- }
+ const leave=event.target.closest('[data-leave]');if(leave){event.preventDefault();await reviewLeave(leave);return;}
  const form=event.target.closest('[data-paste]');if(!form)return;event.preventDefault();
  const text=form.querySelector('input').value.trim(),match=text.match(/#(daftar|sesi)=([a-f0-9]{64})/);
  if(!match){form.querySelector('input').setCustomValidity('Tautan tidak dikenali. Salin seluruh tautan dari WhatsApp.');form.reportValidity();form.querySelector('input').setCustomValidity('');return;}

@@ -343,8 +343,25 @@ try{
   await shot(page,'hp-pemilik-tanpa-bawahan');
   const navigation=page.getByRole('navigation',{name:'Menu pegawai'});
   assert.deepEqual(await navigation.getByRole('button').allTextContents().then(labels=>labels.map(x=>x.trim())),['Absensi','Cuti','Izin']);
+  // Cuti is a cloud-only workflow; exercise its mobile UI against a fake owner-only transport.
+  let leaveSent=false;
+  const today=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+  await page.route('**/api/attendance-form/leave-*',async route=>{
+   const action=route.request().url().split('/').at(-1),body=JSON.parse(route.request().postDataJSON().payload);
+   assert(!('employee_id' in body),'the device—not the form—identifies the applicant');
+   const result=action==='leave-context'?{today,eligible:true,can_request:true,available_days:leaveSent?7:8,reserved_days:leaveSent?1:0,approvers:['Atasan Uji','Pimpinan Uji'],leave_types:[{code:'ANNUAL',name:'Cuti tahunan',max_days:366,calendar_days:false,deducts_balance:true,note:'Pilih hari kerja.'}],items:leaveSent?[{id:'leave-ui',leave_type:'ANNUAL',dates:[today],day_count:1,reason:'Cuti uji',status:'PENDING',current_step:1,total_steps:2,approver_name:'Atasan Uji'}]:[]}:action==='leave-preview'?{dates:body.dates,day_count:body.dates.length,approvers:['Atasan Uji','Pimpinan Uji'],conflicts:[]}:(leaveSent=true,{id:'leave-ui',status:'PENDING'});
+   await route.fulfill({json:result});
+  });
   await navigation.getByRole('button',{name:'Cuti'}).click();
-  assert.equal(await page.getByRole('link',{name:'Buka modul Cuti'}).getAttribute('href'),'/app/#leaves');
+  await page.getByRole('heading',{name:'Ajukan cuti'}).waitFor();
+  await page.getByRole('button',{name:'Pilih tanggal'}).click();
+  await page.locator('[name=leave_date]').check();
+  await page.getByLabel('Alasan cuti').fill('Cuti uji');
+  await page.getByRole('button',{name:'Periksa pengajuan'}).click();
+  await page.getByRole('button',{name:'Kirim pengajuan'}).click();
+  await page.getByText('Menunggu persetujuan',{exact:true}).waitFor();
+  await shot(page,'hp-cuti');
+  assert(leaveSent);await page.unroute('**/api/attendance-form/leave-*');
   await navigation.getByRole('button',{name:'Izin'}).click();
   await page.getByRole('heading',{name:'Ajukan izin'}).waitFor();
   const permitDate=new Date(Date.now()+8*3600000+86400000).toISOString().slice(0,10);

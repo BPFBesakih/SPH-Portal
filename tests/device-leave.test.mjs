@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID,webcrypto} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {createLeaveFixture} from './helpers/leave-fixture.mjs';
+import {insert,today} from '../supabase/functions/_shared/portal/db.mjs';
+import {deviceLeave} from '../supabase/functions/_shared/portal/device-leaves.mjs';
+import {attendanceFormRequest} from '../supabase/functions/_shared/portal/attendance-form.mjs';
+import {signatureMessage} from '../supabase/functions/_shared/portal/attendance-rules.mjs';
+let f,owner,peer,thl;
+async function phone(employee){
+ const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+ const jwk=await crypto.subtle.exportKey('jwk',keys.publicKey),id=randomUUID();
+ await insert(f.db,'attendance_devices',{id,kind:'PERSONAL',owner_employee_id:'employee-'+employee,status:'ACTIVE',public_key:JSON.stringify(jwk)});
+ return {id,keys};
+}
+async function call(phone,action,payload={},override={}){
+ const raw=JSON.stringify(payload),ts=Date.now(),sig=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},phone.keys.privateKey,new TextEncoder().encode(signatureMessage(action,phone.id,ts,raw)))).toString('base64url');
+ return attendanceFormRequest({action,body:{device_id:phone.id,ts,sig,payload:raw,...override},clientIp:'203.0.113.2',runTx:f.atomic,requestId:randomUUID(),deviceLeave});
+}
+const payload=(type='ANNUAL')=>({leave_type:type,dates:[today()],reason:'Pengajuan dari HP pengujian',client_key:randomUUID()});
+test.before(async()=>{
+ const source=readFileSync(new URL('../supabase/deploy/portal-api/index.ts',import.meta.url),'utf8');
+ const start=source.indexOf('// BEGIN SPECIAL LEAVE MODULE'),end=source.indexOf('// END SPECIAL LEAVE MODULE');
+ assert(start>=0&&end>start);
+ const shipped=new Function('crypto',source.slice(start,end)+';return __specialLeave.leaveRoutes;')(webcrypto);
+ f=await createLeaveFixture(shipped);owner=await phone('employee');peer=await phone('peer');thl=await phone('thl');});
+test.beforeEach(async()=>{await f.reset();await f.db.query("UPDATE attendance_devices SET status='ACTIVE' WHERE id=$1",[owner.id]);const year=Number(today().slice(0,4));await f.db.query("DELETE FROM leave_year_balances WHERE employee_id='employee-employee'");await f.db.query("INSERT INTO leave_year_balances(employee_id,balance_year,origin,granted_days,remaining_days,consumed_days,effective_from,expires_on) VALUES('employee-employee',$1,'ANNUAL_GRANT',12,12,0,$2,$3)",[year,year+'-01-01',(year+1)+'-04-01']);});
+test.after(async()=>{await f?.pg.close();});
+test('signed personal device uses own identity, reserves annual balance and approves twice using existing portal',async()=>{
+ const ctx=await call(owner,'leave-context',{employee_id:'employee-peer'});assert.equal(ctx.available_days,12);assert.equal(ctx.items.length,0);assert(ctx.can_request);assert.equal(ctx.approvers.length,2);
+ const input={...payload(),employee_id:'employee-peer'};
+ const preview=await call(owner,'leave-preview',input);assert.equal(preview.day_count,1);
+ const r=await call(owner,'leave-submit',input);assert.equal(r.status,'PENDING');assert((await call(owner,'leave-submit',input)).duplicate);
+ const row=await f.row(r.id);assert.equal(row.employee_id,'employee-employee');assert.equal(row.created_by,null);assert.equal(row.submission_source,'DEVICE');assert.equal(row.source_attendance_device_id,owner.id);
+ const events=await f.db.query("SELECT actor_user_id,change_summary FROM audit_events WHERE object_key=$1 AND action='LEAVE_SUBMITTED'",[r.id]);assert.equal(events[0].actor_user_id,null);assert.match(JSON.stringify(events[0].change_summary),/DEVICE/);
+ assert.match(JSON.stringify(events[0].change_summary),new RegExp(owner.id));
+ assert.equal((await call(owner,'leave-context')).reserved_days,1);assert.equal((await call(peer,'leave-context',{employee_id:'employee-employee'})).items.length,0);
+ await assert.rejects(()=>f.decide('director',r.id),e=>e.status===403);await f.decide('boss',r.id);assert.equal((await f.row(r.id)).status,'PENDING');assert.equal((await call(owner,'leave-context')).items[0].current_step,2);
+ await f.decide('director',r.id);assert.equal((await call(owner,'leave-context')).items[0].status,'APPROVED');assert.equal((await call(owner,'leave-context')).available_days,11);
+});
+test('special leave leaves balance untouched, and retry with different payload is blocked',async()=>{
+ const input=payload('MARRIAGE'),r=await call(owner,'leave-submit',input);
+ await assert.rejects(()=>call(owner,'leave-submit',{...input,reason:'different'}),e=>e.status===409);
+ assert.equal((await call(owner,'leave-context')).reserved_days,0);await f.decide('boss',r.id);await f.decide('director',r.id);
+ assert.equal((await call(owner,'leave-context')).available_days,12);
+});
+test('rejection releases the reservation and blocks duplicate active dates across channels',async()=>{
+ const input=payload(),r=await call(owner,'leave-submit',input);
+ await assert.rejects(()=>f.route('employee','','POST',{...input,client_key:randomUUID()}),/sudah memiliki/);
+ await f.decide('boss',r.id,'reject');
+ const ctx=await call(owner,'leave-context');assert.equal(ctx.available_days,12);assert.equal(ctx.reserved_days,0);assert.equal(ctx.items[0].status,'REJECTED');
+});
+test('invalid signature, revoked device, and ineligible THL cannot submit or read another owner',async()=>{
+ await assert.rejects(()=>call(owner,'leave-context',{}, {sig:'A'.repeat(86)}),e=>e.status===401);
+ await f.db.query("UPDATE attendance_devices SET status='REVOKED' WHERE id=$1",[owner.id]);await assert.rejects(()=>call(owner,'leave-context'),e=>e.status===403);
+ assert.equal((await call(thl,'leave-context')).can_request,false);
+ await assert.rejects(()=>call(thl,'leave-submit',payload('MARRIAGE')),e=>e.status===403);
+});
+
+test('an active registered employee without a portal account can apply for special leave',async()=>{
+ await insert(f.db,'employees',{id:'employee-deviceonly',employee_no:'TEST-DEVICEONLY',full_name:'No account',employment_status:'Pegawai Kontrak (PKWT)',is_active:1,joined_on:'2020-01-01'});
+ await insert(f.db,'employee_placements',{employee_id:'employee-deviceonly',position_id:'position-peer',supervisor_employee_id:'employee-boss',valid_from:'2020-01-01',is_primary:1});
+ const device=await phone('deviceonly');const ctx=await call(device,'leave-context');assert(ctx.can_request);assert.equal(ctx.available_days,0);
+ const result=await call(device,'leave-submit',payload('MARRIAGE'));assert.equal((await f.row(result.id)).employee_id,'employee-deviceonly');
+ await f.decide('boss',result.id);await f.decide('director',result.id);assert.equal((await call(device,'leave-context')).items[0].status,'APPROVED');
+});

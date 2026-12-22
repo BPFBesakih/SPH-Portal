@@ -12,6 +12,7 @@ import {randomUUID} from 'node:crypto';
 import {AppError,assert} from '../_shared/portal/db.mjs';
 import {createDriveStorage} from '../_shared/portal/drive.mjs';
 import {attendanceFormRequest,attendanceRetentionDue,runAttendanceRetention} from '../_shared/portal/attendance-form.mjs';
+import {deviceLeave} from '../_shared/portal/device-leaves.mjs';
 let pool;
 async function transaction(client,work,options={}){return client.begin(async sql=>{
  await sql.unsafe("SET LOCAL search_path=portal,pg_catalog; SET LOCAL statement_timeout='10s'; SET LOCAL lock_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='15s';");
@@ -62,7 +63,7 @@ export default {fetch:withSupabase({auth:'secret'},async req=>{
    if(background(task))return Response.json({ok:true,result:{started:true}},{headers:{'Cache-Control':'no-store'}});
    return Response.json({ok:true,result:await task},{headers:{'Cache-Control':'no-store'}});
   }
-  const result=await attendanceFormRequest({action:b.operation,body:b.body,clientIp:b.client_ip,runTx,photos:drivePhotos(env),requestId});
+  const result=await attendanceFormRequest({action:b.operation,body:b.body,clientIp:b.client_ip,runTx,photos:drivePhotos(env),requestId,deviceLeave});
   if(attendanceRetentionDue(b.operation,result))background(retention(runTx,env,requestId));
   return Response.json({ok:true,result},{headers:{'Cache-Control':'no-store'}});
  }catch(error){

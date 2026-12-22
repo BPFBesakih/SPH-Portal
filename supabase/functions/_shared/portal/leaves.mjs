@@ -6,12 +6,12 @@ import {LEAVE_TYPES,getLeaveType} from '../../../../public/leave-policy.js';
 const eligible=e=>Boolean(e?.is_active===1&&['Pegawai Kontrak (PKWT)','Pegawai Probation'].includes(e.employment_status));
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function leaveRoutes({db,user,p,method,body={},url},services){
- const {assert,can,has,audit,today,formLink}=services;
+ const {assert,can,has,audit,today,formLink,deviceSubmission}=services;
  db.authorizationCache??=new Map();
  const q=(sql,...values)=>db.query(sql,values),one=async(sql,...values)=>(await q(sql,...values))[0];
  const day=today(),stamp=()=>new Date().toISOString(),id=p[1],action=p[2];
  assert(!user.must_change_password,'Ganti password awal terlebih dahulu.',428);
- const controlEligible=!formLink&&await leaveControlEligible(db,user);
+ const controlEligible=!formLink&&!deviceSubmission&&await leaveControlEligible(db,user);
  const validDate=value=>{
   assert(typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value,'Tanggal tidak valid.');
   return value;
@@ -31,8 +31,8 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
  while(queue.length){const parent=queue.shift();for(const e of employees)if(!e.placement_ambiguous&&e.supervisor_employee_id===parent&&!subordinateIds.has(e.id)&&e.id!==user.employee_id){subordinateIds.add(e.id);queue.push(e.id);}}
  const reportAccess=new Map();
  for(const e of employees)reportAccess.set(e.id,controlEligible&&await can(db,user,'hr.leaves.read',{employee_id:e.id,org_unit_id:e.org_unit_id}));
- const privateAllowed=e=>Boolean(e&&(e.id===user.employee_id||subordinateIds.has(e.id)||reportAccess.get(e.id)));
- const calendarAllowed=e=>privateAllowed(e)||Boolean(me?.org_unit_id&&e?.org_unit_id===me.org_unit_id);
+ const privateAllowed=e=>Boolean(e&&(e.id===user.employee_id||(!deviceSubmission&&(subordinateIds.has(e.id)||reportAccess.get(e.id)))));
+ const calendarAllowed=e=>privateAllowed(e)||(!deviceSubmission&&Boolean(me?.org_unit_id&&e?.org_unit_id===me.org_unit_id));
  const routeFor=e=>leaveApprovalRoute(e,byId,assert),supervisor=e=>routeFor(e)[0];
  const stepRows=requestIds=>requestIds.length?q('SELECT * FROM leave_approval_steps WHERE request_id=ANY($1::text[]) ORDER BY cycle_no,step_no',requestIds):[];
  const progress=(r,allSteps)=>{
@@ -190,14 +190,14 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
   // Preserve hashes for existing annual retries; special types are part of the identity.
   const canonical=JSON.stringify({dates:Array.isArray(body.dates)?[...body.dates].sort():body.dates,reason,...(type.deducts_balance?{}:{leave_type:type.code})});
   const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical)))].map(x=>x.toString(16).padStart(2,'0')).join('');
-  const prior=(await (formLink?.shared?one('SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3',formLink.id,me?.id,body.client_key):one(formLink?'SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2':'SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2',formLink?.id||user.id,body.client_key)))?.row;
+  const prior=(await (deviceSubmission?one("SELECT to_jsonb(r) row FROM leave_requests r WHERE submission_source='DEVICE' AND employee_id=$1 AND client_key=$2",me?.id,body.client_key):formLink?.shared?one('SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3',formLink.id,me?.id,body.client_key):one(formLink?'SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2':'SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2',formLink?.id||user.id,body.client_key)))?.row;
   if(prior){assert(prior.payload_hash===hash,'Kunci pengiriman sudah dipakai untuk isi berbeda.',409);return {id:prior.id,status:prior.status,duplicate:true};}
   const planned=await plan(body.dates,type.code),requestId=crypto.randomUUID(),now=stamp();
-  await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15)`,requestId,me.id,planned.approver.id,planned.dates[0],planned.dates.at(-1),planned.dates.length,reason,body.client_key,hash,user.id,now,formLink?'FORM':'PORTAL',formLink&&!formLink.shared?formLink.id:null,formLink?.shared?formLink.id:null,type.code);
+  await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type,source_attendance_device_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15,$16)`,requestId,me.id,planned.approver.id,planned.dates[0],planned.dates.at(-1),planned.dates.length,reason,body.client_key,hash,user.id,now,deviceSubmission?'DEVICE':formLink?'FORM':'PORTAL',formLink&&!formLink.shared?formLink.id:null,formLink?.shared?formLink.id:null,type.code,deviceSubmission?.deviceId||null);
   for(const a of planned.allocations)await q("INSERT INTO leave_request_days(request_id,employee_id,work_date,balance_year,state,leave_type) VALUES($1,$2,$3,$4,'PENDING',$5)",requestId,me.id,a.date,a.balance_year,type.code);
   await createSteps(requestId,1,'APPROVAL',planned.approvers);
-  await audit(db,user,'LEAVE_SUBMITTED','leave_requests',requestId,{days:planned.dates.length,leave_type:type.code,approver_employee_id:planned.approver.id,conflict_days:planned.conflicts.length,submission_source:formLink?'FORM':'PORTAL',source_form_link_id:formLink&&!formLink.shared?formLink.id:null,source_shared_form_link_id:formLink?.shared?formLink.id:null});
+  await audit(db,user,'LEAVE_SUBMITTED','leave_requests',requestId,{days:planned.dates.length,leave_type:type.code,approver_employee_id:planned.approver.id,conflict_days:planned.conflicts.length,submission_source:deviceSubmission?'DEVICE':formLink?'FORM':'PORTAL',source_attendance_device_id:deviceSubmission?.deviceId||null,employee_id:me.id,source_form_link_id:formLink&&!formLink.shared?formLink.id:null,source_shared_form_link_id:formLink?.shared?formLink.id:null});
   return {id:requestId,status:'PENDING',conflicts:planned.conflicts};
  }
  const r=await request(id),dates=await requestDays(id);

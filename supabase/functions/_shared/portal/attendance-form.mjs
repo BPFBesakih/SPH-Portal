@@ -7,8 +7,8 @@ import {all, one, run, insert, update, audit, assert, date, now, AppError} from 
 import {digest} from './auth.mjs';
 import {birthdaysToday, birthdayPhoto, photoResponse} from './birthdays.mjs';
 import {attendanceRules, witaDate, shiftDay, matchPoint, jumped, signatureMessage, cleanPublicKey, keyThumbprint, importPublicKey, verifySignature, checkoutHoursFor, withinCheckout, effectiveAttendance} from './attendance-rules.mjs';
-export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'birthdays', 'birthday-photo']);
-const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'birthdays', 'birthday-photo']);
+export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'birthdays', 'birthday-photo']);
+const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'birthdays', 'birthday-photo']);
 export const attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -23,6 +23,9 @@ export const attendanceFormLimits = Object.freeze({
     submit: 800,
     permits: 800,
     'request-permit': 300,
+    'leave-context': 300,
+    'leave-preview': 120,
+    'leave-submit': 60,
     birthdays: 800,
     'birthday-photo': 2000
   },
@@ -34,6 +37,9 @@ export const attendanceFormLimits = Object.freeze({
     submit: 60,
     permits: 120,
     'request-permit': 30,
+    'leave-context': 60,
+    'leave-preview': 60,
+    'leave-submit': 15,
     birthdays: 60,
     'birthday-photo': 120
   },
@@ -45,6 +51,9 @@ export const attendanceFormLimits = Object.freeze({
     submit: 150,
     permits: 120,
     'request-permit': 30,
+    'leave-context': 60,
+    'leave-preview': 60,
+    'leave-submit': 15,
     birthdays: 60,
     'birthday-photo': 120
   }
@@ -726,7 +735,7 @@ export async function recordSubmission(db, deviceId, input, stored, nowMs = Date
   await run(db, 'UPDATE attendance_devices SET last_seen_at=? WHERE id=?', recordedAt, d.id);
   return await receiptOf(db, row);
 }
-export async function attendanceFormRequest({action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId}) {
+export async function attendanceFormRequest({action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId, deviceLeave}) {
   assert(attendanceFormActions.includes(action), 'Alamat tidak ditemukan.', 404);
   assert(await runTx(async db => await takeAttendanceIpSlot(db, action, clientIp)), 'Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.', 429);
   if (action === 'registration') return await runTx(async db => await registrationPreview(db, body));
@@ -755,6 +764,17 @@ export async function attendanceFormRequest({action, body, clientIp, runTx, phot
   if (action === 'request-permit') return await runTx(async db => await requestPermit(db, auth.deviceId, auth.payload, requestId), {
     lock: `portal.permit:${device.owner_employee_id}`
   });
+  if (['leave-context', 'leave-preview', 'leave-submit'].includes(action)) {
+    assert(typeof deviceLeave === 'function', 'Fitur cuti tersedia pada layanan cloud. Hubungi SDM bila diperlukan.', 503);
+    return await runTx(async db => {
+      const {device: current, owner} = await activeDevice(db, auth.deviceId);
+      return deviceLeave(db, action, auth.payload, {
+        deviceId: current.id,
+        employeeId: owner.id,
+        requestId
+      });
+    });
+  }
   if (action === 'search') return await runTx(async db => await searchPeople(db, auth.deviceId, auth.payload.query));
   if (action === 'person') return await runTx(async db => await personStatus(db, auth.deviceId, auth.payload.employee_id, nowMs));
   if (action === 'check-location') return await runTx(async db => await checkCaptureLocation(db, auth.deviceId, auth.payload, nowMs));
