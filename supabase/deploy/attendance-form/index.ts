@@ -1966,7 +1966,8 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
     const rows = visibleIds.length ? await q(`SELECT to_jsonb(r)||jsonb_build_object('dates',
      (SELECT jsonb_agg(work_date::text ORDER BY work_date) FROM leave_request_days WHERE request_id=r.id)) row
     FROM leave_requests r WHERE employee_id=ANY($1::text[])
-    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31") : [];
+    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')
+     OR employee_id=$4 AND last_date>=$5::date) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31", user.employee_id, day) : [];
     const allSteps = await stepRows(rows.map((x) => x.row.id));
     const requests = rows.map(({ row: r2 }) => {
       const e = byId.get(r2.employee_id);

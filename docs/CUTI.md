@@ -48,7 +48,7 @@ Kedua jenjang harus terdaftar secara tunggal dan aktif pada penempatan utama. Na
 
 ## Akses, kalender, dan laporan
 
-Pegawai melihat saldo/permintaan sendiri dan kalender cuti disetujui dalam satu bagian. Atasan melihat bawahannya; keputusan mengikuti jalur persetujuan operasional. Akses pengelolaan, laporan organisasi, ekspor, serta pengelolaan tautan memerlukan penetapan Kontrol Cuti atau Super Admin dan grant yang sesuai. Izin cuti dicabut dari role umum SDM/Pimpinan Bisnis; menambahkan kode izin tersebut ke role lain tidak melewati pemeriksaan penetapan akun di server.
+Pegawai melihat saldo/permintaan sendiri dan kalender cuti disetujui dalam satu bagian. **Pengajuan saya** mengikuti tahun laporan, ditambah pengajuan sendiri yang masih menunggu atau tanggalnya belum lewat, termasuk untuk tahun berikutnya. Atasan melihat bawahannya; keputusan mengikuti jalur persetujuan operasional. Akses pengelolaan, laporan organisasi, ekspor, serta pengelolaan tautan memerlukan penetapan Kontrol Cuti atau Super Admin dan grant yang sesuai. Izin cuti dicabut dari role umum SDM/Pimpinan Bisnis; menambahkan kode izin tersebut ke role lain tidak melewati pemeriksaan penetapan akun di server.
 
 Kalender hanya menampilkan nama, unit, dan tanggal cuti disetujui. Alasan dan catatan keputusan tidak diberikan kepada rekan kerja yang hanya memiliki akses kalender.
 

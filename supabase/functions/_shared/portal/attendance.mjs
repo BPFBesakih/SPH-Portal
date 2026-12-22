@@ -743,6 +743,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     assert(['IZIN', 'SAKIT', 'DINAS_LUAR'].includes(b.kind), 'Pilih Izin, Sakit, atau Dinas luar.');
     const note = typeof b.note === 'string' ? b.note.trim().slice(0, 500) : '';
     return await tx(db, async () => {
+      if (typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.permit:${b.employee_id}`);
       assert(!await one(db, 'SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL', b.employee_id, day), 'Tanggal ini sudah punya keterangan. Cabut dulu bila ingin mengganti.', 409);
       assert(b.kind !== 'IZIN' || !await activeLeaveOn(db, b.employee_id, day), 'Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak atau batalkan cutinya dulu bila ingin mencatat izin.', 409);
       const row = await insert(db, 'attendance_day_notes', {

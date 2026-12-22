@@ -168,3 +168,52 @@ test('pending permit blocks a new leave preview and submission on all channels',
   assert.equal((await call(owner,'leave-context')).reserved_days,0);
  }finally{await f.db.query('DELETE FROM attendance_permit_requests');}
 });
+
+test('manual izin in the portal and a phone leave sent together: exactly one is stored',async()=>{
+ // Paket yang dideploy. Yang pertama disela tepat sesudah membaca tanggalnya, waktu paling rawan. PGlite hanya
+ // punya satu sesi, jadi pg_advisory_xact_lock ditiru: antre per kunci, dilepas saat transaksinya selesai.
+ const load=(name,exports)=>import('data:text/javascript;base64,'+Buffer.from(readFileSync(new URL(`../supabase/deploy/${name}/index.ts`,import.meta.url),'utf8')
+  .replace('import { withSupabase } from "npm:@supabase/server@1";','const withSupabase=(_,handler)=>handler;')
+  .replace('import postgres from "npm:postgres@3.4.7";','const postgres=()=>{throw new Error("Basis data luar tidak dipakai.");};')+`\nexport {${exports}};`).toString('base64'));
+ const gateway=await load('portal-api','routeOperation'),edge=await load('attendance-form','deviceLeave'),day=today();
+ const locks=new Map();let waiting;
+ async function transaction(work,onRead){
+  let end;const ended=new Promise(resolve=>end=resolve);
+  const query=async(sql,args=[])=>{
+   if(!sql.includes('pg_advisory_xact_lock')){const rows=await f.db.query(sql,args);await onRead?.(sql);return rows;}
+   const key=String(args[0]??sql),ahead=locks.get(key);
+   if(ahead!==ended){locks.set(key,ended);if(ahead){waiting();await ahead;}}
+   return [];
+  };
+  try{return await work({inTransaction:true,query});}
+  finally{for(const [key,last] of locks)if(last===ended)locks.delete(key);end();}
+ }
+ const izin=onRead=>transaction(async db=>{
+  await db.query('SELECT pg_advisory_xact_lock(734829610160009)');
+  return gateway.routeOperation({db,user:f.actors.boss,path:'attendance/notes',method:'POST',body:{employee_id:'employee-employee',work_date:day,kind:'IZIN',note:'Dicatat atasan'},query:''});
+ },onRead);
+ const cuti=onRead=>transaction(db=>edge.deviceLeave(db,'leave-submit',payload(),{deviceId:owner.id,employeeId:'employee-employee',requestId:randomUUID()}),onRead);
+ const outcome=work=>work.then(()=>'tersimpan',error=>`${error.status} ${error.message}`);
+ for(const [first,table,second,refusal] of [[izin,'FROM leave_request_days',cuti,/^409 .*sudah tercatat izin/],[cuti,'FROM attendance_day_notes',izin,/^409 .*sudah punya cuti/]]){
+  const blocked=new Promise(resolve=>waiting=resolve);let other;
+  const kept=await outcome(first(async sql=>{if(!other&&sql.includes(table)){other=outcome(second());await Promise.race([other,blocked]);}}));
+  assert.equal(kept,'tersimpan');assert.match(await other,refusal);
+  await f.reset();await f.db.query('DELETE FROM attendance_day_notes');
+  await f.db.query("UPDATE leave_year_balances SET remaining_days=12,consumed_days=0 WHERE employee_id='employee-employee'");
+ }
+});
+
+test('leave dated next year stays in the phone history after the decision, with its reason and cancel button',async()=>{
+ const input=()=>({...payload(),dates:[(Number(today().slice(0,4))+1)+'-01-04']});
+ const phoneItem=async()=>(await call(owner,'leave-context')).items[0];
+ const portalItem=async()=>(await f.route('employee','','GET')).requests[0];
+ const refused=await call(owner,'leave-submit',input());await f.decide('boss',refused.id,'reject',{note:'Bentrok kegiatan'});
+ let item=await phoneItem();assert.deepEqual([item?.status,item?.decision_note,item?.can_cancel],['REJECTED','Bentrok kegiatan',false]);
+ const approved=await call(owner,'leave-submit',input());await f.decide('boss',approved.id);await f.decide('director',approved.id);
+ item=await phoneItem();assert.deepEqual([item?.id,item?.status,item?.can_cancel],[approved.id,'APPROVED',true]);
+ assert.equal((await portalItem())?.id,approved.id,'Pengajuan saya di portal ikut menampilkannya');
+ assert.equal((await call(owner,'leave-cancel',{request_id:item.id,row_version:item.row_version,note:'Ubah rencana'})).status,'CANCELLATION_PENDING');
+ await f.decide('boss',item.id,'approve-cancel');await f.decide('director',item.id,'approve-cancel');
+ item=await phoneItem();assert.deepEqual([item?.id,item?.status],[approved.id,'CANCELLED']);
+ assert.equal((await call(owner,'leave-context')).available_days,12);
+});

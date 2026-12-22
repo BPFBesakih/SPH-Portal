@@ -40,7 +40,7 @@ Tahap 1 mencatat jam **MASUK** dan **PULANG** dengan selfie dan lokasi GPS dari 
 8. **Absen lebih awal.** Jam masuk yang tercatat mengikuti waktu aktual server. Untuk Sekretariat Senin–Jumat, absen pukul 07.30 WITA diterima di area yang diizinkan. Jadwalnya tetap 08.00–16.00, dengan batas mulai terlambat 08.16. Jika absen pulang pukul 16.00, rentang kehadirannya 8 jam 30 menit. Modul ini belum menghitung lembur.
 9. **Izin dari HP** (PR #67). Pemilik HP pribadi mengajukan izin satu hari lewat menu **Izin**. Atasan langsung memutuskan di **Absensi → Persetujuan Izin**; persetujuan mencatat keterangan Izin di rekap.
    - Tanggalnya paling lama **7 hari ke belakang** (sama dengan batas koreksi atasan) dan 31 hari ke depan. Untuk tanggal yang lebih lama, atasan langsung mencatat keterangannya sendiri di portal. Batas ini dikirim server ke HP (`permitPastDays` dan `permitFutureDays` di `lib/attendance-rules.mjs`).
-   - **Satu tanggal tidak bisa berisi izin sekaligus cuti.** Izin ditolak bila tanggalnya punya cuti yang menunggu atau disetujui, dan cuti ditolak bila tanggalnya sudah tercatat izin. Keputusan atasan memeriksa sekali lagi, jadi pengajuan yang masuk bersamaan atau lewat formulir `/cuti/` tetap tertahan di tahap persetujuan. Keterangan Izin yang dicatat manual di portal mengikuti aturan yang sama; Sakit dan Dinas luar tidak dibatasi.
+   - **Satu tanggal tidak bisa berisi izin sekaligus cuti.** Izin ditolak bila tanggalnya punya cuti yang menunggu atau disetujui, dan cuti ditolak bila tanggalnya sudah tercatat izin. Keputusan atasan memeriksa sekali lagi, jadi pengajuan yang masuk bersamaan atau lewat formulir `/cuti/` tetap tertahan di tahap persetujuan. Keterangan Izin yang dicatat manual di portal mengikuti aturan yang sama dan memakai kunci per pegawai yang sama (`portal.permit:<id>`); Sakit dan Dinas luar tidak dibatasi.
    - Izin yang menunggu tampil di lonceng portal atasan langsung, dan di lonceng HP-nya sesudah migrasi notifikasi dipasang ([NOTIFIKASI-HP.md](NOTIFIKASI-HP.md)).
 
 ## Siapa melihat dan mengubah apa
@@ -193,15 +193,16 @@ Belum dirilis. Urutan ini berlaku untuk seluruh isi PR dan menggantikan SHA sert
    1. `20261221120000_attendance_permit_requests.sql`
    2. `20261222100000_leave_attendance_device.sql`
    3. `20261222110000_personal_notifications.sql`. Bila berkas ini sudah pernah dijalankan dari revisi sebelum pengaman notifikasi (22 Desember 2026), jangan diulang: jalankan enam fungsinya saja (`personal_notice` dan lima `notify_…`) dengan `CREATE OR REPLACE FUNCTION`.
-3. Edge `attendance-form` → `34513a7e70fb26b3cc88b9ae52880ace6be9e5320402703ef5ca73bf2f304f49`.
-4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `9dd58d71c07ea49e8b6ff5f87056bc3c964ec30ce54a4b708bdbee7f1a2d2aba`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
-   - Edge `leave-form` (formulir lama `/cuti/`) → `20130acc4145aec37f3ff2dbd8eb533cf3053932ca5b8a1bcc409a87ce7041d9`. Wajib diperbarui bersama dua paket lainnya.
+3. Edge `attendance-form` → `a934f53fae6091b9b812b9130467095053ee1486a252af3aa3ef6e74a5022e25`.
+4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `de44d78f943de0b75e12cab5a635e9b1e427198da735fbc8805f6f34c1a6bbda`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
+   - Edge `leave-form` (formulir lama `/cuti/`) → `19b653dc61bb99aad0f9ad417f873e7f138c3ec23fdb586dd3bb825d962ba78e`. Wajib diperbarui bersama dua paket lainnya.
 5. Merge PR: cache `/absen/` `sph-absen-v1.12.0`, bundel `/app/` `portal-07dec06e1c41.js` + `portal-13fe0b31c8bb.css`. HP tidak perlu didaftarkan ulang.
 6. Notifikasi ke layar HP memerlukan kunci VAPID dan jadwal, lihat NOTIFIKASI-HP.md. Tanpa langkah ini lonceng di aplikasi tetap berjalan.
 7. Uji dengan HP pegawai dan HP atasan, satu Android dan satu iPhone:
    - absen MASUK di iPhone: **Nyalakan kamera**, foto, kirim;
    - ajukan izin dari HP pegawai; lonceng atasan di portal dan di HP bertambah, dan hilang sesudah diputuskan;
    - ajukan cuti pada tanggal izin menunggu/tercatat itu dari HP, portal, dan formulir lama: ditolak;
+   - ajukan cuti untuk Januari tahun berikutnya dari HP dan setujui sampai tahap akhir: tetap tampil di riwayat HP dengan tombol pembatalan;
    - uji atasan tahap kedua tanpa akun aktif, pembatalan cuti menunggu serta pembatalan cuti disetujui; saldo dipulihkan sesuai status;
    - tutup aplikasi, buka lagi: angka lonceng mengikuti pemberitahuan terbaru.
 

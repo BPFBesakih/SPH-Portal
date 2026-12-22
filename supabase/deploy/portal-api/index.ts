@@ -338,7 +338,8 @@ var __specialLeave = (() => {
       const rows = visibleIds.length ? await q(`SELECT to_jsonb(r)||jsonb_build_object('dates',
      (SELECT jsonb_agg(work_date::text ORDER BY work_date) FROM leave_request_days WHERE request_id=r.id)) row
     FROM leave_requests r WHERE employee_id=ANY($1::text[])
-    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31") : [];
+    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')
+     OR employee_id=$4 AND last_date>=$5::date) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31", user.employee_id, day) : [];
       const allSteps = await stepRows(rows.map((x) => x.row.id));
       const requests = rows.map(({ row: r2 }) => {
         const e = byId.get(r2.employee_id);
@@ -11516,6 +11517,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     assert(["IZIN", "SAKIT", "DINAS_LUAR"].includes(b.kind), "Pilih Izin, Sakit, atau Dinas luar.");
     const note = typeof b.note === "string" ? b.note.trim().slice(0, 500) : "";
     return await tx(db, async () => {
+      if (typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.permit:${b.employee_id}`);
       assert(!await one(db, "SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL", b.employee_id, day), "Tanggal ini sudah punya keterangan. Cabut dulu bila ingin mengganti.", 409);
       assert(b.kind !== "IZIN" || !await activeLeaveOn(db, b.employee_id, day), "Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak atau batalkan cutinya dulu bila ingin mencatat izin.", 409);
       const row = await insert(db, "attendance_day_notes", {
