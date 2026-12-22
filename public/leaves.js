@@ -29,7 +29,7 @@ function renderLeavesPage(){
  if(!visibleTabs.some(([key])=>key===tab))tab='dashboard';
  let notice='';
  if(data.me&&!data.me.eligible)notice=`<div class="notice">${icon('info')}<p>Status ${esc(data.me.employment_status)} tidak memperoleh cuti tahunan. Kalender tetap mengikuti cakupan akses.</p></div>`;
- else if(data.me&&!data.approver)notice=`<div class="notice warning">${icon('people')}<p>Jenjang atasan belum lengkap atau tidak tunggal. Hubungi pengelola Kontrol Cuti.</p></div>`;
+ else if(data.me&&!data.approver)notice=`<div class="notice warning">${icon('people')}<p>${esc(data.request_block_reason||'Jenjang atasan belum lengkap atau tidak tunggal. Hubungi pengelola Kontrol Cuti.')}</p></div>`;
  else if(!data.me&&!manager)notice=`<div class="notice">${icon('people')}<p>Akun ini belum terhubung dengan profil pegawai. Hubungi SDM untuk menggunakan pengajuan pribadi.</p></div>`;
  return `<div class="page-heading"><div><h1>Cuti</h1><p>Persetujuan berjenjang: atasan langsung, lalu atasan satu tingkat di atasnya. Kepala bidang langsung ke Pimpinan.</p></div><div class="actions">${data.capabilities.can_manage_form_links?button('Formulir pegawai','leave-form-links','document','outlined'):''}${data.capabilities.can_export?button('Ekspor laporan','leave-export','download','outlined'):''}${data.capabilities.can_request?button('Ajukan cuti','leave-new','plus'):''}</div></div>
  ${notice}<div class="leave-tabs" role="tablist" aria-label="Bagian modul cuti">${visibleTabs.map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" class="chip ${tab===key?'active':''}" data-action="leave-tab" data-tab="${key}">${esc(label)}</button>`).join('')}</div>

@@ -104,7 +104,9 @@ test('all approvers need active portal accounts before a request, including stag
  try{
   const ctx=await call(owner,'leave-context');
   assert.equal(ctx.can_request,false);assert.match(ctx.request_block_reason,/Akun portal atasan/);
-  assert.equal((await f.form('context',{token})).can_request,false);
+  // Formulir lama ikut menerima alasannya, baik tautan pribadi maupun tautan bersama.
+  const shared=(await f.form('context',{token:await f.link()})).employees.find(e=>e.id==='employee-employee');
+  for(const view of [await f.form('context',{token}),shared]){assert.equal(view.can_request,false);assert.match(view.request_block_reason,/Akun portal atasan/);}
   const missing=e=>e.status===409&&/Akun portal atasan/.test(e.message);
   await assert.rejects(()=>call(owner,'leave-preview',payload()),missing);
   await assert.rejects(()=>call(owner,'leave-submit',payload()),missing);
@@ -153,6 +155,8 @@ test('cancellation after approval follows both existing approval stages and retu
 });
 
 test('pending permit blocks a new leave preview and submission on all channels',async()=>{
+ // Satu pegawai hanya punya satu tautan pribadi aktif; tautan dari uji sebelumnya dicabut dulu.
+ await f.db.query('UPDATE leave_form_links SET revoked_at=now() WHERE revoked_at IS NULL');
  const token=await f.link(false);
  await call(owner,'request-permit',{client_key:randomUUID(),work_date:today(),reason:'Keperluan'});
  try{

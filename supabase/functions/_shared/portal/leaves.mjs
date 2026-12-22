@@ -64,15 +64,14 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
  const balanceRows=async employeeId=>q('SELECT to_jsonb(b) row FROM leave_effective_balances b WHERE employee_id=$1 ORDER BY expires_on',employeeId);
  // Hari yang sudah tercatat izin di Absensi tidak dipakai cuti sekaligus, supaya saldo tidak terpotong
  // untuk hari yang sama. Diperiksa saat mengajukan dan sekali lagi saat menyetujui.
- const izinOn=async(employeeId,dates)=>{
-  const row=await one("SELECT work_date FROM attendance_day_notes WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND kind='IZIN' AND revoked_at IS NULL ORDER BY work_date LIMIT 1",employeeId,dates);
-  return row?new Intl.DateTimeFormat('id-ID',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(row.work_date)):null;
- };
+ const longDate=row=>row?new Intl.DateTimeFormat('id-ID',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(row.work_date)):null;
+ const izinOn=async(employeeId,dates)=>longDate(await one("SELECT work_date FROM attendance_day_notes WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND kind='IZIN' AND revoked_at IS NULL ORDER BY work_date LIMIT 1",employeeId,dates));
  // A pending permit also reserves its date for an approval decision. The table is optional
  // until the additive PR migration has been installed, so existing portal/form traffic stays safe.
+ // Always read this before izinOn: a permit approved between the two reads is then seen as a recorded note.
  const pendingPermitOn=async(employeeId,dates)=>{
   if(!(await one("SELECT to_regclass('portal.attendance_permit_requests') IS NOT NULL AS ready"))?.ready)return null;
-  return (await one("SELECT work_date FROM attendance_permit_requests WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND status='PENDING' ORDER BY work_date LIMIT 1",employeeId,dates))?.work_date||null;
+  return longDate(await one("SELECT work_date FROM attendance_permit_requests WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND status='PENDING' ORDER BY work_date LIMIT 1",employeeId,dates));
  };
  const heldRows=async employeeId=>q("SELECT balance_year,count(*)::int days FROM leave_request_days WHERE employee_id=$1 AND state='PENDING' AND balance_year IS NOT NULL GROUP BY balance_year",employeeId);
  const conflicts=async dates=>{
@@ -93,10 +92,10 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
   if(type.calendar_days)assert(dates.every((d,i)=>!i||Date.parse(d)-Date.parse(dates[i-1])===86400000),'Cuti ini dihitung dalam hari kalender berurutan, termasuk hari libur.');
   assert(dates.every(d=>d>=day),'Pengajuan baru tidak dapat memakai tanggal yang sudah lewat.');
   assert(!await one("SELECT 1 FROM leave_request_days WHERE employee_id=$1 AND work_date=ANY($2::date[]) AND state IN ('PENDING','APPROVED') LIMIT 1",me.id,dates),'Tanggal tersebut sudah memiliki pengajuan aktif.');
-  const izin=await izinOn(me.id,dates);
-  assert(!izin,`Tanggal ${izin} sudah tercatat izin di Absensi. Minta atasan langsung mencabut izinnya dulu bila ingin memakai cuti.`,409);
   const pendingPermit=await pendingPermitOn(me.id,dates);
   assert(!pendingPermit,`Tanggal ${pendingPermit} sudah punya pengajuan izin yang menunggu keputusan. Hubungi atasan sebelum mengajukan cuti.`,409);
+  const izin=await izinOn(me.id,dates);
+  assert(!izin,`Tanggal ${izin} sudah tercatat izin di Absensi. Minta atasan langsung mencabut izinnya dulu bila ingin memakai cuti.`,409);
   if(!type.deducts_balance)return {dates,leave_type:type.code,allocations:dates.map(date=>({date,balance_year:null})),approver:boss,approvers:route,conflicts:await conflicts(dates)};
   const balances=(await balanceRows(me.id)).map(x=>x.row),held=new Map((await heldRows(me.id)).map(r=>[r.balance_year,r.days]));
   const available=balances.map(b=>({...b,left:Math.max(0,b.available_days-(held.get(b.balance_year)||0))}));
@@ -265,10 +264,10 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
  assert(eligible(byId.get(r.employee_id)),'Status pegawai tidak lagi memenuhi syarat.',409);
  if(!cancellation){
   await q("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",`portal.permit:${r.employee_id}`);
-  const izin=await izinOn(r.employee_id,dates.map(d=>d.work_date));
-  assert(!izin,`Tanggal ${izin} sudah tercatat izin di Absensi. Cabut dulu keterangan izinnya di Absensi, atau tolak cuti ini.`,409);
   const pendingPermit=await pendingPermitOn(r.employee_id,dates.map(d=>d.work_date));
   assert(!pendingPermit,`Tanggal ${pendingPermit} memiliki pengajuan izin yang masih menunggu. Selesaikan izin terlebih dahulu atau tolak cuti ini.`,409);
+  const izin=await izinOn(r.employee_id,dates.map(d=>d.work_date));
+  assert(!izin,`Tanggal ${izin} sudah tercatat izin di Absensi. Cabut dulu keterangan izinnya di Absensi, atau tolak cuti ini.`,409);
  }
  if(cancellation)assert(dates.every(d=>d.work_date>=day),'Cuti sudah berlangsung. Pembatalan memerlukan rekonsiliasi SDM.',409);
   // A disabled future approver may not leave a request stranded at the next stage. Rejection stays allowed.

@@ -30,9 +30,9 @@ export async function publicLeaveForm(db,action,body,requestId){
   const everyone=[...groups.values()].map(list=>({...list[0],placement_ambiguous:list.length!==1})),byId=new Map(everyone.map(e=>[e.id,e]));
   const people=everyone.filter(e=>['Pegawai Kontrak (PKWT)','Pegawai Probation'].includes(e.employment_status));
   const activeApprovers=await activeLeaveApproverIds(db);
-  return {shared:true,today:today(),expires_at:link.expires_at,employees:people.map(e=>{let route=[];try{route=assertReadyLeaveRoute(leaveApprovalRoute(e,byId,assert),activeApprovers,assert);}catch{}return {id:e.id,full_name:e.full_name,unit_name:e.unit_name||'',
+  return {shared:true,today:today(),expires_at:link.expires_at,employees:people.map(e=>{let route=[],blocked=null;try{route=assertReadyLeaveRoute(leaveApprovalRoute(e,byId,assert),activeApprovers,assert);}catch(error){blocked=error.message;}return {id:e.id,full_name:e.full_name,unit_name:e.unit_name||'',
    position_name:[e.position_name,e.unit_name,...(people.filter(p=>p.full_name===e.full_name).length>1?['ID berakhir '+e.suffix]:[])].filter(Boolean).join(' · '),
-   approver:route.map(a=>a.name).join(' → ')||null,can_request:route.length>0};})};
+   approver:route.map(a=>a.name).join(' → ')||null,can_request:route.length>0,request_block_reason:blocked};})};
  }
  if(link.shared){
   assert(typeof body.employee_id==='string','Pilih nama pegawai dari hasil pencarian.');

@@ -193,10 +193,10 @@ Belum dirilis. Urutan ini berlaku untuk seluruh isi PR dan menggantikan SHA sert
    1. `20261221120000_attendance_permit_requests.sql`
    2. `20261222100000_leave_attendance_device.sql`
    3. `20261222110000_personal_notifications.sql`. Bila berkas ini sudah pernah dijalankan dari revisi sebelum pengaman notifikasi (22 Desember 2026), jangan diulang: jalankan enam fungsinya saja (`personal_notice` dan lima `notify_…`) dengan `CREATE OR REPLACE FUNCTION`.
-3. Edge `attendance-form` → `a787de3fcd605b228fb1adf2f3b55d5be7da8bdbf3381973aac35212711273ac`.
-4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `e0bd8c0a091c97fde69a3915ec533c97334ed2a60f44d6e6e891017c1e39ae4f`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
-   - Edge `leave-form` (formulir lama `/cuti/`) → `40cc2e30310ac507fc38e5a8d264ef729a0e541d9fd8de8c366f6e7401b42230`. Wajib diperbarui bersama dua paket lainnya.
-5. Merge PR: cache `/absen/` `sph-absen-v1.12.0`, bundel `/app/` `portal-ce0100d92650.js` + `portal-13fe0b31c8bb.css`. HP tidak perlu didaftarkan ulang.
+3. Edge `attendance-form` → `34513a7e70fb26b3cc88b9ae52880ace6be9e5320402703ef5ca73bf2f304f49`.
+4. `portal-api`: snapshot dasar `3a29811742ceb2695d2c528a213b2bd92bb82c05ee0468f02ca4422f05467e46` (master) → `9dd58d71c07ea49e8b6ff5f87056bc3c964ec30ce54a4b708bdbee7f1a2d2aba`. Bila SHA-256 versi aktif berbeda, tambal versi aktif itu berurutan dengan `build-attendance-deploy.mjs`, `build-special-leave-deploy.mjs`, lalu `build-birthdays-deploy.mjs` (masing-masing `node scripts/<nama> <berkas.ts> <sha256>`), dan deploy hasilnya.
+   - Edge `leave-form` (formulir lama `/cuti/`) → `20130acc4145aec37f3ff2dbd8eb533cf3053932ca5b8a1bcc409a87ce7041d9`. Wajib diperbarui bersama dua paket lainnya.
+5. Merge PR: cache `/absen/` `sph-absen-v1.12.0`, bundel `/app/` `portal-07dec06e1c41.js` + `portal-13fe0b31c8bb.css`. HP tidak perlu didaftarkan ulang.
 6. Notifikasi ke layar HP memerlukan kunci VAPID dan jadwal, lihat NOTIFIKASI-HP.md. Tanpa langkah ini lonceng di aplikasi tetap berjalan.
 7. Uji dengan HP pegawai dan HP atasan, satu Android dan satu iPhone:
    - absen MASUK di iPhone: **Nyalakan kamera**, foto, kirim;

@@ -57,12 +57,17 @@ for(const [label,handler] of [['source',leaveRoutes],...['portal-api','attendanc
   const r=await f.route(handler,true);assert.equal(r.status,'PENDING');
   const lock=f.sql.findIndex(([q,args])=>q.includes('pg_advisory_xact_lock')&&args[0]==='portal.permit:owner');
   const check=f.sql.findIndex(([q])=>q.includes('FROM attendance_permit_requests'));
+  const note=f.sql.findIndex(([q])=>q.includes('FROM attendance_day_notes'));
   const insert=f.sql.findIndex(([q])=>q.startsWith('INSERT INTO leave_requests'));
-  assert(lock>=0&&lock<check&&check<insert);
+  // Izin menunggu dibaca sebelum izin tercatat: izin yang disetujui di sela keduanya tetap ketahuan.
+  assert(lock>=0&&lock<check&&check<note&&note<insert);
   const steps=f.sql.filter(([q])=>q.startsWith('INSERT INTO leave_approval_steps'));
   assert.deepEqual(steps.map(([,args])=>[args[4],args[5]]),[['boss','PENDING'],['director','WAITING']]);
  });
 }
+test('phone, portal and old form show the reason sent by the server',()=>{
+ for(const file of ['public/absen/absen.js','public/leaves.js','public/leave-form.js'])assert.match(read(file),/esc\((?:data|ctx)\.request_block_reason\|\|/,file);
+});
 test('device cannot cancel for a different identity or forge a request id',async()=>{
  const db={query:async()=>[{id:'phone',owner_employee_id:'owner'}]},identity={deviceId:'phone',employeeId:'other'};
  await assert.rejects(()=>deviceLeave(db,'leave-cancel',{request_id:input.client_key},identity),e=>e.status===403);
