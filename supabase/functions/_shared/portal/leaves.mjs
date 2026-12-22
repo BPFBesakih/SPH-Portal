@@ -1,17 +1,17 @@
 // Native PostgreSQL leave service. The gateway supplies its current auth/audit
 // implementation, preserving the active production security patches.
 import {leaveControlEligible} from './leave-control.mjs';
-import {leaveApprovalRoute} from './leave-approval.mjs';
+import {leaveApprovalRoute,activeLeaveApproverIds,assertReadyLeaveRoute} from './leave-approval.mjs';
 import {LEAVE_TYPES,getLeaveType} from '../../../../public/leave-policy.js';
 const eligible=e=>Boolean(e?.is_active===1&&['Pegawai Kontrak (PKWT)','Pegawai Probation'].includes(e.employment_status));
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function leaveRoutes({db,user,p,method,body={},url},services){
- const {assert,can,has,audit,today,formLink}=services;
+ const {assert,can,has,audit,today,formLink,deviceSubmission}=services;
  db.authorizationCache??=new Map();
  const q=(sql,...values)=>db.query(sql,values),one=async(sql,...values)=>(await q(sql,...values))[0];
  const day=today(),stamp=()=>new Date().toISOString(),id=p[1],action=p[2];
  assert(!user.must_change_password,'Ganti password awal terlebih dahulu.',428);
- const controlEligible=!formLink&&await leaveControlEligible(db,user);
+ const controlEligible=!formLink&&!deviceSubmission&&await leaveControlEligible(db,user);
  const validDate=value=>{
   assert(typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value,'Tanggal tidak valid.');
   return value;
@@ -31,9 +31,11 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
  while(queue.length){const parent=queue.shift();for(const e of employees)if(!e.placement_ambiguous&&e.supervisor_employee_id===parent&&!subordinateIds.has(e.id)&&e.id!==user.employee_id){subordinateIds.add(e.id);queue.push(e.id);}}
  const reportAccess=new Map();
  for(const e of employees)reportAccess.set(e.id,controlEligible&&await can(db,user,'hr.leaves.read',{employee_id:e.id,org_unit_id:e.org_unit_id}));
- const privateAllowed=e=>Boolean(e&&(e.id===user.employee_id||subordinateIds.has(e.id)||reportAccess.get(e.id)));
- const calendarAllowed=e=>privateAllowed(e)||Boolean(me?.org_unit_id&&e?.org_unit_id===me.org_unit_id);
- const routeFor=e=>leaveApprovalRoute(e,byId,assert),supervisor=e=>routeFor(e)[0];
+ const privateAllowed=e=>Boolean(e&&(e.id===user.employee_id||(!deviceSubmission&&(subordinateIds.has(e.id)||reportAccess.get(e.id)))));
+ const calendarAllowed=e=>privateAllowed(e)||(!deviceSubmission&&Boolean(me?.org_unit_id&&e?.org_unit_id===me.org_unit_id));
+ const activeApprovers=await activeLeaveApproverIds(db);
+ const routeFor=e=>leaveApprovalRoute(e,byId,assert);
+ const readyRouteFor=e=>assertReadyLeaveRoute(routeFor(e),activeApprovers,assert),supervisor=e=>readyRouteFor(e)[0];
  const stepRows=requestIds=>requestIds.length?q('SELECT * FROM leave_approval_steps WHERE request_id=ANY($1::text[]) ORDER BY cycle_no,step_no',requestIds):[];
  const progress=(r,allSteps)=>{
   let route;try{route=routeFor(byId.get(r.employee_id));}catch{return {valid:false,steps:allSteps,current:null,total:0};}
@@ -60,6 +62,17 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
  };
  const requestDays=async requestId=>q('SELECT work_date::text work_date,balance_year,state FROM leave_request_days WHERE request_id=$1 ORDER BY work_date',requestId);
  const balanceRows=async employeeId=>q('SELECT to_jsonb(b) row FROM leave_effective_balances b WHERE employee_id=$1 ORDER BY expires_on',employeeId);
+ // Hari yang sudah tercatat izin di Absensi tidak dipakai cuti sekaligus, supaya saldo tidak terpotong
+ // untuk hari yang sama. Diperiksa saat mengajukan dan sekali lagi saat menyetujui.
+ const longDate=row=>row?new Intl.DateTimeFormat('id-ID',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(row.work_date)):null;
+ const izinOn=async(employeeId,dates)=>longDate(await one("SELECT work_date FROM attendance_day_notes WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND kind='IZIN' AND revoked_at IS NULL ORDER BY work_date LIMIT 1",employeeId,dates));
+ // A pending permit also reserves its date for an approval decision. The table is optional
+ // until the additive PR migration has been installed, so existing portal/form traffic stays safe.
+ // Always read this before izinOn: a permit approved between the two reads is then seen as a recorded note.
+ const pendingPermitOn=async(employeeId,dates)=>{
+  if(!(await one("SELECT to_regclass('portal.attendance_permit_requests') IS NOT NULL AS ready"))?.ready)return null;
+  return longDate(await one("SELECT work_date FROM attendance_permit_requests WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND status='PENDING' ORDER BY work_date LIMIT 1",employeeId,dates));
+ };
  const heldRows=async employeeId=>q("SELECT balance_year,count(*)::int days FROM leave_request_days WHERE employee_id=$1 AND state='PENDING' AND balance_year IS NOT NULL GROUP BY balance_year",employeeId);
  const conflicts=async dates=>{
   if(!me?.org_unit_id)return [];
@@ -71,7 +84,7 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
  const plan=async (input,code)=>{
   const type=getLeaveType(code);assert(type,'Jenis cuti tidak valid.');
   assert(eligible(me),'Status pegawai tidak memenuhi syarat pengajuan cuti.',403);
-  const route=routeFor(me),boss=route[0];
+  const route=readyRouteFor(me),boss=route[0];
   assert(Array.isArray(input)&&input.length>=1&&input.length<=366,'Pilih minimal satu hari kerja, maksimal 366 hari.');
   const dates=input.map(validDate).sort();
   assert(new Set(dates).size===dates.length,'Tanggal hari kerja tidak boleh berulang.');
@@ -79,6 +92,10 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
   if(type.calendar_days)assert(dates.every((d,i)=>!i||Date.parse(d)-Date.parse(dates[i-1])===86400000),'Cuti ini dihitung dalam hari kalender berurutan, termasuk hari libur.');
   assert(dates.every(d=>d>=day),'Pengajuan baru tidak dapat memakai tanggal yang sudah lewat.');
   assert(!await one("SELECT 1 FROM leave_request_days WHERE employee_id=$1 AND work_date=ANY($2::date[]) AND state IN ('PENDING','APPROVED') LIMIT 1",me.id,dates),'Tanggal tersebut sudah memiliki pengajuan aktif.');
+  const pendingPermit=await pendingPermitOn(me.id,dates);
+  assert(!pendingPermit,`Tanggal ${pendingPermit} sudah punya pengajuan izin yang menunggu keputusan. Hubungi atasan sebelum mengajukan cuti.`,409);
+  const izin=await izinOn(me.id,dates);
+  assert(!izin,`Tanggal ${izin} sudah tercatat izin di Absensi. Minta atasan langsung mencabut izinnya dulu bila ingin memakai cuti.`,409);
   if(!type.deducts_balance)return {dates,leave_type:type.code,allocations:dates.map(date=>({date,balance_year:null})),approver:boss,approvers:route,conflicts:await conflicts(dates)};
   const balances=(await balanceRows(me.id)).map(x=>x.row),held=new Map((await heldRows(me.id)).map(r=>[r.balance_year,r.days]));
   const available=balances.map(b=>({...b,left:Math.max(0,b.available_days-(held.get(b.balance_year)||0))}));
@@ -140,10 +157,13 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
     used_days:buckets.filter(b=>b.balance_year===year).reduce((n,b)=>n+b.consumed_days,0)};
   });
   for(const b of balances)b.can_manage_form_link=await manageLink(byId.get(b.employee_id));
+  // Pengajuan sendiri yang belum lewat selalu ikut, walau tanggalnya di tahun berikutnya: HP tidak punya
+  // pilihan tahun, dan alasan penolakan serta tombol pembatalan ada di baris ini.
   const rows=visibleIds.length?await q(`SELECT to_jsonb(r)||jsonb_build_object('dates',
      (SELECT jsonb_agg(work_date::text ORDER BY work_date) FROM leave_request_days WHERE request_id=r.id)) row
     FROM leave_requests r WHERE employee_id=ANY($1::text[])
-    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')) ORDER BY created_at DESC`,visibleIds,year+'-01-01',year+'-12-31'):[];
+    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')
+     OR employee_id=$4 AND last_date>=$5::date) ORDER BY created_at DESC`,visibleIds,year+'-01-01',year+'-12-31',user.employee_id,day):[];
   const allSteps=await stepRows(rows.map(x=>x.row.id));
   const requests=rows.map(({row:r})=>{
    const e=byId.get(r.employee_id);
@@ -160,9 +180,9 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
     AND d.work_date BETWEEN $2::date AND $3::date ORDER BY d.work_date`,calendarIds,year+'-01-01',year+'-12-31'):[];
   for(const r of requests)r.conflicts=calendar.filter(c=>c.employee_id!==r.employee_id&&byId.get(c.employee_id)?.org_unit_id===r.unit_id&&r.dates.includes(c.date))
     .map(c=>({date:c.date,name:byId.get(c.employee_id).full_name}));
-  let boss=null,myRoute=[];try{if(me){myRoute=routeFor(me);boss=myRoute[0];}}catch{}
+  let boss=null,myRoute=[],requestBlockReason=null;try{if(me&&eligible(me)){myRoute=readyRouteFor(me);boss=myRoute[0];}}catch(error){requestBlockReason=error.message;}
   return {today:day,year,me:me?{id:me.id,name:me.full_name,eligible:eligible(me),employment_status:me.employment_status}:null,
-   approver:boss,approvers:myRoute,balances,requests,leave_types:LEAVE_TYPES,
+   approver:boss,approvers:myRoute,request_block_reason:requestBlockReason,balances,requests,leave_types:LEAVE_TYPES,
    calendar:calendar.map(r=>({...r,name:byId.get(r.employee_id)?.full_name,unit_name:byId.get(r.employee_id)?.unit_name})),
    capabilities:{can_request:eligible(me)&&Boolean(boss),can_export:controlEligible&&await has(db,user,'hr.leaves.export'),can_manage_shared_form:manageShared,can_manage_form_links:controlEligible&&await has(db,user,'hr.leaves.manage'),can_manage_reports:visibleEmployees.some(e=>e.id!==user.employee_id&&reportAccess.get(e.id))},
    rules:{annual_credit:12,next_credit_year:Math.max(2027,Number(day.slice(0,4))+1),prior_year_valid_through:'31 Maret',approval:'Atasan langsung → atasan satu tingkat di atasnya; berhenti di Pimpinan'}};
@@ -190,14 +210,19 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
   // Preserve hashes for existing annual retries; special types are part of the identity.
   const canonical=JSON.stringify({dates:Array.isArray(body.dates)?[...body.dates].sort():body.dates,reason,...(type.deducts_balance?{}:{leave_type:type.code})});
   const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(canonical)))].map(x=>x.toString(16).padStart(2,'0')).join('');
-  const prior=(await (formLink?.shared?one('SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3',formLink.id,me?.id,body.client_key):one(formLink?'SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2':'SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2',formLink?.id||user.id,body.client_key)))?.row;
+  const prior=(await (deviceSubmission?one("SELECT to_jsonb(r) row FROM leave_requests r WHERE submission_source='DEVICE' AND employee_id=$1 AND client_key=$2",me?.id,body.client_key):formLink?.shared?one('SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3',formLink.id,me?.id,body.client_key):one(formLink?'SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2':'SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2',formLink?.id||user.id,body.client_key)))?.row;
   if(prior){assert(prior.payload_hash===hash,'Kunci pengiriman sudah dipakai untuk isi berbeda.',409);return {id:prior.id,status:prior.status,duplicate:true};}
+   assert(eligible(me),'Status pegawai tidak memenuhi syarat pengajuan cuti.',403);
+   // Same lock as attendance-form/request-permit; prevents concurrent submissions from both reserving the date.
+   await q("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",`portal.permit:${me.id}`);
   const planned=await plan(body.dates,type.code),requestId=crypto.randomUUID(),now=stamp();
-  await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15)`,requestId,me.id,planned.approver.id,planned.dates[0],planned.dates.at(-1),planned.dates.length,reason,body.client_key,hash,user.id,now,formLink?'FORM':'PORTAL',formLink&&!formLink.shared?formLink.id:null,formLink?.shared?formLink.id:null,type.code);
+  // Kolom HP hanya disebut untuk pengajuan dari HP; pengajuan portal dan formulir tidak bergantung pada migrasinya.
+  const device=deviceSubmission?{column:',source_attendance_device_id',value:',$16',args:[deviceSubmission.deviceId]}:{column:'',value:'',args:[]};
+  await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type${device.column})
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15${device.value})`,requestId,me.id,planned.approver.id,planned.dates[0],planned.dates.at(-1),planned.dates.length,reason,body.client_key,hash,user.id,now,deviceSubmission?'DEVICE':formLink?'FORM':'PORTAL',formLink&&!formLink.shared?formLink.id:null,formLink?.shared?formLink.id:null,type.code,...device.args);
   for(const a of planned.allocations)await q("INSERT INTO leave_request_days(request_id,employee_id,work_date,balance_year,state,leave_type) VALUES($1,$2,$3,$4,'PENDING',$5)",requestId,me.id,a.date,a.balance_year,type.code);
   await createSteps(requestId,1,'APPROVAL',planned.approvers);
-  await audit(db,user,'LEAVE_SUBMITTED','leave_requests',requestId,{days:planned.dates.length,leave_type:type.code,approver_employee_id:planned.approver.id,conflict_days:planned.conflicts.length,submission_source:formLink?'FORM':'PORTAL',source_form_link_id:formLink&&!formLink.shared?formLink.id:null,source_shared_form_link_id:formLink?.shared?formLink.id:null});
+  await audit(db,user,'LEAVE_SUBMITTED','leave_requests',requestId,{days:planned.dates.length,leave_type:type.code,approver_employee_id:planned.approver.id,conflict_days:planned.conflicts.length,submission_source:deviceSubmission?'DEVICE':formLink?'FORM':'PORTAL',source_attendance_device_id:deviceSubmission?.deviceId||null,employee_id:me.id,source_form_link_id:formLink&&!formLink.shared?formLink.id:null,source_shared_form_link_id:formLink?.shared?formLink.id:null});
   return {id:requestId,status:'PENDING',conflicts:planned.conflicts};
  }
  const r=await request(id),dates=await requestDays(id);
@@ -217,11 +242,11 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
   if(status==='CANCELLED')await q("UPDATE leave_request_days SET state='RELEASED' WHERE request_id=$1",r.id);
   if(status==='CANCELLED')await q("UPDATE leave_approval_steps SET state='CANCELLED' WHERE request_id=$1 AND state IN ('PENDING','WAITING')",r.id);
   else{
-   const route=routeFor(byId.get(r.employee_id)),cycle=r.approval_cycle+1;await createSteps(r.id,cycle,'CANCELLATION',route);
+   const route=readyRouteFor(byId.get(r.employee_id)),cycle=r.approval_cycle+1;await createSteps(r.id,cycle,'CANCELLATION',route);
    await q('UPDATE leave_requests SET approval_cycle=$1,approver_employee_id=$2 WHERE id=$3',cycle,route[0].id,r.id);
   }
   await q('UPDATE leave_requests SET cancellation_reason=$1 WHERE id=$2',note,r.id);
-  await setStatus(status,null);await audit(db,user,'LEAVE_CANCELLATION_REQUESTED','leave_requests',r.id,{status},note);
+  await setStatus(status,null);await audit(db,user,'LEAVE_CANCELLATION_REQUESTED','leave_requests',r.id,{status,...(deviceSubmission?{submission_source:'DEVICE',source_attendance_device_id:deviceSubmission.deviceId,employee_id:r.employee_id}:{})},note);
   return {id:r.id,status};
  }
  const history=await stepRows([r.id]),approval=progress(r,history);
@@ -240,7 +265,16 @@ export async function leaveRoutes({db,user,p,method,body={},url},services){
  assert(body.verified_work_dates===true,'Atasan wajib memverifikasi tanggal, ketentuan jenis cuti, atau pembatalan sebelum menyetujui.');
  assert(r.submission_source!=='FORM'||body.verified_identity===true,'Atasan wajib memverifikasi identitas pemohon dari formulir sebelum menyetujui.');
  assert(eligible(byId.get(r.employee_id)),'Status pegawai tidak lagi memenuhi syarat.',409);
+ if(!cancellation){
+  await q("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",`portal.permit:${r.employee_id}`);
+  const pendingPermit=await pendingPermitOn(r.employee_id,dates.map(d=>d.work_date));
+  assert(!pendingPermit,`Tanggal ${pendingPermit} memiliki pengajuan izin yang masih menunggu. Selesaikan izin terlebih dahulu atau tolak cuti ini.`,409);
+  const izin=await izinOn(r.employee_id,dates.map(d=>d.work_date));
+  assert(!izin,`Tanggal ${izin} sudah tercatat izin di Absensi. Cabut dulu keterangan izinnya di Absensi, atau tolak cuti ini.`,409);
+ }
  if(cancellation)assert(dates.every(d=>d.work_date>=day),'Cuti sudah berlangsung. Pembatalan memerlukan rekonsiliasi SDM.',409);
+  // A disabled future approver may not leave a request stranded at the next stage. Rejection stays allowed.
+  assertReadyLeaveRoute(approval.steps.filter(s=>s.step_no>=approval.current.step_no).map(s=>({id:s.approver_employee_id})),activeApprovers,assert);
  const next=approval.steps.find(s=>s.step_no===approval.current.step_no+1);
  if(next){
   await decideStep('APPROVED',note);

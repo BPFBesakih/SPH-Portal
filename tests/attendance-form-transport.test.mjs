@@ -20,7 +20,7 @@ test('attendance proxy calls only the fixed function with the server secret, cli
  assert.equal(calls,1);assert.equal(response.status,200);
  for(const [name,value] of [['Cache-Control','no-store'],['Referrer-Policy','no-referrer'],['X-Robots-Tag','noindex, nofollow']])assert.equal(response.headers.get(name),value);
  assert.deepEqual(await response.json(),{event_id:'e',kind:'IN',duplicate:false});
- for(const action of ['registration','register','session','session-register','context','search','person'])
+ for(const action of ['registration','register','session','session-register','context','search','person','permits','request-permit','leave-context','leave-preview','leave-submit','birthdays','birthday-photo'])
   assert.equal((await handleAttendanceForm(request(action),env,async()=>Response.json({ok:true,result:{}}))).status,200,action);
 });
 test('cross-origin, cross-site, wrong method, path, query and content type never reach the function',async()=>{

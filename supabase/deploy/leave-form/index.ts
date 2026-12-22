@@ -76,6 +76,15 @@ function leaveApprovalRoute(employee, byId, assert2) {
   assert2((/* @__PURE__ */ new Set([employee.id, ...route.map((e) => e.id)])).size === route.length + 1, "Struktur atasan berulang. Periksa master penempatan.");
   return route.map((e) => ({ id: e.id, name: e.full_name }));
 }
+async function activeLeaveApproverIds(db) {
+  const rows = await db.query("SELECT DISTINCT employee_id FROM public.app_users WHERE status='ACTIVE' AND employee_id IS NOT NULL", []);
+  return new Set(rows.map((r) => r.employee_id));
+}
+function assertReadyLeaveRoute(route, activeAccounts, assert2) {
+  const unavailable = route.filter((a) => !activeAccounts.has(a.id));
+  assert2(!unavailable.length, "Akun portal atasan pada jenjang persetujuan belum aktif. Hubungi SDM untuk memeriksa akun atasan.", 409);
+  return route;
+}
 
 // public/leave-policy.js
 var LEAVE_TYPES = Object.freeze([
@@ -94,12 +103,12 @@ var getLeaveType = (code) => LEAVE_TYPES.find((t) => t.code === (code ?? "ANNUAL
 var eligible = (e) => Boolean(e?.is_active === 1 && ["Pegawai Kontrak (PKWT)", "Pegawai Probation"].includes(e.employment_status));
 var uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
-  const { assert: assert2, can, has, audit: audit2, today: today2, formLink } = services;
+  const { assert: assert2, can, has, audit: audit2, today: today2, formLink, deviceSubmission } = services;
   db.authorizationCache ??= /* @__PURE__ */ new Map();
   const q = (sql, ...values) => db.query(sql, values), one2 = async (sql, ...values) => (await q(sql, ...values))[0];
   const day = today2(), stamp = () => (/* @__PURE__ */ new Date()).toISOString(), id = p[1], action = p[2];
   assert2(!user.must_change_password, "Ganti password awal terlebih dahulu.", 428);
-  const controlEligible = !formLink && await leaveControlEligible(db, user);
+  const controlEligible = !formLink && !deviceSubmission && await leaveControlEligible(db, user);
   const validDate = (value) => {
     assert2(typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value, "Tanggal tidak valid.");
     return value;
@@ -132,9 +141,11 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
   }
   const reportAccess = /* @__PURE__ */ new Map();
   for (const e of employees) reportAccess.set(e.id, controlEligible && await can(db, user, "hr.leaves.read", { employee_id: e.id, org_unit_id: e.org_unit_id }));
-  const privateAllowed = (e) => Boolean(e && (e.id === user.employee_id || subordinateIds.has(e.id) || reportAccess.get(e.id)));
-  const calendarAllowed = (e) => privateAllowed(e) || Boolean(me?.org_unit_id && e?.org_unit_id === me.org_unit_id);
-  const routeFor = (e) => leaveApprovalRoute(e, byId, assert2), supervisor = (e) => routeFor(e)[0];
+  const privateAllowed = (e) => Boolean(e && (e.id === user.employee_id || !deviceSubmission && (subordinateIds.has(e.id) || reportAccess.get(e.id))));
+  const calendarAllowed = (e) => privateAllowed(e) || !deviceSubmission && Boolean(me?.org_unit_id && e?.org_unit_id === me.org_unit_id);
+  const activeApprovers = await activeLeaveApproverIds(db);
+  const routeFor = (e) => leaveApprovalRoute(e, byId, assert2);
+  const readyRouteFor = (e) => assertReadyLeaveRoute(routeFor(e), activeApprovers, assert2), supervisor = (e) => readyRouteFor(e)[0];
   const stepRows = (requestIds) => requestIds.length ? q("SELECT * FROM leave_approval_steps WHERE request_id=ANY($1::text[]) ORDER BY cycle_no,step_no", requestIds) : [];
   const progress = (r2, allSteps) => {
     let route;
@@ -171,6 +182,12 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
   };
   const requestDays = async (requestId) => q("SELECT work_date::text work_date,balance_year,state FROM leave_request_days WHERE request_id=$1 ORDER BY work_date", requestId);
   const balanceRows = async (employeeId) => q("SELECT to_jsonb(b) row FROM leave_effective_balances b WHERE employee_id=$1 ORDER BY expires_on", employeeId);
+  const longDate = (row) => row ? new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(row.work_date)) : null;
+  const izinOn = async (employeeId, dates2) => longDate(await one2("SELECT work_date FROM attendance_day_notes WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND kind='IZIN' AND revoked_at IS NULL ORDER BY work_date LIMIT 1", employeeId, dates2));
+  const pendingPermitOn = async (employeeId, dates2) => {
+    if (!(await one2("SELECT to_regclass('portal.attendance_permit_requests') IS NOT NULL AS ready"))?.ready) return null;
+    return longDate(await one2("SELECT work_date FROM attendance_permit_requests WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND status='PENDING' ORDER BY work_date LIMIT 1", employeeId, dates2));
+  };
   const heldRows = async (employeeId) => q("SELECT balance_year,count(*)::int days FROM leave_request_days WHERE employee_id=$1 AND state='PENDING' AND balance_year IS NOT NULL GROUP BY balance_year", employeeId);
   const conflicts = async (dates2) => {
     if (!me?.org_unit_id) return [];
@@ -183,7 +200,7 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
     const type2 = getLeaveType(code);
     assert2(type2, "Jenis cuti tidak valid.");
     assert2(eligible(me), "Status pegawai tidak memenuhi syarat pengajuan cuti.", 403);
-    const route = routeFor(me), boss = route[0];
+    const route = readyRouteFor(me), boss = route[0];
     assert2(Array.isArray(input) && input.length >= 1 && input.length <= 366, "Pilih minimal satu hari kerja, maksimal 366 hari.");
     const dates2 = input.map(validDate).sort();
     assert2(new Set(dates2).size === dates2.length, "Tanggal hari kerja tidak boleh berulang.");
@@ -191,6 +208,10 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
     if (type2.calendar_days) assert2(dates2.every((d, i) => !i || Date.parse(d) - Date.parse(dates2[i - 1]) === 864e5), "Cuti ini dihitung dalam hari kalender berurutan, termasuk hari libur.");
     assert2(dates2.every((d) => d >= day), "Pengajuan baru tidak dapat memakai tanggal yang sudah lewat.");
     assert2(!await one2("SELECT 1 FROM leave_request_days WHERE employee_id=$1 AND work_date=ANY($2::date[]) AND state IN ('PENDING','APPROVED') LIMIT 1", me.id, dates2), "Tanggal tersebut sudah memiliki pengajuan aktif.");
+    const pendingPermit = await pendingPermitOn(me.id, dates2);
+    assert2(!pendingPermit, `Tanggal ${pendingPermit} sudah punya pengajuan izin yang menunggu keputusan. Hubungi atasan sebelum mengajukan cuti.`, 409);
+    const izin = await izinOn(me.id, dates2);
+    assert2(!izin, `Tanggal ${izin} sudah tercatat izin di Absensi. Minta atasan langsung mencabut izinnya dulu bila ingin memakai cuti.`, 409);
     if (!type2.deducts_balance) return { dates: dates2, leave_type: type2.code, allocations: dates2.map((date) => ({ date, balance_year: null })), approver: boss, approvers: route, conflicts: await conflicts(dates2) };
     const balances = (await balanceRows(me.id)).map((x) => x.row), held = new Map((await heldRows(me.id)).map((r2) => [r2.balance_year, r2.days]));
     const available = balances.map((b) => ({ ...b, left: Math.max(0, b.available_days - (held.get(b.balance_year) || 0)) }));
@@ -282,7 +303,8 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
     const rows = visibleIds.length ? await q(`SELECT to_jsonb(r)||jsonb_build_object('dates',
      (SELECT jsonb_agg(work_date::text ORDER BY work_date) FROM leave_request_days WHERE request_id=r.id)) row
     FROM leave_requests r WHERE employee_id=ANY($1::text[])
-    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31") : [];
+    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')
+     OR employee_id=$4 AND last_date>=$5::date) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31", user.employee_id, day) : [];
     const allSteps = await stepRows(rows.map((x) => x.row.id));
     const requests = rows.map(({ row: r2 }) => {
       const e = byId.get(r2.employee_id);
@@ -307,13 +329,14 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
     WHERE d.employee_id=ANY($1::text[]) AND d.state='APPROVED' AND r.status IN ('APPROVED','CANCELLATION_PENDING')
     AND d.work_date BETWEEN $2::date AND $3::date ORDER BY d.work_date`, calendarIds, year + "-01-01", year + "-12-31") : [];
     for (const r2 of requests) r2.conflicts = calendar.filter((c) => c.employee_id !== r2.employee_id && byId.get(c.employee_id)?.org_unit_id === r2.unit_id && r2.dates.includes(c.date)).map((c) => ({ date: c.date, name: byId.get(c.employee_id).full_name }));
-    let boss = null, myRoute = [];
+    let boss = null, myRoute = [], requestBlockReason = null;
     try {
-      if (me) {
-        myRoute = routeFor(me);
+      if (me && eligible(me)) {
+        myRoute = readyRouteFor(me);
         boss = myRoute[0];
       }
-    } catch {
+    } catch (error) {
+      requestBlockReason = error.message;
     }
     return {
       today: day,
@@ -321,6 +344,7 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
       me: me ? { id: me.id, name: me.full_name, eligible: eligible(me), employment_status: me.employment_status } : null,
       approver: boss,
       approvers: myRoute,
+      request_block_reason: requestBlockReason,
       balances,
       requests,
       leave_types: LEAVE_TYPES,
@@ -356,17 +380,20 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
     assert2(type2, "Jenis cuti tidak valid.");
     const canonical = JSON.stringify({ dates: Array.isArray(body.dates) ? [...body.dates].sort() : body.dates, reason, ...type2.deducts_balance ? {} : { leave_type: type2.code } });
     const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)))].map((x) => x.toString(16).padStart(2, "0")).join("");
-    const prior = (await (formLink?.shared ? one2("SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3", formLink.id, me?.id, body.client_key) : one2(formLink ? "SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2" : "SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2", formLink?.id || user.id, body.client_key)))?.row;
+    const prior = (await (deviceSubmission ? one2("SELECT to_jsonb(r) row FROM leave_requests r WHERE submission_source='DEVICE' AND employee_id=$1 AND client_key=$2", me?.id, body.client_key) : formLink?.shared ? one2("SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3", formLink.id, me?.id, body.client_key) : one2(formLink ? "SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2" : "SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2", formLink?.id || user.id, body.client_key)))?.row;
     if (prior) {
       assert2(prior.payload_hash === hash, "Kunci pengiriman sudah dipakai untuk isi berbeda.", 409);
       return { id: prior.id, status: prior.status, duplicate: true };
     }
+    assert2(eligible(me), "Status pegawai tidak memenuhi syarat pengajuan cuti.", 403);
+    await q("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", `portal.permit:${me.id}`);
     const planned = await plan(body.dates, type2.code), requestId = crypto.randomUUID(), now2 = stamp();
-    await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15)`, requestId, me.id, planned.approver.id, planned.dates[0], planned.dates.at(-1), planned.dates.length, reason, body.client_key, hash, user.id, now2, formLink ? "FORM" : "PORTAL", formLink && !formLink.shared ? formLink.id : null, formLink?.shared ? formLink.id : null, type2.code);
+    const device = deviceSubmission ? { column: ",source_attendance_device_id", value: ",$16", args: [deviceSubmission.deviceId] } : { column: "", value: "", args: [] };
+    await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type${device.column})
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15${device.value})`, requestId, me.id, planned.approver.id, planned.dates[0], planned.dates.at(-1), planned.dates.length, reason, body.client_key, hash, user.id, now2, deviceSubmission ? "DEVICE" : formLink ? "FORM" : "PORTAL", formLink && !formLink.shared ? formLink.id : null, formLink?.shared ? formLink.id : null, type2.code, ...device.args);
     for (const a of planned.allocations) await q("INSERT INTO leave_request_days(request_id,employee_id,work_date,balance_year,state,leave_type) VALUES($1,$2,$3,$4,'PENDING',$5)", requestId, me.id, a.date, a.balance_year, type2.code);
     await createSteps(requestId, 1, "APPROVAL", planned.approvers);
-    await audit2(db, user, "LEAVE_SUBMITTED", "leave_requests", requestId, { days: planned.dates.length, leave_type: type2.code, approver_employee_id: planned.approver.id, conflict_days: planned.conflicts.length, submission_source: formLink ? "FORM" : "PORTAL", source_form_link_id: formLink && !formLink.shared ? formLink.id : null, source_shared_form_link_id: formLink?.shared ? formLink.id : null });
+    await audit2(db, user, "LEAVE_SUBMITTED", "leave_requests", requestId, { days: planned.dates.length, leave_type: type2.code, approver_employee_id: planned.approver.id, conflict_days: planned.conflicts.length, submission_source: deviceSubmission ? "DEVICE" : formLink ? "FORM" : "PORTAL", source_attendance_device_id: deviceSubmission?.deviceId || null, employee_id: me.id, source_form_link_id: formLink && !formLink.shared ? formLink.id : null, source_shared_form_link_id: formLink?.shared ? formLink.id : null });
     return { id: requestId, status: "PENDING", conflicts: planned.conflicts };
   }
   const r = await request(id), dates = await requestDays(id);
@@ -386,13 +413,13 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
     if (status === "CANCELLED") await q("UPDATE leave_request_days SET state='RELEASED' WHERE request_id=$1", r.id);
     if (status === "CANCELLED") await q("UPDATE leave_approval_steps SET state='CANCELLED' WHERE request_id=$1 AND state IN ('PENDING','WAITING')", r.id);
     else {
-      const route = routeFor(byId.get(r.employee_id)), cycle = r.approval_cycle + 1;
+      const route = readyRouteFor(byId.get(r.employee_id)), cycle = r.approval_cycle + 1;
       await createSteps(r.id, cycle, "CANCELLATION", route);
       await q("UPDATE leave_requests SET approval_cycle=$1,approver_employee_id=$2 WHERE id=$3", cycle, route[0].id, r.id);
     }
     await q("UPDATE leave_requests SET cancellation_reason=$1 WHERE id=$2", note2, r.id);
     await setStatus(status, null);
-    await audit2(db, user, "LEAVE_CANCELLATION_REQUESTED", "leave_requests", r.id, { status }, note2);
+    await audit2(db, user, "LEAVE_CANCELLATION_REQUESTED", "leave_requests", r.id, { status, ...deviceSubmission ? { submission_source: "DEVICE", source_attendance_device_id: deviceSubmission.deviceId, employee_id: r.employee_id } : {} }, note2);
     return { id: r.id, status };
   }
   const history = await stepRows([r.id]), approval = progress(r, history);
@@ -413,7 +440,15 @@ async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
   assert2(body.verified_work_dates === true, "Atasan wajib memverifikasi tanggal, ketentuan jenis cuti, atau pembatalan sebelum menyetujui.");
   assert2(r.submission_source !== "FORM" || body.verified_identity === true, "Atasan wajib memverifikasi identitas pemohon dari formulir sebelum menyetujui.");
   assert2(eligible(byId.get(r.employee_id)), "Status pegawai tidak lagi memenuhi syarat.", 409);
+  if (!cancellation) {
+    await q("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", `portal.permit:${r.employee_id}`);
+    const pendingPermit = await pendingPermitOn(r.employee_id, dates.map((d) => d.work_date));
+    assert2(!pendingPermit, `Tanggal ${pendingPermit} memiliki pengajuan izin yang masih menunggu. Selesaikan izin terlebih dahulu atau tolak cuti ini.`, 409);
+    const izin = await izinOn(r.employee_id, dates.map((d) => d.work_date));
+    assert2(!izin, `Tanggal ${izin} sudah tercatat izin di Absensi. Cabut dulu keterangan izinnya di Absensi, atau tolak cuti ini.`, 409);
+  }
   if (cancellation) assert2(dates.every((d) => d.work_date >= day), "Cuti sudah berlangsung. Pembatalan memerlukan rekonsiliasi SDM.", 409);
+  assertReadyLeaveRoute(approval.steps.filter((s) => s.step_no >= approval.current.step_no).map((s) => ({ id: s.approver_employee_id })), activeApprovers, assert2);
   const next = approval.steps.find((s) => s.step_no === approval.current.step_no + 1);
   if (next) {
     await decideStep("APPROVED", note);
@@ -469,9 +504,9 @@ async function publicLeaveForm(db, action, body, requestId) {
   assert(["context", "preview", "submit"].includes(action), "Alamat tidak ditemukan.", 404);
   assert(typeof body.token === "string" && /^[a-f0-9]{64}$/.test(body.token), "Tautan tidak aktif. Minta tautan formulir kepada SDM.", 404);
   const hash = await formDigest(body.token);
-  let [link] = await db.query("SELECT id,employee_id,expires_at::text expires_at FROM leave_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE", [hash]);
+  let [link] = await db.query("SELECT id,employee_id,expires_at::text expires_at FROM leave_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR SHARE", [hash]);
   if (!link) {
-    [link] = await db.query("SELECT id,expires_at::text expires_at FROM leave_shared_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE", [hash]);
+    [link] = await db.query("SELECT id,expires_at::text expires_at FROM leave_shared_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR SHARE", [hash]);
     if (link) link.shared = true;
   }
   assert(link, "Tautan tidak aktif atau kedaluwarsa. Minta tautan baru kepada SDM.", 404);
@@ -490,11 +525,13 @@ async function publicLeaveForm(db, action, body, requestId) {
     }
     const everyone = [...groups.values()].map((list) => ({ ...list[0], placement_ambiguous: list.length !== 1 })), byId = new Map(everyone.map((e) => [e.id, e]));
     const people = everyone.filter((e) => ["Pegawai Kontrak (PKWT)", "Pegawai Probation"].includes(e.employment_status));
+    const activeApprovers = await activeLeaveApproverIds(db);
     return { shared: true, today: today(), expires_at: link.expires_at, employees: people.map((e) => {
-      let route = [];
+      let route = [], blocked = null;
       try {
-        route = leaveApprovalRoute(e, byId, assert);
-      } catch {
+        route = assertReadyLeaveRoute(leaveApprovalRoute(e, byId, assert), activeApprovers, assert);
+      } catch (error) {
+        blocked = error.message;
       }
       return {
         id: e.id,
@@ -502,7 +539,8 @@ async function publicLeaveForm(db, action, body, requestId) {
         unit_name: e.unit_name || "",
         position_name: [e.position_name, e.unit_name, ...people.filter((p) => p.full_name === e.full_name).length > 1 ? ["ID berakhir " + e.suffix] : []].filter(Boolean).join(" \xB7 "),
         approver: route.map((a) => a.name).join(" \u2192 ") || null,
-        can_request: route.length > 0
+        can_request: route.length > 0,
+        request_block_reason: blocked
       };
     }) };
   }
@@ -534,6 +572,7 @@ async function publicLeaveForm(db, action, body, requestId) {
       reserved_days: own?.reserved_days || 0,
       approver: result.approvers.map((a) => a.name).join(" \u2192 ") || null,
       can_request: result.capabilities.can_request,
+      request_block_reason: result.request_block_reason,
       expires_at: link.expires_at
     };
   }

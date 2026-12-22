@@ -11,3 +11,15 @@ export function leaveApprovalRoute(employee,byId,assert){
  assert(new Set([employee.id,...route.map(e=>e.id)]).size===route.length+1,'Struktur atasan berulang. Periksa master penempatan.');
  return route.map(e=>({id:e.id,name:e.full_name}));
 }
+
+// Accounts and dated structure are independent: keep structural approval paths available
+// for rejecting/cancelling existing requests, but never start or advance to unavailable approvers.
+export async function activeLeaveApproverIds(db){
+ const rows=await db.query("SELECT DISTINCT employee_id FROM public.app_users WHERE status='ACTIVE' AND employee_id IS NOT NULL",[]);
+ return new Set(rows.map(r=>r.employee_id));
+}
+export function assertReadyLeaveRoute(route,activeAccounts,assert){
+ const unavailable=route.filter(a=>!activeAccounts.has(a.id));
+ assert(!unavailable.length,'Akun portal atasan pada jenjang persetujuan belum aktif. Hubungi SDM untuk memeriksa akun atasan.',409);
+ return route;
+}

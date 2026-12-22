@@ -648,6 +648,19 @@ CREATE TABLE IF NOT EXISTS attendance_day_notes (
  revoked_at TEXT, revoked_by TEXT REFERENCES users(id),
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT NOT NULL REFERENCES users(id));
 CREATE UNIQUE INDEX IF NOT EXISTS attendance_day_notes_active ON attendance_day_notes(employee_id,work_date) WHERE revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS attendance_permit_requests (
+ id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id),
+ device_id TEXT NOT NULL REFERENCES attendance_devices(id), client_key TEXT NOT NULL,
+ work_date TEXT NOT NULL CHECK(length(work_date)=10), reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 500),
+ status TEXT NOT NULL CHECK(status IN ('PENDING','APPROVED','REJECTED')),
+ decided_by TEXT REFERENCES users(id), decided_at TEXT, day_note_id TEXT REFERENCES attendance_day_notes(id),
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL,
+ UNIQUE(device_id,client_key),
+ CHECK ((status='PENDING' AND decided_by IS NULL AND decided_at IS NULL) OR
+        (status<>'PENDING' AND decided_by IS NOT NULL AND decided_at IS NOT NULL)),
+ CHECK ((status='APPROVED')=(day_note_id IS NOT NULL)));
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_permit_pending ON attendance_permit_requests(employee_id,work_date) WHERE status='PENDING';
+CREATE INDEX IF NOT EXISTS attendance_permit_history ON attendance_permit_requests(employee_id,created_at);
 CREATE TABLE IF NOT EXISTS attendance_reviews (
  id TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE REFERENCES attendance_events(id), decision TEXT NOT NULL CHECK(decision IN('SESUAI','KLARIFIKASI')),
  note TEXT CHECK(note IS NULL OR length(note)<=500), reviewed_by TEXT NOT NULL REFERENCES users(id), reviewed_at TEXT NOT NULL,

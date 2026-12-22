@@ -28,8 +28,10 @@ const pdf=text=>Buffer.concat([Buffer.from('%PDF-1.4\n'),Buffer.from(text)]);
 try{
   await pg.exec(`CREATE ROLE anon NOLOGIN;CREATE ROLE authenticated NOLOGIN;CREATE ROLE service_role NOLOGIN BYPASSRLS;CREATE SCHEMA auth;CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,encrypted_password text);CREATE TABLE auth.sessions(id uuid PRIMARY KEY,user_id uuid REFERENCES auth.users(id));CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;GRANT USAGE ON SCHEMA auth TO authenticated;`);
   const directory=new URL('../supabase/migrations/',import.meta.url);
-  const archiveMigration=readFileSync(new URL('20261112100000_archive_module.sql',directory),'utf8');
-  for(const name of readdirSync(directory).filter(n=>n.endsWith('.sql')&&n!=='20261112100000_archive_module.sql').sort())await pg.exec(pgliteSql(readFileSync(new URL(name,directory),'utf8')));
+  // Pemberitahuan pegawai memasang pemicu pada tabel arsip, jadi ikut ditahan sampai migrasi arsip dijalankan.
+  const held=['20261112100000_archive_module.sql','20261222110000_personal_notifications.sql'];
+  const [archiveMigration,notificationMigration]=held.map(name=>readFileSync(new URL(name,directory),'utf8'));
+  for(const name of readdirSync(directory).filter(n=>n.endsWith('.sql')&&!held.includes(n)).sort())await pg.exec(pgliteSql(readFileSync(new URL(name,directory),'utf8')));
   await pg.exec("INSERT INTO public.app_roles(code,name) VALUES('IT_ADMIN','IT Admin') ON CONFLICT(code) DO NOTHING");
   await pg.exec('SET search_path=portal,pg_catalog');
   let inTx=false;
@@ -67,7 +69,7 @@ try{
     await denied(portal(legacy,'archives/overview'),404);
     await denied(portal(legacy,'archives','POST',{}),404);
   });
-  await pg.exec(archiveMigration);
+  await pg.exec(archiveMigration);await pg.exec(notificationMigration);
 
   await check('migration creates the archive tables with RLS, no client grants, roles and permissions',async()=>{
     const rls=await all(db,"SELECT tablename,rowsecurity FROM pg_catalog.pg_tables WHERE schemaname='portal' AND tablename LIKE 'archive_%' ORDER BY tablename");

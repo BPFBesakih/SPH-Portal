@@ -71,3 +71,51 @@ input:focus,textarea:focus{outline:3px solid rgba(130,27,52,.25);border-color:va
 @keyframes spin{to{transform:rotate(360deg)}}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.spinner{animation:none}}
+
+/* Navigasi untuk layar utama HP pemilik, di atas area gestur iOS. */
+body.has-bottom-nav{padding-bottom:calc(68px + env(safe-area-inset-bottom))}
+body.has-bottom-nav footer{padding-bottom:14px}
+.bottom-nav{position:fixed;inset:auto 0 0;z-index:5;display:flex;justify-content:center;gap:6px;padding:6px 12px calc(6px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);box-shadow:0 -4px 20px rgba(35,27,29,.06)}
+.bottom-nav[hidden]{display:none}
+.bottom-nav button{flex:1;max-width:180px;min-height:54px;padding:4px 8px;gap:3px;flex-direction:column;background:transparent;color:var(--muted);font-size:13px;font-weight:600;border-radius:12px}
+.bottom-nav button[aria-current=page]{background:#f5e9ed;color:var(--maroon);font-weight:750}
+.bottom-nav svg{width:23px;height:23px}
+.bottom-nav button:focus-visible,.screen a:focus-visible{outline:3px solid var(--maroon);outline-offset:2px}
+input[type=date]{font:inherit;padding:12px;border:2px solid var(--line);border-radius:12px;background:#fff;max-width:100%;min-width:0;width:100%;color:var(--ink);min-height:48px}
+.permit-form,.permit-list{display:flex;flex-direction:column;gap:12px}
+.permit-list .card{display:grid;gap:6px;overflow-wrap:anywhere}
+.permit-list .status{justify-self:start;padding:5px 9px;font-size:14px}
+
+/* Ucapan ulang tahun di layar bukti absen (absen-birthday.js). */
+.birthday{position:relative;overflow:hidden;padding:20px 16px;border-radius:20px;background:var(--maroon);color:#fff;text-align:center}
+.birthday h2{margin:0;font-size:22px}
+.birthday ul{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;margin:14px 0 0;padding:0;list-style:none}
+.birthday li{display:flex;flex-direction:column;align-items:center;width:136px;overflow-wrap:anywhere}
+.birthday li span:last-child{font-size:14px;color:#f5dfe5}
+.birthday-photo{display:flex;align-items:center;justify-content:center;width:104px;height:104px;margin-bottom:8px;border:4px solid #c49a36;border-radius:50%;overflow:hidden;background:#faf2dc;color:#49370e;font-size:30px;font-weight:700}
+.birthday-photo img{width:100%;height:100%;object-fit:cover;object-position:center 35%}
+.birthday-press i{position:absolute;top:18px;left:16px;color:#e9c3cd}
+.birthday-press i+i{left:auto;right:16px}
+.birthday-press i::after{content:'';position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:#fff;opacity:0;animation:birthday-flash 1.8s ease-out 2}
+.birthday-press i+i::after{animation-delay:.9s}
+@keyframes birthday-flash{0%{opacity:0;transform:scale(.2)}10%{opacity:.85;transform:scale(1)}40%,100%{opacity:0;transform:scale(1.4)}}
+@media (prefers-reduced-motion:reduce){.birthday-press i::after{animation:none}}
+
+.leave-balance{display:grid;gap:5px}.leave-balance strong{font-size:2rem;color:var(--ink)}.leave-dates:empty{display:none}.leave-dates{display:grid;gap:9px;max-height:280px;overflow:auto;padding:6px}.leave-date{display:flex;align-items:center;gap:10px;padding:8px;border:1px solid #d6d6d6;border-radius:8px}.leave-date input{inline-size:20px;block-size:20px;flex:none}.permit-form select{width:100%;min-height:44px;border:1px solid #c6c6c6;border-radius:10px;padding:10px;font:inherit;background:var(--surface,#fff);color:inherit}
+.permit-list summary{padding:10px 0;font-weight:600;color:var(--maroon);cursor:pointer}
+.permit-form [hidden]{display:none!important}
+.bottom-nav [data-tab=notifications]{position:relative}
+#notification-badge{position:absolute;top:1px;left:calc(50% + 5px);background:var(--maroon);color:white;border-radius:12px;min-width:17px;padding:1px 4px;font-size:11px;line-height:15px}
+#notification-badge[hidden]{display:none}
+.notice-controls{display:flex;gap:8px;flex-wrap:wrap}
+.notice-controls [aria-pressed=true]{background:var(--maroon);color:white}
+.notice-row{display:flex;align-items:flex-start;flex-direction:column;gap:4px;text-align:left;background:transparent;color:inherit;text-decoration:none;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 4px}
+.notice-row:last-child{border-bottom:0}
+.notice-row small{color:var(--muted)}
+/* Pemberitahuan yang diketuk saat ada isian atau absen berjalan. Menimpa bagian atas layar tanpa
+   menggeser isinya, supaya tombol foto dan kolom yang sedang diisi tidak berpindah di HP kecil. */
+.push-bar{position:sticky;top:calc(8px + env(safe-area-inset-top));z-index:4;align-self:stretch;height:0;margin-bottom:-14px}
+.push-box{position:absolute;inset:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding:12px 8px 12px 14px;background:var(--card);border:2px solid var(--maroon);border-radius:14px;box-shadow:0 6px 20px rgba(35,27,29,.18);font-size:16px;text-align:left}
+.push-box span{flex:1 1 200px}
+.push-box div{display:flex;gap:4px;margin-left:auto}
+@media(max-width:360px){.bottom-nav{gap:0;padding-inline:3px}.bottom-nav button{padding-inline:2px;font-size:12px}}

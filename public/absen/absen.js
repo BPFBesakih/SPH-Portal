@@ -1,4 +1,6 @@
-import {createGpsWindow,loadDevice,saveDevice,forgetDevice,loadPending,savePending,clearPending,persistStorage,newKeys,publicKeyOf,request,signedRequest,replacementProof,serverNow,syncClock,uuid,FormError} from './absen-core.js';
+import {createGpsWindow,cameraFrameReady,startFrontCamera,loadDevice,saveDevice,forgetDevice,loadPending,savePending,clearPending,persistStorage,newKeys,publicKeyOf,request,signedRequest,replacementProof,serverNow,syncClock,uuid,FormError} from './absen-core.js';
+import {createInbox,updateBell} from './absen-notifications.js';
+import {showBirthdays} from './absen-birthday.js';
 
 // Halaman absen BP Besakih. Alur harian dibuat sesingkat mungkin untuk pegawai yang
 // belum terbiasa memakai HP: buka ikon → (pilih nama) → MASUK/PULANG → selfie.
@@ -13,10 +15,19 @@ const witaDateKey=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
 // Sama dengan kode penolakan urutan di lib/attendance-form.mjs.
 const orderRefusals=['ALREADY_CHECKED_IN','NOT_CHECKED_IN','ALREADY_CHECKED_OUT','CHECKOUT_EXPIRED'];
 const isIos=/iPhone|iPad|iPod/.test(navigator.userAgent);
+const needsCameraTap=isIos||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
 function say(text){live.textContent='';setTimeout(()=>{live.textContent=text;},30);}
-const backButton=document.querySelector('#back');
-function show(html,focus=true,back=null){
+const backButton=document.querySelector('#back'),bottomNav=document.querySelector('#bottom-nav');
+function show(html,focus=true,back=null,tab=null){
+ if(bottomNav){
+  bottomNav.hidden=!tab;
+  document.body.classList.toggle('has-bottom-nav',Boolean(tab));
+  for(const button of bottomNav.querySelectorAll('button')){
+   if(button.dataset.tab===tab)button.setAttribute('aria-current','page');
+   else button.removeAttribute('aria-current');
+  }
+ }
  backButton.hidden=!back;
  backButton.onclick=back?()=>Promise.resolve().then(back).catch(error=>failure(error,null)):null;
  clearTimers();app.innerHTML=html;if(focus)app.focus({preventScroll:true});window.scrollTo(0,0);}
@@ -208,7 +219,7 @@ async function home(){
  stopCapture();S.attempt=null;
  if(!S.device?.device_id){unregistered();return;}
  show('<section class="screen center"><div class="spinner"></div><p class="lead">Memuat…</p></section>',false);
- try{S.context=await signedRequest(S.device,'context',{people_format:'direct-reports'});}
+ try{S.context=await signedRequest(S.device,'context',{people_format:'direct-reports',notification_count:true});}
  catch(error){if(error.status===401&&!error.details?.code){unregistered('Pendaftaran HP ini tidak dikenali lagi. Minta tautan baru kepada SDM.');return;}failure(error,home);return;}
  const d=S.context.device;
  if(d.status==='PENDING'){await waitApproval();return;}
@@ -219,6 +230,8 @@ async function home(){
  if(S.person&&!choices().some(p=>p.id===S.person.id))S.person=null;
  if(!S.person&&d.owner)S.person=d.owner;
  if(!S.person){inactive('REVOKED');return;}
+ updateBell(S.context.unread);
+ if(await openRequestedInbox())return;
  await personHome();
 }
 // Grup "team" berisi bawahan yang boleh diabsenkan dari HP ini.
@@ -227,11 +240,12 @@ const teamHeading=()=>S.context?.indirect_reports?'Bawahan langsung dan tidak la
 const teamAction=()=>S.context?.indirect_reports?'Absen untuk bawahan':'Absen untuk bawahan langsung';
 const choices=()=>{const d=S.context?.device;return [...(d?.owner?[d.owner]:[]),...team()];};
 async function personHome(refreshScreen=null,quiet=false){
- const d=S.context.device;
+ // Bila layar asalnya sudah diganti (misalnya pemberitahuan diketuk), balasan yang terlambat diabaikan.
+ const d=S.context.device,from=refreshScreen||app.firstElementChild,replaced=()=>Boolean(from&&!from.isConnected);
  let status;
  try{status=await signedRequest(S.device,'person',{employee_id:S.person.id});}
  catch(error){
-  if(refreshScreen&&!refreshScreen.isConnected)return;
+  if(replaced())return;
   const code=error.details?.code;
   if(error.status===404){S.person=null;await home();return;}
   if(error.status===403&&code==='NOT_DIRECT_SUPERVISOR'){notAllowed(error);return;}
@@ -243,7 +257,7 @@ async function personHome(refreshScreen=null,quiet=false){
   if(quiet&&refreshScreen&&transient){staleStatus(refreshScreen,error);return;}
   failure(error,personHome);return;
  }
- if(refreshScreen&&!refreshScreen.isConnected)return;
+ if(replaced()||!refreshScreen&&await openRequestedInbox())return;
  S.status=status;
  const p=S.status.employee,suggested=S.status.suggested,open=S.status.open_since,today=S.status.state;
  // Jam hanya dikirim server untuk pemilik HP di HP-nya sendiri; bawahan yang diabsenkan atasan melihat keadaannya saja.
@@ -283,7 +297,7 @@ async function personHome(refreshScreen=null,quiet=false){
   <button class="ghost" data-action="refresh-person">Perbarui status</button>
   ${ownerHere?'<button class="ghost" data-action="history">Riwayat absen saya (30 hari)</button>':''}
   ${standalone()?'':`<button class="ghost" data-action="install" data-install ${S.install?'':'hidden'}>Pasang ikon di layar utama</button>`}
- </section>`,true,ownerHere?null:picker);
+ </section>`,true,ownerHere?null:picker,ownerHere?'absensi':null);
  const clock=serverNow();
  const midnight=Date.parse(witaDateKey(clock+86400000)+'T00:00:00+08:00');
  const expiry=until?(Math.floor(Date.parse(until)/60000)+1)*60000:midnight;
@@ -350,10 +364,212 @@ function historyScreen(){
   </section>`,true,home);
 }
 
+/* ---------- Pengajuan pegawai ---------- */
+const leaveLabels={PENDING:'Menunggu persetujuan',APPROVED:'Disetujui',REJECTED:'Ditolak',CANCELLED:'Dibatalkan',CANCELLATION_PENDING:'Menunggu pembatalan'};
+let leaveTypes=[];
+async function cutiScreen(receipt=''){
+ const owner=S.context.device.owner;
+ show('<section class="screen center"><div class="spinner"></div><p class="lead">Memuat cuti…</p></section>',false);
+ let data;
+ try{data=await signedRequest(S.device,'leave-context',{});}
+ catch(error){message('Cuti belum dapat dimuat',error instanceof FormError?error.message:'Periksa koneksi dan coba lagi.',{tone:'warn',back:home,actions:'<button class="primary" data-action="leave-retry">Coba lagi</button>'});return;}
+ if(!receipt&&await openRequestedInbox())return;
+ leaveTypes=data.leave_types;
+ const today=data.today;
+ show(`<section class="screen">
+  <h1>Cuti</h1><div class="card person"><span class="muted small">Pemohon</span><span class="name">${esc(owner.name)}</span><span class="role">${esc([owner.position,owner.unit].filter(Boolean).join(' · '))}</span></div>
+  <div class="card leave-balance"><span class="muted">Sisa cuti tahunan tersedia</span><strong>${esc(data.available_days)} hari</strong><span class="small muted">${esc(data.reserved_days)} hari ditahan untuk pengajuan yang menunggu persetujuan</span></div>
+  ${receipt?`<div class="status ok" role="status">${esc(receipt)}</div>`:''}
+  ${data.can_request?`<form class="card permit-form" data-leave>
+   <h2>Ajukan cuti</h2>
+   <label class="field"><span>Jenis cuti</span><select name="leave_type" required>${leaveTypes.map(t=>`<option value="${esc(t.code)}">${esc(t.name)}</option>`).join('')}</select></label>
+   <p class="small muted" data-leave-policy>${esc(leaveTypes[0]?.note)}</p>
+   <label class="field"><span>Tanggal mulai</span><input type="date" name="from" value="${esc(today)}" min="${esc(today)}" required></label>
+   <label class="field"><span>Tanggal selesai</span><input type="date" name="to" value="${esc(today)}" min="${esc(today)}" required></label>
+   <button type="button" class="secondary wide" data-action="leave-dates">Pilih tanggal</button>
+   <div class="leave-dates" data-leave-dates></div>
+   <label class="field"><span>Alasan cuti</span><textarea name="reason" rows="3" maxlength="2000" required placeholder="Tuliskan alasan cuti Anda"></textarea></label>
+   <div class="small muted">Persetujuan: ${esc(data.approvers.join(' → '))}</div>
+   <div data-leave-preview aria-live="polite"></div>
+   <p class="status bad" data-leave-error role="alert" hidden></p>
+   <button type="submit" class="primary wide" data-review>Periksa pengajuan</button>
+   <button type="button" data-action="leave-send" class="primary wide" hidden>Kirim pengajuan</button>
+  </form>`:`<div class="status warn">${data.eligible?esc(data.request_block_reason||'Data jenjang atasan belum lengkap. Hubungi pengelola Kontrol Cuti.'):'Status pegawai tidak memenuhi syarat pengajuan cuti.'}</div>`}
+  <h2>Riwayat cuti saya</h2>
+  <div class="permit-list">${data.items.map(item=>`<div class="card"><strong>${esc(leaveTypes.find(t=>t.code===item.leave_type)?.name||item.leave_type)}</strong><span>${esc(permitDate(item.dates[0]))}${item.dates.length>1?' – '+esc(permitDate(item.dates.at(-1))):''} · ${esc(item.day_count)} hari</span><span class="status ${permitTones[item.status]||'warn'}">${esc(leaveLabels[item.status]||item.status)}</span>${item.current_step?`<span class="small muted">Tahap ${esc(item.current_step)}/${esc(item.total_steps)} · ${esc(item.approver_name)}</span>`:''}<span>${esc(item.reason)}</span>${item.decision_note?`<span class="small muted">Catatan: ${esc(item.decision_note)}</span>`:''}${item.can_cancel?leaveCancelForm(item):''}</div>`).join('')||'<p class="muted">Belum ada pengajuan cuti.</p>'}</div>
+  <button type="button" class="ghost" data-action="leave-retry">Perbarui status cuti</button>
+ </section>`,true,null,'cuti');
+ offerRequestedInbox();
+}
+function leaveCancelForm(item){
+ const label=item.status==='PENDING'?'Batalkan pengajuan':'Ajukan pembatalan cuti';
+ return `<details><summary>${label}</summary><form class="permit-form" data-leave-cancel data-id="${esc(item.id)}" data-version="${esc(item.row_version)}">
+  <p class="small muted">${item.status==='PENDING'?'Pengajuan yang masih menunggu dibatalkan dan saldo yang ditahan dilepas.':'Pembatalan cuti yang sudah disetujui menunggu persetujuan atasan sesuai jenjang.'}</p>
+  <label class="field"><span>Alasan pembatalan</span><textarea name="note" rows="2" maxlength="2000" required></textarea></label>
+  <p class="status bad" data-leave-error role="alert" hidden></p><button class="secondary wide" type="submit">${label}</button>
+ </form></details>`;
+}
+async function cancelLeave(form){
+ if(!form.reportValidity())return;
+ const payload={request_id:form.dataset.id,row_version:Number(form.dataset.version),note:form.elements.note.value.trim()};
+ if(!payload.note){leaveError(form,'Isi alasan pembatalan.');return;}
+ leaveError(form,'');leaveBusy(form,true);
+ try{
+  const result=await signedRequest(S.device,'leave-cancel',payload);
+  await cutiScreen(result.status==='CANCELLED'?'Pengajuan cuti dibatalkan.':'Permintaan pembatalan terkirim. Menunggu persetujuan atasan.');
+ }catch(error){leaveError(form,error instanceof FormError?error.message:'Pembatalan belum dapat dikonfirmasi. Perbarui status cuti sebelum mencoba lagi.');}
+ finally{leaveBusy(form,false);}
+}
+function leaveError(form,text){const el=form.querySelector('[data-leave-error]');el.textContent=text||'';el.hidden=!text;}
+function invalidateLeave(form,resetDates=false){
+ if(resetDates)form.querySelector('[data-leave-dates]').replaceChildren();
+ form.querySelector('[data-leave-preview]').replaceChildren();form.querySelector('[data-review]').hidden=false;form.querySelector('[data-action=leave-send]').hidden=true;
+ delete form.dataset.planned;leaveError(form,'');
+}
+function showLeaveDates(form){
+ invalidateLeave(form,true);
+ const from=form.elements.from.value,to=form.elements.to.value,type=leaveTypes.find(t=>t.code===form.elements.leave_type.value);
+ const start=Date.parse(from),end=Date.parse(to),n=(end-start)/86400000+1;
+ if(!type||!Number.isInteger(n)||n<1||n>366||from<form.elements.from.min||to<form.elements.to.min){leaveError(form,'Pilih rentang tanggal yang sah (maksimal 366 hari).');return;}
+ if(type.calendar_days&&n>type.max_days){leaveError(form,`Cuti ini maksimal ${type.entitlement}.`);return;}
+ const dates=Array.from({length:n},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
+ form.querySelector('[data-leave-dates]').innerHTML=`<p class="small muted">${type.calendar_days?'Seluruh hari kalender dalam rentang dipilih.':'Centang hanya hari kerja Anda, termasuk akhir pekan jika dijadwalkan bekerja.'}</p>${dates.map(d=>`<label class="leave-date"><input type="checkbox" name="leave_date" value="${esc(d)}" ${type.calendar_days?'checked disabled':''}><span>${esc(permitDate(d))}</span></label>`).join('')}`;
+}
+function leaveBusy(form,busy){
+ form.querySelectorAll('input,textarea,select,button').forEach(el=>{if(busy){if(!el.disabled){el.disabled=true;el.dataset.leaveBusy='1';}}else if(el.dataset.leaveBusy){el.disabled=false;delete el.dataset.leaveBusy;}});
+ bottomNav?.querySelectorAll('button').forEach(el=>el.disabled=busy);
+}
+async function reviewLeave(form){
+ invalidateLeave(form);
+ const payload={dates:[...form.querySelectorAll('[name=leave_date]:checked')].map(el=>el.value),leave_type:form.elements.leave_type.value,reason:form.elements.reason.value.trim()};
+ if(!payload.dates.length||!payload.reason){leaveError(form,'Pilih tanggal cuti dan isi alasan.');return;}
+ leaveBusy(form,true);
+ try{
+  const result=await signedRequest(S.device,'leave-preview',payload),type=leaveTypes.find(t=>t.code===payload.leave_type);
+  const canonical=JSON.stringify(payload);if(form.dataset.payload!==canonical){form.dataset.payload=canonical;form.dataset.key=uuid();}
+  form.dataset.planned=canonical;
+  form.querySelector('[data-leave-preview]').innerHTML=`<div class="card"><strong>${esc(type.name)} · ${esc(result.day_count)} ${type.calendar_days?'hari kalender':'hari kerja'}</strong><p>${result.dates.map(d=>esc(permitDate(d))).join(', ')}</p><p class="small muted">${esc(result.approvers.join(' → '))}</p>${result.conflicts.length?`<p class="status warn">Ada cuti bersamaan di unit Anda: ${result.conflicts.map(d=>esc(permitDate(d))).join(', ')}. Pengajuan tetap diperbolehkan.</p>`:''}<p class="small muted">${type.deducts_balance?'Saldo ditahan dan baru dipotong setelah persetujuan terakhir.':'Cuti khusus tidak mengurangi saldo tahunan.'}</p></div>`;
+  form.querySelector('[data-review]').hidden=true;form.querySelector('[data-action=leave-send]').hidden=false;
+ }catch(error){leaveError(form,error instanceof FormError?error.message:'Pengajuan belum dapat diperiksa. Coba lagi.');}
+ finally{leaveBusy(form,false);}
+}
+async function sendLeave(form){
+ if(!form.dataset.planned||!form.reportValidity())return;
+ leaveError(form,'');leaveBusy(form,true);
+ try{const result=await signedRequest(S.device,'leave-submit',{...JSON.parse(form.dataset.planned),client_key:form.dataset.key});await cutiScreen(result.status==='PENDING'?'Pengajuan terkirim. Menunggu persetujuan atasan.':leaveLabels[result.status]||'Pengajuan telah tercatat.');}
+ catch(error){leaveError(form,error instanceof FormError?error.message:'Pengiriman belum dapat dikonfirmasi. Coba lagi.');}
+ finally{leaveBusy(form,false);}
+}
+const permitLabels={PENDING:'Menunggu persetujuan',APPROVED:'Disetujui',REJECTED:'Ditolak'};
+const permitTones={PENDING:'warn',APPROVED:'ok',REJECTED:'bad'};
+function permitDate(day){return new Intl.DateTimeFormat('id-ID',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Makassar'}).format(new Date(day+'T00:00:00+08:00'));}
+async function permitScreen(receipt=''){
+ const owner=S.context.device.owner;
+ show('<section class="screen center"><div class="spinner"></div><p class="lead">Memuat izin…</p></section>',false);
+ let items,earliest_date,latest_date;
+ try{({items,earliest_date,latest_date}=await signedRequest(S.device,'permits',{}));}
+ catch(error){message('Izin belum dapat dimuat',error instanceof FormError?error.message:'Periksa koneksi dan coba lagi.',{tone:'warn',back:home,actions:'<button class="primary" data-action="permit-retry">Coba lagi</button>'});return;}
+ if(!receipt&&await openRequestedInbox())return;
+ // Batas tanggal dikirim server (attendanceRules.permitPastDays), jadi HP tidak menyimpan aturannya sendiri.
+ const today=witaDateKey(serverNow()),daysBack=Math.round((Date.parse(today)-Date.parse(earliest_date))/86400000);
+ show(`<section class="screen">
+  <h1>Izin</h1><div class="card person"><span class="muted small">Pemohon</span><span class="name">${esc(owner.name)}</span><span class="role">${esc([owner.position,owner.unit].filter(Boolean).join(' · '))}</span></div>
+  ${receipt?`<div class="status ok" role="status">${esc(receipt)}</div>`:''}
+  <form class="card permit-form" data-permit>
+   <h2>Ajukan izin</h2>
+   <label class="field"><span>Tanggal izin</span><input type="date" name="work_date" value="${today}" min="${esc(earliest_date)}" max="${esc(latest_date)}" required></label>
+   <label class="field"><span>Alasan izin</span><textarea name="reason" rows="3" maxlength="500" required placeholder="Tuliskan alasan izin Anda"></textarea></label>
+   <p class="small muted">Izin satu hari akan dikirim ke atasan langsung melalui portal.${daysBack>0?` Tanggalnya paling lama ${daysBack} hari ke belakang.`:''}</p>
+   <p class="status bad" data-permit-error role="alert" hidden></p>
+   <button type="submit" class="primary wide">Kirim pengajuan</button>
+  </form>
+  <h2>Riwayat izin saya</h2>
+  <div class="permit-list">${items.map(item=>`<div class="card"><strong>${esc(permitDate(item.work_date))}</strong><span class="status ${permitTones[item.status]||''}">${esc(item.revoked_at?'Keterangan dicabut':permitLabels[item.status]||item.status)}</span><span>${esc(item.reason)}</span></div>`).join('')||'<p class="muted">Belum ada pengajuan izin.</p>'}</div>
+  <button type="button" class="ghost" data-action="permit-retry">Perbarui status izin</button>
+ </section>`,true,null,'izin');
+ offerRequestedInbox();
+}
+async function submitPermit(form){
+ const button=form.querySelector('button'),errorBox=form.querySelector('[data-permit-error]');
+ if(button.disabled)return;
+ const data=new FormData(form),payload={work_date:data.get('work_date'),reason:String(data.get('reason')).trim()};
+ if(!payload.reason){errorBox.hidden=false;errorBox.textContent='Isi alasan izin.';return;}
+ // Gangguan jaringan dapat terjadi setelah server menerima kiriman. Pakai kunci yang sama
+ // selama tanggal dan alasan belum berubah.
+ const canonical=JSON.stringify(payload);
+ if(form.dataset.payload!==canonical){form.dataset.payload=canonical;form.dataset.key=uuid();}
+ button.disabled=true;form.querySelectorAll('input,textarea').forEach(el=>el.disabled=true);errorBox.hidden=true;
+ if(bottomNav)bottomNav.querySelectorAll('button').forEach(el=>el.disabled=true);
+ try{
+  const receipt=await signedRequest(S.device,'request-permit',{...payload,client_key:form.dataset.key});
+  await permitScreen(receipt.status==='PENDING'?'Pengajuan terkirim. Menunggu keputusan atasan.':permitLabels[receipt.status]);
+ }catch(error){
+  errorBox.textContent=error instanceof FormError?error.message:'Pengiriman belum dapat dikonfirmasi. Coba lagi.';
+  errorBox.hidden=false;button.disabled=false;form.querySelectorAll('input,textarea').forEach(el=>el.disabled=false);
+ }finally{if(bottomNav)bottomNav.querySelectorAll('button').forEach(el=>el.disabled=false);}
+}
+const inbox=createInbox({app,show,call:(action,payload)=>signedRequest(S.device,action,payload),escape:esc,openLeave:cutiScreen,openPermit:permitScreen});
+// Pemberitahuan yang diketuk langsung dibuka, kecuali layar sedang dimuat, absen sedang berjalan, atau
+// ada isian yang belum dikirim. Yang tertunda (inboxRequested) dibuka begitu layar berikutnya siap.
+let inboxRequested=location.hash==='#notifikasi';
+async function openRequestedInbox(){
+ if(!inboxRequested)return false;
+ inboxRequested=false;window.history.replaceState(null,'',location.pathname);
+ await openInbox();return true;
+}
+// Kembali ke pemilik HP supaya absen berikutnya tidak tercatat atas nama bawahan yang tadi dipilih.
+function openInbox(){S.person=S.context.device.owner;return inbox(true);}
+// Sesudah pengajuan terkirim, bukti kirimnya tampil dulu dan pemberitahuannya ditawarkan.
+function offerRequestedInbox(){if(inboxRequested){inboxRequested=false;pushBar('Ada pemberitahuan baru.',true);}}
+function pushBar(text,open=false){
+ app.querySelector('[data-push-bar]')?.remove();
+ const bar=document.createElement('div');bar.className='push-bar';bar.setAttribute('data-push-bar','');
+ bar.innerHTML=`<div class="push-box"><span>${esc(text)}</span><div>${open?'<button type="button" class="ghost" data-action="push-open">Buka</button>':''}<button type="button" class="ghost" data-action="push-close">Tutup</button></div></div>`;
+ app.querySelector('.screen')?.prepend(bar);say(text);
+}
+const formTouched=form=>[...form.querySelectorAll('input,textarea,select')].some(el=>el.type==='checkbox'||(el.tagName==='SELECT'?el.selectedIndex>0:el.value!==el.defaultValue));
+async function pushTapped(){
+ const recording=Boolean(S.camera||S.attempt);
+ if(S.context?.device?.status!=='ACTIVE'||recording||app.querySelector('.spinner')){
+  inboxRequested=true;
+  if(recording)pushBar('Ada pemberitahuan baru. Akan terbuka sesudah absen selesai.');
+  return;
+ }
+ if(app.querySelector('.success')){inboxRequested=true;await done();return;}
+ const forms=[...app.querySelectorAll('[data-leave],[data-permit],[data-leave-cancel]')];
+ if(forms.some(formTouched)){pushBar('Ada pemberitahuan baru. Isian yang belum dikirim akan hilang bila dibuka sekarang.',true);return;}
+ await openInbox();
+}
+// Lonceng ikut diperbarui saat aplikasi dibuka lagi, status diperbarui, atau pemberitahuan masuk. Layar
+// Notifikasi yang sedang terbuka memuat ulang daftarnya. Bila gagal, angka lama tetap tampil.
+async function refreshBell(){
+ if(S.context?.device?.status!=='ACTIVE')return;
+ try{if(!await inbox.refresh())updateBell((await signedRequest(S.device,'notification-count',{})).unread);}catch{}
+}
+navigator.serviceWorker?.addEventListener('message',event=>{
+ if(event.data?.type==='open-inbox')pushTapped().catch(error=>failure(error,home));
+ else if(event.data?.type==='inbox-updated')refreshBell();
+});
+bottomNav?.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-tab]');
+ // Tab yang sedang terbuka tidak dimuat ulang, kecuali Notifikasi supaya daftarnya bisa disegarkan.
+ if(!button||button.disabled||button.getAttribute('aria-current')==='page'&&button.dataset.tab!=='notifications')return;
+ try{
+  if(button.dataset.tab==='absensi'){await home();return;}
+  if(button.dataset.tab==='cuti'){await cutiScreen();return;}
+  if(button.dataset.tab==='izin'){await permitScreen();return;}
+  if(button.dataset.tab==='notifications'){inboxRequested=false;await inbox(true);}
+ }catch(error){failure(error,home);}
+});
+
 /* ---------- Absen: kamera depan + lokasi ---------- */
+function stopSelfie(camera){
+ const session=camera.session;camera.session=null;
+ session?.stop();
+}
 function stopCapture(){
  const c=S.camera;if(!c)return;
- c.stream?.getTracks().forEach(t=>t.stop());
+ stopSelfie(c);
  if(c.watch!=null)navigator.geolocation.clearWatch(c.watch);
  S.camera=null;
 }
@@ -380,7 +596,7 @@ async function locateAttempt(){
  const attempt=S.attempt;if(!attempt)return;
  if(!navigator.geolocation){message('Lokasi tidak tersedia','HP ini tidak mendukung lokasi untuk absen.',{tone:'bad',back:home});return;}
  show('<section class="screen center"><h1>Memeriksa lokasi</h1><div class="spinner"></div><p class="lead" data-location>Mencari lokasi HP.</p></section>',true,home);
- const camera={stream:null,watch:null,gps:createGpsWindow(),denied:false};S.camera=camera;
+ const camera={session:null,watch:null,gps:createGpsWindow(),denied:false};S.camera=camera;
  const deadline=Date.now()+20000;
  camera.watch=navigator.geolocation.watchPosition(position=>{
   if(S.camera!==camera)return;
@@ -425,31 +641,65 @@ function captureFailure(error){
  failure(error,error.status===0||error.status===503?locateAttempt:null);
 }
 async function openSelfie(camera,kind){
+ stopSelfie(camera);
  show(`<section class="screen">
   <h1>Selfie untuk absen ${kindLabel[kind]}</h1>
-  <div class="camera"><video playsinline muted autoplay></video><p class="hint" data-location>${gpsLabel(camera.gps.best())}</p></div>
+  <div data-camera-start ${needsCameraTap?'':'hidden'}><button class="primary wide" data-action="start-camera">Nyalakan kamera</button></div>
+  <div class="camera"><video playsinline webkit-playsinline muted autoplay></video><p class="hint" data-location>${gpsLabel(camera.gps.best())}</p></div>
   <button class="capture" data-action="shoot" aria-label="Ambil foto" disabled></button>
-  <p class="center muted small" data-camera>Menyalakan kamera depan…</p>
+  <p class="center muted small" role="status" data-camera>${needsCameraTap?'Tekan Nyalakan kamera, lalu izinkan kamera jika diminta.':'Menyalakan kamera depan…'}</p>
  </section>`,true,home);
+ // Di iPhone, minta kamera dari sentuhan langsung sesudah pemeriksaan lokasi. Android tetap otomatis.
+ if(!needsCameraTap)await startSelfieCamera(camera);
+}
+function cameraFailureText(error){
+ switch(error?.name){
+  case 'NotAllowedError':case 'SecurityError':return 'Izin kamera belum diberikan. Izinkan Kamera untuk halaman absen di pengaturan Safari/browser, lalu coba lagi.';
+  case 'CameraTimeoutError':return 'Kamera belum siap setelah 15 detik. Izinkan kamera jika diminta, atau tutup aplikasi lain yang memakai kamera, lalu coba lagi.';
+  case 'NotFoundError':case 'FrontCameraError':return 'Kamera depan tidak ditemukan. Pastikan kamera selfie HP dapat digunakan.';
+  case 'UnsupportedCameraError':return 'Kamera tidak tersedia di browser ini. Buka halaman absen melalui browser yang mendukung kamera.';
+  default:return 'Kamera depan tidak dapat dinyalakan. Tutup aplikasi lain yang memakai kamera, lalu coba lagi.';
+ }
+}
+function showCameraRetry(text){
+ const cameraText=app.querySelector('[data-camera]'),retry=app.querySelector('[data-camera-start] button'),shoot=app.querySelector('[data-action=shoot]');
+ if(!cameraText||!retry||!shoot)return;
+ cameraText.textContent=text;shoot.disabled=true;
+ retry.parentElement.hidden=false;retry.disabled=false;retry.dataset.action='start-camera';retry.textContent='Coba nyalakan kamera lagi';
+}
+async function startSelfieCamera(camera){
+ if(!camera||S.camera!==camera||camera.session)return;
  const cameraText=app.querySelector('[data-camera]');
+ const video=app.querySelector('video'),retry=app.querySelector('[data-camera-start] button');
+ if(!cameraText||!video||!retry)return;
+ retry.parentElement.hidden=true;retry.disabled=true;
+ cameraText.textContent='Menyalakan kamera depan…';
+ // getUserMedia dipanggil sebelum await pertama agar aktivasi dari tombol iOS tetap berlaku.
+ const session=startFrontCamera(video,{simple:needsCameraTap,onPlaybackWait:()=>{
+  if(S.camera!==camera||camera.session!==session||!video.isConnected)return;
+  cameraText.textContent='Kamera sudah diizinkan, tetapi gambar belum tampil. Tekan Tampilkan kamera.';
+  retry.parentElement.hidden=false;retry.disabled=false;retry.dataset.action='resume-camera';retry.textContent='Tampilkan kamera';
+ }});camera.session=session;
  try{
-  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Kamera tidak tersedia di browser ini.');
-  camera.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:960},height:{ideal:1280}},audio:false});
-  if(S.camera!==camera){camera.stream.getTracks().forEach(t=>t.stop());return;}
-  const video=app.querySelector('video');video.srcObject=camera.stream;await video.play().catch(()=>{});
-  if(S.camera!==camera)return;
+  await session.ready;
+  if(S.camera!==camera||camera.session!==session||!video.isConnected){session.stop();return;}
+  if(document.hidden){stopSelfie(camera);showCameraRetry('Kamera dihentikan saat layar tidak aktif. Coba nyalakan lagi.');return;}
+  retry.parentElement.hidden=true;retry.disabled=true;
   cameraText.textContent='Lihat ke kamera, lalu tekan tombol bulat.';
   app.querySelector('[data-action=shoot]').disabled=false;
  }catch(error){
-  if(S.camera!==camera)return;
-  stopCapture();
-  message('Kamera belum bisa dipakai',error?.name==='NotAllowedError'?'Izin kamera ditolak. Buka pengaturan browser, izinkan Kamera untuk halaman ini, lalu coba lagi.':'Kamera depan tidak dapat dinyalakan. Tutup aplikasi lain yang memakai kamera, lalu coba lagi.',
-   {tone:'bad',back:home});
+  if(S.camera!==camera||camera.session!==session||!video.isConnected)return;
+  stopSelfie(camera);
+  showCameraRetry(cameraFailureText(error));
  }
 }
 async function shoot(){
  const camera=S.camera,attempt=S.attempt;
- const video=app.querySelector('video');if(!video?.videoWidth){const button=app.querySelector('[data-action=shoot]');if(button)button.disabled=false;return;}
+ const video=app.querySelector('video');
+ if(!camera||!attempt)return;
+ if(!cameraFrameReady(video)){
+  stopSelfie(camera);showCameraRetry('Gambar kamera belum siap. Coba nyalakan lagi.');return;
+ }
  const takenAt=Date.now();
  const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight)),canvas=document.createElement('canvas');
  canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);
@@ -460,8 +710,7 @@ async function shoot(){
  if(!blob){stopCapture();failure(new FormError('Foto belum bisa diambil. Coba lagi.'),()=>capture(attempt.kind,attempt.confirmed));return;}
  const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(r.error);r.readAsDataURL(blob);});
  if(S.camera!==camera||S.attempt!==attempt)return;
- camera.stream?.getTracks().forEach(t=>t.stop());
- camera.stream=null;
+ stopSelfie(camera);
  attempt.photo={data,at:takenAt};
  show(`<section class="screen">
   <h1>Periksa foto absen ${kindLabel[attempt.kind]}</h1>
@@ -505,8 +754,13 @@ function success(receipt){
    <div class="who">${esc(receipt.employee.name)}</div>${where?`<div class="where">${esc(where)}</div>`:''}</div>
   ${receipt.timing?`<div class="status ${receipt.timing.late?'warn':'ok'}">${esc(timingText(receipt.timing))}</div>`:''}
   <button class="primary wide" data-action="done">Selesai</button>
+  <div data-birthday></div>
  </section>`,true,done);
  later(done,8000);
+ // Ucapan ulang tahun muncul di bawah tombol Selesai supaya tombolnya tidak bergeser. Bila ada,
+ // layar bukti absen ditahan sedikit lebih lama.
+ const slot=app.querySelector('[data-birthday]');
+ showBirthdays(slot,(action,payload)=>signedRequest(S.device,action,payload)).then(shown=>{if(shown&&slot.isConnected){clearTimers();later(done,15000);}});
 }
 function done(){
  const d=S.context?.device;
@@ -522,7 +776,7 @@ app.addEventListener('click',async event=>{
  const action=el.dataset.action;
  try{
   if(action==='home'){S.retry=null;await home();return;}
-  if(action==='refresh-person'){await refreshPersonHome();return;}
+  if(action==='refresh-person'){refreshBell();await refreshPersonHome();return;}
   if(action==='retry'){const retry=S.retry;S.retry=null;if(retry)await retry();else await home();return;}
   if(action==='install'){if(S.install){S.install.prompt();await S.install.userChoice.catch(()=>{});S.install=null;el.hidden=true;}return;}
   if(action==='register'){el.disabled=true;await registerAndContinue('register',{token:el.dataset.token});return;}
@@ -537,8 +791,16 @@ app.addEventListener('click',async event=>{
   }
   if(action==='confirm-person'){S.person=S.candidate;S.candidate=null;await personHome();return;}
   if(action==='history'){historyScreen();return;}
+  if(action==='push-open'){await openInbox();return;}
+  if(action==='push-close'){el.closest('[data-push-bar]').remove();return;}
+  if(action==='leave-retry'){await cutiScreen();return;}
+  if(action==='leave-dates'){showLeaveDates(el.closest('[data-leave]'));return;}
+  if(action==='leave-send'){await sendLeave(el.closest('[data-leave]'));return;}
+  if(action==='permit-retry'){await permitScreen();return;}
   if(action==='kind'){chooseKind(el.dataset.kind);return;}
   if(action==='kind-confirmed'){await capture(el.dataset.kind,true);return;}
+  if(action==='start-camera'){await startSelfieCamera(S.camera);return;}
+  if(action==='resume-camera'){S.camera?.session?.resume();return;}
   if(action==='shoot'){el.disabled=true;await shoot();return;}
   if(action==='submit-photo'){el.disabled=true;S.attempt.photoConfirmed=true;await submit();return;}
   if(action==='retake'){await retake();return;}
@@ -547,10 +809,15 @@ app.addEventListener('click',async event=>{
  }catch(error){failure(error,null);}
 });
 app.addEventListener('input',event=>{
+ const cuti=event.target.closest('[data-leave]');if(cuti){const range=['from','to','leave_type'].includes(event.target.name);invalidateLeave(cuti,range);if(event.target.name==='leave_type')cuti.querySelector('[data-leave-policy]').textContent=leaveTypes.find(t=>t.code===event.target.value)?.note||'';return;}
  if(event.target.matches('[data-session-search]')){app.querySelector('[data-session-list]').innerHTML=sessionList(event.target.value);return;}
  if(event.target.matches('[data-search]')){app.querySelector('[data-lists]').innerHTML=pickerLists(event.target.value);}
 });
 app.addEventListener('submit',async event=>{
+ const permit=event.target.closest('[data-permit]');
+ if(permit){event.preventDefault();await submitPermit(permit);return;}
+ const cancelling=event.target.closest('[data-leave-cancel]');if(cancelling){event.preventDefault();await cancelLeave(cancelling);return;}
+ const leave=event.target.closest('[data-leave]');if(leave){event.preventDefault();await reviewLeave(leave);return;}
  const form=event.target.closest('[data-paste]');if(!form)return;event.preventDefault();
  const text=form.querySelector('input').value.trim(),match=text.match(/#(daftar|sesi)=([a-f0-9]{64})/);
  if(!match){form.querySelector('input').setCustomValidity('Tautan tidak dikenali. Salin seluruh tautan dari WhatsApp.');form.reportValidity();form.querySelector('input').setCustomValidity('');return;}
@@ -558,8 +825,13 @@ app.addEventListener('submit',async event=>{
 });
 window.addEventListener('hashchange',()=>{const link=readFragment();if(link)registration(link);});
 document.addEventListener('visibilitychange',()=>{
- if(!document.hidden){refreshPersonHome({quiet:true});return;}
- if(S.camera?.stream&&!S.attempt?.photo){stopCapture();home();}
+ if(!document.hidden){refreshPersonHome({quiet:true});refreshBell();return;}
+ if(S.camera?.session&&app.querySelector('video')?.srcObject&&!S.attempt?.photo){stopCapture();home();}
 });
-window.addEventListener('pageshow',event=>{if(event.persisted)refreshPersonHome({quiet:true});});
+let captureInterrupted=false;
+window.addEventListener('pagehide',()=>{captureInterrupted=Boolean(S.camera&&!S.attempt?.photo);stopCapture();});
+window.addEventListener('pageshow',event=>{
+ if(event.persisted){if(captureInterrupted)home();else{refreshPersonHome({quiet:true});refreshBell();}}
+ captureInterrupted=false;
+});
 start().catch(error=>failure(error,()=>start()));

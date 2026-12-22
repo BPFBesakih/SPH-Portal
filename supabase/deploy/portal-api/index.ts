@@ -1,3 +1,8 @@
+import { Buffer as __birthday_Buffer2 } from "node:buffer";
+import { createHash as __birthday_createHash2 } from "node:crypto";
+import { randomUUID as __birthday_randomUUID } from "node:crypto";
+import { Buffer as __birthday_Buffer } from "node:buffer";
+import { createHash as __birthday_createHash, webcrypto as __birthday_webcrypto } from "node:crypto";
 import { Buffer as __ojekBuffer } from "node:buffer";
 import { createHash as __ojekHash, createHmac as __ojekHmac, randomBytes as __ojekRandomBytes, randomInt as __ojekRandomInt, randomUUID as __ojekRandomUUID } from "node:crypto";
 const __ojekDeps = {Buffer:__ojekBuffer,createHash:__ojekHash,createHmac:__ojekHmac,randomBytes:__ojekRandomBytes,randomInt:__ojekRandomInt,randomUUID:__ojekRandomUUID};
@@ -10,13 +15,15 @@ import { Buffer as __archives_Buffer } from "node:buffer";
 import { randomUUID as __archives_randomUUID } from "node:crypto";
 import { createHash as __archives_createHash } from "node:crypto";
 import { randomUUID as __attendance_randomUUID } from "node:crypto";
-import { Buffer as __attendance_Buffer3 } from "node:buffer";
+import { Buffer as __attendance_Buffer4 } from "node:buffer";
 import { randomBytes as __attendance_randomBytes } from "node:crypto";
 import { createHash as __attendance_createHash } from "node:crypto";
 import { Buffer as __attendance_Buffer } from "node:buffer";
 import { createHash as __attendance_createHash2, webcrypto as __attendance_webcrypto } from "node:crypto";
+import { Buffer as __attendance_Buffer3 } from "node:buffer";
+import { createHash as __attendance_createHash4, randomUUID as __attendance_randomUUID2 } from "node:crypto";
 import { Buffer as __attendance_Buffer2 } from "node:buffer";
-import { createHash as __attendance_createHash3, randomUUID as __attendance_randomUUID2 } from "node:crypto";
+import { createHash as __attendance_createHash3 } from "node:crypto";
 // supabase/functions/_shared/portal/leave-control.mjs
 async function leaveControlEligible(db, user) {
   if (!user?.id) return false;
@@ -104,6 +111,15 @@ var __specialLeave = (() => {
     assert((/* @__PURE__ */ new Set([employee.id, ...route.map((e) => e.id)])).size === route.length + 1, "Struktur atasan berulang. Periksa master penempatan.");
     return route.map((e) => ({ id: e.id, name: e.full_name }));
   }
+  async function activeLeaveApproverIds(db) {
+    const rows = await db.query("SELECT DISTINCT employee_id FROM public.app_users WHERE status='ACTIVE' AND employee_id IS NOT NULL", []);
+    return new Set(rows.map((r) => r.employee_id));
+  }
+  function assertReadyLeaveRoute(route, activeAccounts, assert) {
+    const unavailable = route.filter((a) => !activeAccounts.has(a.id));
+    assert(!unavailable.length, "Akun portal atasan pada jenjang persetujuan belum aktif. Hubungi SDM untuk memeriksa akun atasan.", 409);
+    return route;
+  }
 
   // public/leave-policy.js
   var LEAVE_TYPES = Object.freeze([
@@ -122,12 +138,12 @@ var __specialLeave = (() => {
   var eligible = (e) => Boolean(e?.is_active === 1 && ["Pegawai Kontrak (PKWT)", "Pegawai Probation"].includes(e.employment_status));
   var uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   async function leaveRoutes({ db, user, p, method, body = {}, url }, services) {
-    const { assert, can, has, audit, today, formLink } = services;
+    const { assert, can, has, audit, today, formLink, deviceSubmission } = services;
     db.authorizationCache ??= /* @__PURE__ */ new Map();
     const q = (sql, ...values) => db.query(sql, values), one = async (sql, ...values) => (await q(sql, ...values))[0];
     const day = today(), stamp = () => (/* @__PURE__ */ new Date()).toISOString(), id = p[1], action = p[2];
     assert(!user.must_change_password, "Ganti password awal terlebih dahulu.", 428);
-    const controlEligible = !formLink && await leaveControlEligible(db, user);
+    const controlEligible = !formLink && !deviceSubmission && await leaveControlEligible(db, user);
     const validDate = (value) => {
       assert(typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value, "Tanggal tidak valid.");
       return value;
@@ -160,9 +176,11 @@ var __specialLeave = (() => {
     }
     const reportAccess = /* @__PURE__ */ new Map();
     for (const e of employees) reportAccess.set(e.id, controlEligible && await can(db, user, "hr.leaves.read", { employee_id: e.id, org_unit_id: e.org_unit_id }));
-    const privateAllowed = (e) => Boolean(e && (e.id === user.employee_id || subordinateIds.has(e.id) || reportAccess.get(e.id)));
-    const calendarAllowed = (e) => privateAllowed(e) || Boolean(me?.org_unit_id && e?.org_unit_id === me.org_unit_id);
-    const routeFor = (e) => leaveApprovalRoute(e, byId, assert), supervisor = (e) => routeFor(e)[0];
+    const privateAllowed = (e) => Boolean(e && (e.id === user.employee_id || !deviceSubmission && (subordinateIds.has(e.id) || reportAccess.get(e.id))));
+    const calendarAllowed = (e) => privateAllowed(e) || !deviceSubmission && Boolean(me?.org_unit_id && e?.org_unit_id === me.org_unit_id);
+    const activeApprovers = await activeLeaveApproverIds(db);
+    const routeFor = (e) => leaveApprovalRoute(e, byId, assert);
+    const readyRouteFor = (e) => assertReadyLeaveRoute(routeFor(e), activeApprovers, assert), supervisor = (e) => readyRouteFor(e)[0];
     const stepRows = (requestIds) => requestIds.length ? q("SELECT * FROM leave_approval_steps WHERE request_id=ANY($1::text[]) ORDER BY cycle_no,step_no", requestIds) : [];
     const progress = (r2, allSteps) => {
       let route;
@@ -199,6 +217,12 @@ var __specialLeave = (() => {
     };
     const requestDays = async (requestId) => q("SELECT work_date::text work_date,balance_year,state FROM leave_request_days WHERE request_id=$1 ORDER BY work_date", requestId);
     const balanceRows = async (employeeId) => q("SELECT to_jsonb(b) row FROM leave_effective_balances b WHERE employee_id=$1 ORDER BY expires_on", employeeId);
+    const longDate = (row) => row ? new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(row.work_date)) : null;
+    const izinOn = async (employeeId, dates2) => longDate(await one("SELECT work_date FROM attendance_day_notes WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND kind='IZIN' AND revoked_at IS NULL ORDER BY work_date LIMIT 1", employeeId, dates2));
+    const pendingPermitOn = async (employeeId, dates2) => {
+      if (!(await one("SELECT to_regclass('portal.attendance_permit_requests') IS NOT NULL AS ready"))?.ready) return null;
+      return longDate(await one("SELECT work_date FROM attendance_permit_requests WHERE employee_id=$1 AND work_date=ANY($2::text[]) AND status='PENDING' ORDER BY work_date LIMIT 1", employeeId, dates2));
+    };
     const heldRows = async (employeeId) => q("SELECT balance_year,count(*)::int days FROM leave_request_days WHERE employee_id=$1 AND state='PENDING' AND balance_year IS NOT NULL GROUP BY balance_year", employeeId);
     const conflicts = async (dates2) => {
       if (!me?.org_unit_id) return [];
@@ -211,7 +235,7 @@ var __specialLeave = (() => {
       const type2 = getLeaveType(code);
       assert(type2, "Jenis cuti tidak valid.");
       assert(eligible(me), "Status pegawai tidak memenuhi syarat pengajuan cuti.", 403);
-      const route = routeFor(me), boss = route[0];
+      const route = readyRouteFor(me), boss = route[0];
       assert(Array.isArray(input) && input.length >= 1 && input.length <= 366, "Pilih minimal satu hari kerja, maksimal 366 hari.");
       const dates2 = input.map(validDate).sort();
       assert(new Set(dates2).size === dates2.length, "Tanggal hari kerja tidak boleh berulang.");
@@ -219,6 +243,10 @@ var __specialLeave = (() => {
       if (type2.calendar_days) assert(dates2.every((d, i) => !i || Date.parse(d) - Date.parse(dates2[i - 1]) === 864e5), "Cuti ini dihitung dalam hari kalender berurutan, termasuk hari libur.");
       assert(dates2.every((d) => d >= day), "Pengajuan baru tidak dapat memakai tanggal yang sudah lewat.");
       assert(!await one("SELECT 1 FROM leave_request_days WHERE employee_id=$1 AND work_date=ANY($2::date[]) AND state IN ('PENDING','APPROVED') LIMIT 1", me.id, dates2), "Tanggal tersebut sudah memiliki pengajuan aktif.");
+      const pendingPermit = await pendingPermitOn(me.id, dates2);
+      assert(!pendingPermit, `Tanggal ${pendingPermit} sudah punya pengajuan izin yang menunggu keputusan. Hubungi atasan sebelum mengajukan cuti.`, 409);
+      const izin = await izinOn(me.id, dates2);
+      assert(!izin, `Tanggal ${izin} sudah tercatat izin di Absensi. Minta atasan langsung mencabut izinnya dulu bila ingin memakai cuti.`, 409);
       if (!type2.deducts_balance) return { dates: dates2, leave_type: type2.code, allocations: dates2.map((date) => ({ date, balance_year: null })), approver: boss, approvers: route, conflicts: await conflicts(dates2) };
       const balances = (await balanceRows(me.id)).map((x) => x.row), held = new Map((await heldRows(me.id)).map((r2) => [r2.balance_year, r2.days]));
       const available = balances.map((b) => ({ ...b, left: Math.max(0, b.available_days - (held.get(b.balance_year) || 0)) }));
@@ -310,7 +338,8 @@ var __specialLeave = (() => {
       const rows = visibleIds.length ? await q(`SELECT to_jsonb(r)||jsonb_build_object('dates',
      (SELECT jsonb_agg(work_date::text ORDER BY work_date) FROM leave_request_days WHERE request_id=r.id)) row
     FROM leave_requests r WHERE employee_id=ANY($1::text[])
-    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31") : [];
+    AND (first_date<=$3::date AND last_date>=$2::date OR status IN ('PENDING','CANCELLATION_PENDING')
+     OR employee_id=$4 AND last_date>=$5::date) ORDER BY created_at DESC`, visibleIds, year + "-01-01", year + "-12-31", user.employee_id, day) : [];
       const allSteps = await stepRows(rows.map((x) => x.row.id));
       const requests = rows.map(({ row: r2 }) => {
         const e = byId.get(r2.employee_id);
@@ -335,13 +364,14 @@ var __specialLeave = (() => {
     WHERE d.employee_id=ANY($1::text[]) AND d.state='APPROVED' AND r.status IN ('APPROVED','CANCELLATION_PENDING')
     AND d.work_date BETWEEN $2::date AND $3::date ORDER BY d.work_date`, calendarIds, year + "-01-01", year + "-12-31") : [];
       for (const r2 of requests) r2.conflicts = calendar.filter((c) => c.employee_id !== r2.employee_id && byId.get(c.employee_id)?.org_unit_id === r2.unit_id && r2.dates.includes(c.date)).map((c) => ({ date: c.date, name: byId.get(c.employee_id).full_name }));
-      let boss = null, myRoute = [];
+      let boss = null, myRoute = [], requestBlockReason = null;
       try {
-        if (me) {
-          myRoute = routeFor(me);
+        if (me && eligible(me)) {
+          myRoute = readyRouteFor(me);
           boss = myRoute[0];
         }
-      } catch {
+      } catch (error) {
+        requestBlockReason = error.message;
       }
       return {
         today: day,
@@ -349,6 +379,7 @@ var __specialLeave = (() => {
         me: me ? { id: me.id, name: me.full_name, eligible: eligible(me), employment_status: me.employment_status } : null,
         approver: boss,
         approvers: myRoute,
+        request_block_reason: requestBlockReason,
         balances,
         requests,
         leave_types: LEAVE_TYPES,
@@ -384,17 +415,20 @@ var __specialLeave = (() => {
       assert(type2, "Jenis cuti tidak valid.");
       const canonical = JSON.stringify({ dates: Array.isArray(body.dates) ? [...body.dates].sort() : body.dates, reason, ...type2.deducts_balance ? {} : { leave_type: type2.code } });
       const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)))].map((x) => x.toString(16).padStart(2, "0")).join("");
-      const prior = (await (formLink?.shared ? one("SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3", formLink.id, me?.id, body.client_key) : one(formLink ? "SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2" : "SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2", formLink?.id || user.id, body.client_key)))?.row;
+      const prior = (await (deviceSubmission ? one("SELECT to_jsonb(r) row FROM leave_requests r WHERE submission_source='DEVICE' AND employee_id=$1 AND client_key=$2", me?.id, body.client_key) : formLink?.shared ? one("SELECT to_jsonb(r) row FROM leave_requests r WHERE source_shared_form_link_id=$1 AND employee_id=$2 AND client_key=$3", formLink.id, me?.id, body.client_key) : one(formLink ? "SELECT to_jsonb(r) row FROM leave_requests r WHERE source_form_link_id=$1 AND client_key=$2" : "SELECT to_jsonb(r) row FROM leave_requests r WHERE created_by=$1 AND client_key=$2", formLink?.id || user.id, body.client_key)))?.row;
       if (prior) {
         assert(prior.payload_hash === hash, "Kunci pengiriman sudah dipakai untuk isi berbeda.", 409);
         return { id: prior.id, status: prior.status, duplicate: true };
       }
+      assert(eligible(me), "Status pegawai tidak memenuhi syarat pengajuan cuti.", 403);
+      await q("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", `portal.permit:${me.id}`);
       const planned = await plan(body.dates, type2.code), requestId = crypto.randomUUID(), now = stamp();
-      await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15)`, requestId, me.id, planned.approver.id, planned.dates[0], planned.dates.at(-1), planned.dates.length, reason, body.client_key, hash, user.id, now, formLink ? "FORM" : "PORTAL", formLink && !formLink.shared ? formLink.id : null, formLink?.shared ? formLink.id : null, type2.code);
+      const device = deviceSubmission ? { column: ",source_attendance_device_id", value: ",$16", args: [deviceSubmission.deviceId] } : { column: "", value: "", args: [] };
+      await q(`INSERT INTO leave_requests(id,employee_id,approver_employee_id,first_date,last_date,day_count,reason,client_key,payload_hash,created_by,created_at,updated_at,submission_source,source_form_link_id,source_shared_form_link_id,leave_type${device.column})
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12,$13,$14,$15${device.value})`, requestId, me.id, planned.approver.id, planned.dates[0], planned.dates.at(-1), planned.dates.length, reason, body.client_key, hash, user.id, now, deviceSubmission ? "DEVICE" : formLink ? "FORM" : "PORTAL", formLink && !formLink.shared ? formLink.id : null, formLink?.shared ? formLink.id : null, type2.code, ...device.args);
       for (const a of planned.allocations) await q("INSERT INTO leave_request_days(request_id,employee_id,work_date,balance_year,state,leave_type) VALUES($1,$2,$3,$4,'PENDING',$5)", requestId, me.id, a.date, a.balance_year, type2.code);
       await createSteps(requestId, 1, "APPROVAL", planned.approvers);
-      await audit(db, user, "LEAVE_SUBMITTED", "leave_requests", requestId, { days: planned.dates.length, leave_type: type2.code, approver_employee_id: planned.approver.id, conflict_days: planned.conflicts.length, submission_source: formLink ? "FORM" : "PORTAL", source_form_link_id: formLink && !formLink.shared ? formLink.id : null, source_shared_form_link_id: formLink?.shared ? formLink.id : null });
+      await audit(db, user, "LEAVE_SUBMITTED", "leave_requests", requestId, { days: planned.dates.length, leave_type: type2.code, approver_employee_id: planned.approver.id, conflict_days: planned.conflicts.length, submission_source: deviceSubmission ? "DEVICE" : formLink ? "FORM" : "PORTAL", source_attendance_device_id: deviceSubmission?.deviceId || null, employee_id: me.id, source_form_link_id: formLink && !formLink.shared ? formLink.id : null, source_shared_form_link_id: formLink?.shared ? formLink.id : null });
       return { id: requestId, status: "PENDING", conflicts: planned.conflicts };
     }
     const r = await request(id), dates = await requestDays(id);
@@ -414,13 +448,13 @@ var __specialLeave = (() => {
       if (status === "CANCELLED") await q("UPDATE leave_request_days SET state='RELEASED' WHERE request_id=$1", r.id);
       if (status === "CANCELLED") await q("UPDATE leave_approval_steps SET state='CANCELLED' WHERE request_id=$1 AND state IN ('PENDING','WAITING')", r.id);
       else {
-        const route = routeFor(byId.get(r.employee_id)), cycle = r.approval_cycle + 1;
+        const route = readyRouteFor(byId.get(r.employee_id)), cycle = r.approval_cycle + 1;
         await createSteps(r.id, cycle, "CANCELLATION", route);
         await q("UPDATE leave_requests SET approval_cycle=$1,approver_employee_id=$2 WHERE id=$3", cycle, route[0].id, r.id);
       }
       await q("UPDATE leave_requests SET cancellation_reason=$1 WHERE id=$2", note2, r.id);
       await setStatus(status, null);
-      await audit(db, user, "LEAVE_CANCELLATION_REQUESTED", "leave_requests", r.id, { status }, note2);
+      await audit(db, user, "LEAVE_CANCELLATION_REQUESTED", "leave_requests", r.id, { status, ...deviceSubmission ? { submission_source: "DEVICE", source_attendance_device_id: deviceSubmission.deviceId, employee_id: r.employee_id } : {} }, note2);
       return { id: r.id, status };
     }
     const history = await stepRows([r.id]), approval = progress(r, history);
@@ -441,7 +475,15 @@ var __specialLeave = (() => {
     assert(body.verified_work_dates === true, "Atasan wajib memverifikasi tanggal, ketentuan jenis cuti, atau pembatalan sebelum menyetujui.");
     assert(r.submission_source !== "FORM" || body.verified_identity === true, "Atasan wajib memverifikasi identitas pemohon dari formulir sebelum menyetujui.");
     assert(eligible(byId.get(r.employee_id)), "Status pegawai tidak lagi memenuhi syarat.", 409);
+    if (!cancellation) {
+      await q("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", `portal.permit:${r.employee_id}`);
+      const pendingPermit = await pendingPermitOn(r.employee_id, dates.map((d) => d.work_date));
+      assert(!pendingPermit, `Tanggal ${pendingPermit} memiliki pengajuan izin yang masih menunggu. Selesaikan izin terlebih dahulu atau tolak cuti ini.`, 409);
+      const izin = await izinOn(r.employee_id, dates.map((d) => d.work_date));
+      assert(!izin, `Tanggal ${izin} sudah tercatat izin di Absensi. Cabut dulu keterangan izinnya di Absensi, atau tolak cuti ini.`, 409);
+    }
     if (cancellation) assert(dates.every((d) => d.work_date >= day), "Cuti sudah berlangsung. Pembatalan memerlukan rekonsiliasi SDM.", 409);
+    assertReadyLeaveRoute(approval.steps.filter((s) => s.step_no >= approval.current.step_no).map((s) => ({ id: s.approver_employee_id })), activeApprovers, assert);
     const next = approval.steps.find((s) => s.step_no === approval.current.step_no + 1);
     if (next) {
       await decideStep("APPROVED", note);
@@ -10055,15 +10097,17 @@ async function visitsSheetRequest(client, identity, storage, b, env, authorize) 
 // --- Modul Absensi, dibangkitkan dari lib/attendance*.mjs (build-attendance-deploy.mjs) ---
 const __attendance = (() => {
   const randomUUID = __attendance_randomUUID;
-  const Buffer3 = __attendance_Buffer3;
+  const Buffer4 = __attendance_Buffer4;
   const randomBytes = __attendance_randomBytes;
   const createHash = __attendance_createHash;
   const Buffer = __attendance_Buffer;
   const createHash2 = __attendance_createHash2;
   const webcrypto = __attendance_webcrypto;
+  const Buffer3 = __attendance_Buffer3;
+  const createHash4 = __attendance_createHash4;
+  const randomUUID2 = __attendance_randomUUID2;
   const Buffer2 = __attendance_Buffer2;
   const createHash3 = __attendance_createHash3;
-  const randomUUID2 = __attendance_randomUUID2;
 // supabase/functions/_shared/portal/arrays.mjs
 async function asyncMap(items, fn) {
   const out = [];
@@ -10379,6 +10423,8 @@ var attendanceRules = Object.freeze({
   photoRetentionDays: 90,
   referenceRetentionDays: 90,
   correctionDays: 7,
+  permitPastDays: 7,
+  permitFutureDays: 31,
   signatureSkewMinutes: 10,
   registrationDays: 7,
   sessionMinutesMax: 30,
@@ -10564,7 +10610,15 @@ function buildRecap({ employees, events = [], corrections = [], notes = [], leav
 }
 
 // supabase/functions/_shared/portal/attendance-form.mjs
-var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit"]);
+
+// supabase/functions/_shared/portal/birthdays.mjs
+var birthdayRules = Object.freeze({
+  upcomingDays: 14
+});
+var birthdayModes = Object.freeze(["photo", "initials", "hidden"]);
+
+// supabase/functions/_shared/portal/attendance-form.mjs
+var attendanceFormActions = Object.freeze(["registration", "register", "session", "session-register", "context", "search", "person", "check-location", "submit", "permits", "request-permit", "leave-context", "leave-preview", "leave-submit", "leave-cancel", "notification-count", "notifications", "notifications-read", "push-subscribe", "push-unsubscribe", "birthdays", "birthday-photo"]);
 var attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -10576,21 +10630,60 @@ var attendanceFormLimits = Object.freeze({
     search: 800,
     person: 2e3,
     "check-location": 800,
-    submit: 800
+    submit: 800,
+    permits: 800,
+    "request-permit": 300,
+    "leave-context": 300,
+    "leave-preview": 120,
+    "leave-submit": 60,
+    "leave-cancel": 60,
+    "notification-count": 800,
+    notifications: 800,
+    "notifications-read": 800,
+    "push-subscribe": 120,
+    "push-unsubscribe": 120,
+    birthdays: 800,
+    "birthday-photo": 2e3
   },
   device: {
     context: 120,
     search: 120,
     person: 300,
     "check-location": 120,
-    submit: 60
+    submit: 60,
+    permits: 120,
+    "request-permit": 30,
+    "leave-context": 60,
+    "leave-preview": 60,
+    "leave-submit": 15,
+    "leave-cancel": 15,
+    "notification-count": 120,
+    notifications: 90,
+    "notifications-read": 120,
+    "push-subscribe": 12,
+    "push-unsubscribe": 12,
+    birthdays: 60,
+    "birthday-photo": 120
   },
   sharedDevice: {
     context: 300,
     search: 300,
     person: 900,
     "check-location": 300,
-    submit: 150
+    submit: 150,
+    permits: 120,
+    "request-permit": 30,
+    "leave-context": 60,
+    "leave-preview": 60,
+    "leave-submit": 15,
+    "leave-cancel": 15,
+    "notification-count": 120,
+    notifications: 90,
+    "notifications-read": 120,
+    "push-subscribe": 12,
+    "push-unsubscribe": 12,
+    birthdays: 60,
+    "birthday-photo": 120
   }
 });
 var peopleSql = `SELECT e.id,e.full_name,e.is_active,ep.supervisor_employee_id,p.org_unit_id,p.name position_name,p.is_active position_active,u.name unit_name
@@ -10645,6 +10738,10 @@ async function deviceView(db, d) {
       name: owner.unit_name
     } : null
   };
+}
+async function activeLeaveOn(db, employeeId, day) {
+  if (typeof db.query !== "function" && !await one(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='leave_request_days'")) return false;
+  return Boolean(await one(db, "SELECT request_id FROM leave_request_days WHERE employee_id=? AND work_date=? AND state IN ('PENDING','APPROVED') LIMIT 1", employeeId, day));
 }
 async function checkoutLimits(db, { lock = false, employeeId = null } = {}) {
   const anywhere = new Set((await outsideOfficePolicy(db, lock)).employee_ids);
@@ -10878,7 +10975,7 @@ async function photoOf(db, user, deps, event, scope, kind) {
   return {
     event_id: event.id,
     mime_type: "image/jpeg",
-    data: Buffer3.from(data).toString("base64")
+    data: Buffer4.from(data).toString("base64")
   };
 }
 function tokenPair() {
@@ -11130,6 +11227,7 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
       self: Boolean(user.employee_id && scope.byId.has(user.employee_id)),
       employee_id: user.employee_id || null,
       subordinates: scope.subordinates.size,
+      permit_approvals: Boolean(user.employee_id && scope.byId.get(user.employee_id)?.is_active && scope.direct.size > 0),
       schedule,
       shift_references: shiftReferences,
       readable: scope.readable.size,
@@ -11361,6 +11459,57 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
       };
     });
   }
+  if (p[1] === "permits" && p.length === 2 && method === "GET") {
+    const scope = await scopeOf(db, user, deps);
+    const ids = scope.byId.get(user.employee_id)?.is_active ? [...scope.direct].filter((id) => scope.byId.get(id)?.is_active) : [];
+    if (!ids.length) return {
+      items: []
+    };
+    const placeholders = ids.map(() => "?").join(",");
+    const rows = await all(db, `SELECT id,employee_id,work_date,reason,row_version FROM attendance_permit_requests WHERE status='PENDING' AND employee_id IN (${placeholders}) ORDER BY created_at,id`, ...ids);
+    return {
+      items: rows.map((row) => ({
+        ...row,
+        employee: view(scope.byId.get(row.employee_id))
+      }))
+    };
+  }
+  if (p[1] === "permits" && p.length === 4 && p[3] === "decision" && method === "POST") {
+    assert(["APPROVED", "REJECTED"].includes(b.status), "Pilih Setujui atau Tolak.");
+    return await tx(db, async () => {
+      const row = await one(db, "SELECT * FROM attendance_permit_requests WHERE id=?", p[2]);
+      const person = row && (await directory(db, row.employee_id))[0];
+      assert(person?.is_active && !person.ambiguous && user.employee_id && (await directory(db, user.employee_id))[0]?.is_active && person.id !== user.employee_id && person.supervisor_employee_id === user.employee_id, "Pengajuan tidak tersedia untuk akun ini.", 403);
+      assert(row.status === "PENDING", "Pengajuan ini sudah diputuskan.", 409);
+      let noteId = null;
+      if (b.status === "APPROVED") {
+        assert(!await one(db, "SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL", person.id, row.work_date), "Tanggal ini sudah memiliki keterangan absensi.", 409);
+        assert(!await activeLeaveOn(db, person.id, row.work_date), "Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak izin ini, atau tolak/batalkan cutinya lebih dulu.", 409);
+        noteId = (await insert(db, "attendance_day_notes", {
+          employee_id: person.id,
+          work_date: row.work_date,
+          kind: "IZIN",
+          note: row.reason,
+          created_by: user.id
+        })).id;
+      }
+      await update(db, "attendance_permit_requests", row.id, b.row_version, {
+        status: b.status,
+        decided_by: user.id,
+        decided_at: now(),
+        day_note_id: noteId
+      });
+      await audit2(db, user, b.status, "attendance_permit_requests", row.id, {
+        employee_id: person.id,
+        work_date: row.work_date,
+        day_note_id: noteId
+      });
+      return {
+        id: row.id,
+        status: b.status
+      };
+    });
+  }
   if (p[1] === "notes" && p.length === 2 && method === "POST") {
     await targetAccess(db, user, deps, b.employee_id);
     const day = workDate(b.work_date);
@@ -11368,7 +11517,9 @@ async function attendanceRoutes({ db, user, p, method, body: b = {}, url }, deps
     assert(["IZIN", "SAKIT", "DINAS_LUAR"].includes(b.kind), "Pilih Izin, Sakit, atau Dinas luar.");
     const note = typeof b.note === "string" ? b.note.trim().slice(0, 500) : "";
     return await tx(db, async () => {
+      if (typeof db.query === "function") await one(db, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", `portal.permit:${b.employee_id}`);
       assert(!await one(db, "SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL", b.employee_id, day), "Tanggal ini sudah punya keterangan. Cabut dulu bila ingin mengganti.", 409);
+      assert(b.kind !== "IZIN" || !await activeLeaveOn(db, b.employee_id, day), "Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak atau batalkan cutinya dulu bila ingin mencatat izin.", 409);
       const row = await insert(db, "attendance_day_notes", {
         employee_id: b.employee_id,
         work_date: day,
@@ -15914,6 +16065,295 @@ async function ojekRoutes({db,user,p,method,body,url}) {
 return {isOjekBookingOperation,isOjekBookingWrite,publicOjekBooking,takeOjekBookingSlot,ojekRoutes};
 })();
 // END Ojek Listrik
+// BEGIN Ulang Tahun (build-birthdays-deploy.mjs)
+const __birthdays = (() => {
+const Buffer2 = __birthday_Buffer2;
+const createHash2 = __birthday_createHash2;
+const randomUUID = __birthday_randomUUID;
+const Buffer = __birthday_Buffer;
+const createHash = __birthday_createHash;
+const webcrypto = __birthday_webcrypto;
+// supabase/functions/_shared/portal/arrays.mjs
+async function asyncMap(items, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i++) out.push(await fn(items[i], i, items));
+  return out;
+}
+
+// supabase/functions/_shared/portal/birthdays.mjs
+
+// supabase/functions/_shared/portal/db.mjs
+var AppError = class extends Error {
+  constructor(status, message, details) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+};
+var assert = (condition, message, status = 422) => {
+  if (!condition) throw new AppError(status, message);
+};
+function postgresQuery(sql) {
+  let quoted = false, index = 0, out = "";
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i];
+    if (c === "'") {
+      out += c;
+      if (quoted && sql[i + 1] === "'") {
+        out += sql[++i];
+        continue;
+      }
+      quoted = !quoted;
+      continue;
+    }
+    out += c === "?" && !quoted ? `$${++index}` : c;
+  }
+  return out.replace(/\b([a-z_]\w*)\.rowid\b/gi, "$1.id");
+}
+var all = (db, sql, ...args) => db.query(postgresQuery(sql), args.map((v) => v ?? null));
+var one = async (db, sql, ...args) => (await all(db, sql, ...args))[0];
+var run = async (db, sql, ...args) => {
+  const rows = await db.query(postgresQuery(sql), args.map((v) => v ?? null));
+  return { changes: rows.count ?? rows.affectedRows ?? 0 };
+};
+function enumValue(v, choices, label = "Status") {
+  assert(choices.includes(v), `${label} tidak valid.`);
+  return v;
+}
+
+// supabase/functions/_shared/portal/attendance-rules.mjs
+var attendanceRules = Object.freeze({
+  sessionHours: 16,
+  checkoutHours: 9,
+  nightCheckInFromHour: 18,
+  radiusDefault: 100,
+  radiusMin: 20,
+  radiusMax: 1e3,
+  accuracyLimit: 100,
+  jumpKmh: 120,
+  jumpMinMeters: 1e3,
+  jumpWindowHours: 12,
+  photoMaxBytes: 300 * 1024,
+  photoMaxAgeMinutes: 5,
+  locationMaxAgeMinutes: 2,
+  photoRetentionDays: 90,
+  referenceRetentionDays: 90,
+  correctionDays: 7,
+  permitPastDays: 7,
+  permitFutureDays: 31,
+  signatureSkewMinutes: 10,
+  registrationDays: 7,
+  sessionMinutesMax: 30,
+  recapMaxDays: 62,
+  reviewDays: 31
+});
+var attendanceFlags = Object.freeze({
+  DI_LUAR_TITIK: "Di luar titik",
+  GPS_KURANG_AKURAT: "GPS kurang akurat",
+  LOKASI_MELOMPAT: "Lokasi melompat",
+  HP_PRIBADI_RAMAI: "Banyak pegawai di satu HP pribadi",
+  TANPA_FOTO_ACUAN: "Belum ada foto acuan",
+  TANPA_MASUK: "Tanpa absen masuk",
+  TANPA_PULANG: "Tanpa absen pulang",
+  SAAT_CUTI: "Absen saat cuti",
+  TITIK_BELUM_ADA: "Titik absen belum diatur"
+});
+var outsideReasons = Object.freeze({
+  DINAS_LUAR: "Dinas luar",
+  TUGAS_LAPANGAN: "Tugas lapangan",
+  LAINNYA: "Lainnya",
+  IZIN_LUAR_AREA: "Izin absen di luar area kantor"
+});
+var dayNoteKinds = Object.freeze({
+  IZIN: "Izin",
+  SAKIT: "Sakit",
+  DINAS_LUAR: "Dinas luar"
+});
+var dayStatuses = Object.freeze({
+  HADIR: "Hadir",
+  BELUM_PULANG: "Masuk, belum pulang",
+  TANPA_PULANG: "Hadir, tanpa absen pulang",
+  TANPA_MASUK: "Pulang tanpa absen masuk",
+  CUTI: "Cuti",
+  IZIN: "Izin",
+  SAKIT: "Sakit",
+  DINAS_LUAR: "Dinas luar",
+  TIDAK_ADA_CATATAN: "Tidak ada catatan"
+});
+var presentStatuses = Object.freeze(["HADIR", "BELUM_PULANG", "TANPA_PULANG", "TANPA_MASUK"]);
+var DAY = 864e5;
+var witaDate = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 10);
+var shiftDay = (day, days) => new Date(Date.parse(day + "T00:00:00Z") + days * DAY).toISOString().slice(0, 10);
+
+// supabase/functions/_shared/portal/birthdays.mjs
+var birthdayRules = Object.freeze({
+  upcomingDays: 14
+});
+var birthdayModes = Object.freeze(["photo", "initials", "hidden"]);
+var birthdaySettingsKey = "birthday_greetings";
+var validMonthDay = (month, day) => {
+  const probe = new Date(Date.UTC(2e3, month - 1, day));
+  return month >= 1 && month <= 12 && day >= 1 && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+};
+var key = (month, day) => `${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+function birthMonthDay(nationalId, birthDate) {
+  const id = String(nationalId ?? "");
+  if (/^\d{16}$/.test(id)) {
+    const written = Number(id.slice(6, 8)), day = written > 40 ? written - 40 : written, month = Number(id.slice(8, 10));
+    if (validMonthDay(month, day)) return key(month, day);
+  }
+  const fallback = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(birthDate ?? ""));
+  return fallback && validMonthDay(Number(fallback[1]), Number(fallback[2])) ? `${fallback[1]}-${fallback[2]}` : null;
+}
+var leapYear = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+function celebratedOn(monthDay, day) {
+  return monthDay === "02-29" && !leapYear(Number(day.slice(0, 4))) ? day.slice(5) === "02-28" : day.slice(5) === monthDay;
+}
+async function birthdayPeople(db, today) {
+  const rows = await all(db, `SELECT e.id,e.full_name,d.national_id,d.birth_date,p.name position_name
+  FROM employees e JOIN employee_personal_details d ON d.employee_id=e.id
+  LEFT JOIN employee_placements ep ON ep.employee_id=e.id AND ep.is_primary=1 AND ep.valid_from<=? AND (ep.valid_to IS NULL OR ep.valid_to>=?)
+  LEFT JOIN positions p ON p.id=ep.position_id
+  WHERE e.is_active=1 ORDER BY e.full_name,e.id,p.name`, today, today);
+  const people = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const monthDay = birthMonthDay(r.national_id, r.birth_date);
+    if (monthDay && !people.has(r.id)) people.set(r.id, {
+      id: r.id,
+      name: r.full_name,
+      position: r.position_name || "",
+      monthDay
+    });
+  }
+  return [...people.values()];
+}
+async function birthdaySettings(db) {
+  const raw = (await one(db, "SELECT value FROM app_settings WHERE key=?", birthdaySettingsKey))?.value;
+  return {
+    people: raw && JSON.parse(raw).people || {}
+  };
+}
+var choiceOf = (settings, id) => {
+  const saved = settings.people[id] || {};
+  return {
+    mode: birthdayModes.includes(saved.mode) ? saved.mode : "photo",
+    shuffle: Number.isSafeInteger(saved.shuffle) ? saved.shuffle : 0
+  };
+};
+async function pickPhoto(db, settings, id, today) {
+  const events = await all(db, `SELECT e.id,e.photo_storage_key,e.photo_size FROM attendance_events e
+  WHERE e.employee_id=? AND e.photo_storage_key IS NOT NULL AND e.recorded_at<?
+  AND NOT EXISTS (SELECT 1 FROM attendance_corrections c WHERE c.void_event_id=e.id AND c.revoked_at IS NULL)`, id, new Date(Date.parse(`${today}T00:00:00+08:00`)).toISOString());
+  const { shuffle } = choiceOf(settings, id);
+  let chosen = null;
+  for (const event of events) {
+    const rank = createHash2("sha256").update(`${today}\0${shuffle}\0${event.id}`).digest("hex");
+    if (!chosen || rank < chosen.rank) chosen = {
+      rank,
+      key: event.photo_storage_key,
+      size: Number(event.photo_size)
+    };
+  }
+  return chosen;
+}
+async function todayView(db, settings, person, today) {
+  const photo = choiceOf(settings, person.id).mode === "photo" ? await pickPhoto(db, settings, person.id, today) : null;
+  return {
+    id: person.id,
+    name: person.name,
+    position: person.position,
+    photo: photo ? photo.rank.slice(0, 16) : null
+  };
+}
+async function birthdaysToday(db, nowMs = Date.now()) {
+  const today = witaDate(nowMs), settings = await birthdaySettings(db);
+  const people = (await birthdayPeople(db, today)).filter((p) => celebratedOn(p.monthDay, today) && choiceOf(settings, p.id).mode !== "hidden");
+  return {
+    date: today,
+    today: await asyncMap(people, async (p) => await todayView(db, settings, p, today))
+  };
+}
+async function birthdayPhoto(db, employeeId, nowMs = Date.now()) {
+  const today = witaDate(nowMs), settings = await birthdaySettings(db);
+  const person = (await birthdayPeople(db, today)).find((p) => p.id === employeeId && celebratedOn(p.monthDay, today));
+  const photo = person && choiceOf(settings, person.id).mode === "photo" ? await pickPhoto(db, settings, person.id, today) : null;
+  assert(photo, "Foto ulang tahun tidak tersedia.", 404);
+  return photo;
+}
+function photoResponse(photo, data) {
+  assert(data && data.length === photo.size, "Foto belum dapat dibaca. Coba lagi.", 503);
+  return {
+    mime_type: "image/jpeg",
+    data: Buffer2.from(data).toString("base64")
+  };
+}
+async function birthdayRoutes({ db, user, p, method: m, body: b }, deps, nowMs = Date.now()) {
+  if (p[0] !== "birthdays") return;
+  const { announcementsManager, audit, readPhoto } = deps, id = p[1];
+  if (m === "GET" && !id) {
+    const today = witaDate(nowMs), settings = await birthdaySettings(db), manager = await announcementsManager(db, user);
+    const list = await birthdaysToday(db, nowMs), people = await birthdayPeople(db, today), upcoming = [], hidden = [];
+    for (let offset = 0; offset <= birthdayRules.upcomingDays; offset++) {
+      const day = shiftDay(today, offset);
+      for (const person of people) if (celebratedOn(person.monthDay, day)) {
+        const item = {
+          id: person.id,
+          name: person.name,
+          position: person.position,
+          date: day
+        };
+        if (choiceOf(settings, person.id).mode === "hidden") hidden.push(item);
+        else if (offset > 0) upcoming.push(item);
+      }
+    }
+    if (!manager) return {
+      ...list,
+      can_manage: false,
+      upcoming
+    };
+    return {
+      ...list,
+      today: list.today.map((person) => ({
+        ...person,
+        mode: choiceOf(settings, person.id).mode
+      })),
+      can_manage: true,
+      upcoming,
+      hidden
+    };
+  }
+  if (m === "GET" && p[2] === "photo" && p.length === 3) {
+    const photo = await birthdayPhoto(db, id, nowMs);
+    return photoResponse(photo, await readPhoto(photo.key));
+  }
+  if (m === "PATCH" && id && p.length === 2) {
+    assert(await announcementsManager(db, user), "Hanya Admin atau SDM yang dapat mengatur ucapan ulang tahun.", 403);
+    assert(await one(db, "SELECT id FROM employees WHERE id=?", id), "Pegawai tidak ditemukan.", 404);
+    const settings = await birthdaySettings(db), before = choiceOf(settings, id);
+    const mode = b.mode === void 0 ? before.mode : enumValue(b.mode, birthdayModes, "Tampilan ucapan");
+    const next = {
+      mode,
+      shuffle: before.shuffle + (b.shuffle === true ? 1 : 0)
+    };
+    settings.people[id] = next;
+    await run(db, "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", birthdaySettingsKey, JSON.stringify(settings));
+    await audit(db, user, "BIRTHDAY_GREETING", "employees", id, {
+      mode: next.mode,
+      photo_changed: next.shuffle !== before.shuffle
+    });
+    return {
+      ok: true
+    };
+  }
+}
+return { birthdayRoutes };
+})();
+// AppError snapshot supaya status 403/404/422 tidak berubah menjadi 503.
+function adoptBirthdayError(error) {
+  if (!(error instanceof AppError) && error instanceof Error && Number.isInteger(error.status) && error.status >= 400 && error.status < 600) throw new AppError(error.status, error.message, error.details);
+  throw error;
+}
+// END Ulang Tahun
 async function routeOperation({ db, user, path, method, body = {}, query = "" }) {
   assert(typeof path === "string" && /^[a-z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(path) && path.length <= 512, "Alamat API tidak valid.", 404);
   assert(["GET", "POST", "PATCH", "DELETE"].includes(method), "Metode tidak diizinkan.", 405);
@@ -15922,6 +16362,11 @@ async function routeOperation({ db, user, path, method, body = {}, query = "" })
   if (path === "portal/me" && method === "GET") return { user: safeUser(user), name: user.employee_id ? (await get(db, "employees", user.employee_id)).full_name : user.username, permissions: [...new Set((await grants(db, user)).filter((g) => !g.code.startsWith("ojek.") || g.scope_kind === "ALL" || (g.code === "ojek.driver.use" && g.scope_kind === "SELF")).map((g) => g.code))], announcements_manage: await announcementsManager(db, user), purchasing_pending: await purchasingPendingCount(db, user), demo: false };
   assert(!user.must_change_password, "Anda wajib mengganti password sementara terlebih dahulu.", 428);
   await guardLeaveRoleChanges({ db, user, p, method, body }, assert);
+  if (p[0] === "birthdays") {
+    const result = await __birthdays.birthdayRoutes({ db, user, p, method, body }, { announcementsManager, audit, readPhoto: (key) => db.storage.get(key) }).catch(adoptBirthdayError);
+    assert(result !== undefined, "Alamat API tidak ditemukan.", 404);
+    return result;
+  }
   if (p[0] === "ojek") return __ojek.ojekRoutes({ db, user, p, method, body, url });
   if (p[0] === "leaves") return leaveRoutes({ db, user, p, method, body, url }, { assert, can, has, audit, today });
   if (p[0] === "visits") return __visits.visitRoutes({ db, user, p, method, body, url }, { has, audit }).catch(adoptVisitError);

@@ -3,11 +3,12 @@ import {asyncMap,asyncFilter,asyncSome,asyncEvery,asyncFind,asyncForEach,asyncRe
 import {loadFixedSchedules, arrivalTiming, nightShiftPositions} from './attendance-schedule.mjs';
 import {Buffer} from 'node:buffer';
 import {createHash, randomUUID} from 'node:crypto';
-import {all, one, run, insert, update, audit, assert, now, AppError} from './db.mjs';
+import {all, one, run, insert, update, audit, assert, date, now, AppError} from './db.mjs';
 import {digest} from './auth.mjs';
+import {birthdaysToday, birthdayPhoto, photoResponse} from './birthdays.mjs';
 import {attendanceRules, witaDate, shiftDay, matchPoint, jumped, signatureMessage, cleanPublicKey, keyThumbprint, importPublicKey, verifySignature, checkoutHoursFor, withinCheckout, effectiveAttendance} from './attendance-rules.mjs';
-export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit']);
-const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit']);
+export const attendanceFormActions = Object.freeze(['registration', 'register', 'session', 'session-register', 'context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'leave-cancel', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
+const signedActions = new Set(['context', 'search', 'person', 'check-location', 'submit', 'permits', 'request-permit', 'leave-context', 'leave-preview', 'leave-submit', 'leave-cancel', 'notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe', 'birthdays', 'birthday-photo']);
 export const attendanceFormLimits = Object.freeze({
   windowMinutes: 10,
   ip: {
@@ -19,21 +20,60 @@ export const attendanceFormLimits = Object.freeze({
     search: 800,
     person: 2000,
     'check-location': 800,
-    submit: 800
+    submit: 800,
+    permits: 800,
+    'request-permit': 300,
+    'leave-context': 300,
+    'leave-preview': 120,
+    'leave-submit': 60,
+    'leave-cancel': 60,
+    'notification-count': 800,
+    notifications: 800,
+    'notifications-read': 800,
+    'push-subscribe': 120,
+    'push-unsubscribe': 120,
+    birthdays: 800,
+    'birthday-photo': 2000
   },
   device: {
     context: 120,
     search: 120,
     person: 300,
     'check-location': 120,
-    submit: 60
+    submit: 60,
+    permits: 120,
+    'request-permit': 30,
+    'leave-context': 60,
+    'leave-preview': 60,
+    'leave-submit': 15,
+    'leave-cancel': 15,
+    'notification-count': 120,
+    notifications: 90,
+    'notifications-read': 120,
+    'push-subscribe': 12,
+    'push-unsubscribe': 12,
+    birthdays: 60,
+    'birthday-photo': 120
   },
   sharedDevice: {
     context: 300,
     search: 300,
     person: 900,
     'check-location': 300,
-    submit: 150
+    submit: 150,
+    permits: 120,
+    'request-permit': 30,
+    'leave-context': 60,
+    'leave-preview': 60,
+    'leave-submit': 15,
+    'leave-cancel': 15,
+    'notification-count': 120,
+    notifications: 90,
+    'notifications-read': 120,
+    'push-subscribe': 12,
+    'push-unsubscribe': 12,
+    birthdays: 60,
+    'birthday-photo': 120
   }
 });
 export const invalidRegistration = 'Tautan pendaftaran tidak aktif atau sudah dipakai. Minta tautan baru kepada SDM atau koordinator.';
@@ -301,7 +341,7 @@ export function parseSignedRequest(body) {
   };
 }
 export async function signingDevice(db, deviceId) {
-  return await one(db, 'SELECT id,kind,status,public_key FROM attendance_devices WHERE id=?', deviceId) || null;
+  return await one(db, 'SELECT id,kind,status,owner_employee_id,public_key FROM attendance_devices WHERE id=?', deviceId) || null;
 }
 export async function verifySignedRequest(action, auth, device, nowMs = Date.now()) {
   assert(device && device.public_key, unknownDevice, 401);
@@ -324,6 +364,63 @@ async function activeDevice(db, deviceId) {
   return {
     device: d,
     owner
+  };
+}
+function permitRange(nowMs = Date.now()) {
+  const day = witaDate(nowMs);
+  return {
+    earliest_date: shiftDay(day, -attendanceRules.permitPastDays),
+    latest_date: shiftDay(day, attendanceRules.permitFutureDays)
+  };
+}
+export async function activeLeaveOn(db, employeeId, day) {
+  if (typeof db.query !== 'function' && !await one(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='leave_request_days'")) return false;
+  return Boolean(await one(db, "SELECT request_id FROM leave_request_days WHERE employee_id=? AND work_date=? AND state IN ('PENDING','APPROVED') LIMIT 1", employeeId, day));
+}
+async function ownerPermits(db, deviceId) {
+  const {owner} = await activeDevice(db, deviceId);
+  return {
+    ...permitRange(),
+    items: await all(db, 'SELECT r.id,r.work_date,r.reason,r.status,n.revoked_at FROM attendance_permit_requests r LEFT JOIN attendance_day_notes n ON n.id=r.day_note_id WHERE r.employee_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT 30', owner.id)
+  };
+}
+async function requestPermit(db, deviceId, payload, requestId) {
+  const {owner} = await activeDevice(db, deviceId);
+  const day = date(payload.work_date), reason = typeof payload.reason === 'string' ? payload.reason.trim() : '';
+  assert(typeof payload.client_key === 'string' && uuid.test(payload.client_key) && reason.length > 0 && reason.length <= 500, 'Isi tanggal dan alasan izin (maksimal 500 karakter).');
+  const prior = await one(db, 'SELECT id,work_date,reason,status FROM attendance_permit_requests WHERE device_id=? AND client_key=?', deviceId, payload.client_key);
+  if (prior) {
+    assert(prior.work_date === day && prior.reason === reason, 'Isi kiriman ulang berbeda.', 409);
+    return {
+      id: prior.id,
+      status: prior.status
+    };
+  }
+  const {earliest_date, latest_date} = permitRange();
+  assert(day <= latest_date, `Izin paling jauh ${attendanceRules.permitFutureDays} hari ke depan.`);
+  assert(day >= earliest_date, `Izin paling lambat diajukan ${attendanceRules.permitPastDays} hari sesudah tanggalnya. Untuk tanggal yang lebih lama, minta atasan langsung mencatatnya di portal.`);
+  assert(!owner.ambiguous && owner.supervisor_employee_id && owner.supervisor_employee_id !== owner.id && await one(db, "SELECT u.id FROM users u JOIN employees e ON e.id=u.employee_id WHERE u.employee_id=? AND u.status='ACTIVE' AND e.is_active=1 LIMIT 1", owner.supervisor_employee_id), 'Atasan langsung belum tersedia di portal. Hubungi SDM untuk memeriksa penempatan dan akun atasan.', 409);
+  assert(!await one(db, "SELECT id FROM attendance_permit_requests WHERE employee_id=? AND work_date=? AND status='PENDING'", owner.id, day), 'Pengajuan tanggal ini sedang menunggu persetujuan.', 409);
+  assert(!await one(db, 'SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL', owner.id, day), 'Tanggal ini sudah memiliki keterangan absensi.', 409);
+  assert(!await activeLeaveOn(db, owner.id, day), 'Tanggal ini sudah punya pengajuan cuti. Lihat statusnya di menu Cuti.', 409);
+  const row = await insert(db, 'attendance_permit_requests', {
+    employee_id: owner.id,
+    device_id: deviceId,
+    client_key: payload.client_key,
+    work_date: day,
+    reason,
+    status: 'PENDING'
+  });
+  await audit(db, {
+    request_id: requestId
+  }, 'SUBMIT', 'attendance_permit_requests', row.id, {
+    employee_id: owner.id,
+    device_id: deviceId,
+    work_date: day
+  });
+  return {
+    id: row.id,
+    status: row.status
   };
 }
 export async function admitDeviceAction(db, action, deviceId) {
@@ -671,7 +768,7 @@ export async function recordSubmission(db, deviceId, input, stored, nowMs = Date
   await run(db, 'UPDATE attendance_devices SET last_seen_at=? WHERE id=?', recordedAt, d.id);
   return await receiptOf(db, row);
 }
-export async function attendanceFormRequest({action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId}) {
+export async function attendanceFormRequest({action, body, clientIp, runTx, photos, nowMs = Date.now(), requestId, deviceLeave, notifications}) {
   assert(attendanceFormActions.includes(action), 'Alamat tidak ditemukan.', 404);
   assert(await runTx(async db => await takeAttendanceIpSlot(db, action, clientIp)), 'Terlalu banyak permintaan. Coba lagi beberapa menit kemudian.', 429);
   if (action === 'registration') return await runTx(async db => await registrationPreview(db, body));
@@ -695,10 +792,48 @@ export async function attendanceFormRequest({action, body, clientIp, runTx, phot
   const auth = parseSignedRequest(body), device = await runTx(async db => await signingDevice(db, auth.deviceId));
   await verifySignedRequest(action, auth, device, nowMs);
   assert((await runTx(async db => await admitDeviceAction(db, action, auth.deviceId))).allowed, 'Terlalu banyak permintaan dari HP ini. Coba lagi beberapa menit kemudian.', 429);
-  if (action === 'context') return await runTx(async db => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
+  if (action === 'context') {
+    const context = await runTx(async db => await deviceContext(db, auth.deviceId, nowMs, auth.payload.people_format));
+    if (notifications && auth.payload.notification_count === true && context.device.status === 'ACTIVE' && context.device.kind === 'PERSONAL') {
+      try {
+        context.unread = (await runTx(db => notifications(db, 'notification-count', {}, auth.deviceId))).unread;
+      } catch {}
+    }
+    return context;
+  }
+  if (['notification-count', 'notifications', 'notifications-read', 'push-subscribe', 'push-unsubscribe'].includes(action)) {
+    assert(typeof notifications === 'function', 'Notifikasi belum tersedia pada layanan ini.', 503);
+    return await runTx(db => notifications(db, action, auth.payload, auth.deviceId));
+  }
+  if (action === 'permits') return await runTx(async db => await ownerPermits(db, auth.deviceId));
+  if (action === 'request-permit') return await runTx(async db => await requestPermit(db, auth.deviceId, auth.payload, requestId), {
+    lock: `portal.permit:${device.owner_employee_id}`
+  });
+  if (['leave-context', 'leave-preview', 'leave-submit', 'leave-cancel'].includes(action)) {
+    assert(typeof deviceLeave === 'function', 'Fitur cuti tersedia pada layanan cloud. Hubungi SDM bila diperlukan.', 503);
+    return await runTx(async db => {
+      const {device: current, owner} = await activeDevice(db, auth.deviceId);
+      return deviceLeave(db, action, auth.payload, {
+        deviceId: current.id,
+        employeeId: owner.id,
+        requestId
+      });
+    });
+  }
   if (action === 'search') return await runTx(async db => await searchPeople(db, auth.deviceId, auth.payload.query));
   if (action === 'person') return await runTx(async db => await personStatus(db, auth.deviceId, auth.payload.employee_id, nowMs));
   if (action === 'check-location') return await runTx(async db => await checkCaptureLocation(db, auth.deviceId, auth.payload, nowMs));
+  if (action === 'birthdays') return await runTx(async db => {
+    await activeDevice(db, auth.deviceId);
+    return await birthdaysToday(db, nowMs);
+  });
+  if (action === 'birthday-photo') {
+    const photo = await runTx(async db => {
+      await activeDevice(db, auth.deviceId);
+      return await birthdayPhoto(db, auth.payload.employee_id, nowMs);
+    });
+    return photoResponse(photo, await photos.get(photo.key));
+  }
   const input = checkSubmission(auth.payload);
   const pre = await runTx(async db => await prepareSubmission(db, auth.deviceId, input, nowMs));
   if (pre.duplicate) return pre.receipt;

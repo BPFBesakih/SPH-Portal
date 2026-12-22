@@ -4,6 +4,7 @@ import {randomUUID,webcrypto} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createLeaveFixture} from './helpers/leave-fixture.mjs';
 import {LEAVE_TYPES,leaveRange} from '../public/leave-policy.js';
+import {today} from '../supabase/functions/_shared/portal/db.mjs';
 let f;
 test.before(async()=>{f=await createLeaveFixture();});
 test.beforeEach(async()=>{await f.reset();});
@@ -62,7 +63,7 @@ test('annual legacy payloads still reserve, consume and refund once; annual/spec
 
 test('personal and shared forms preserve special types, zero-balance access, idempotency and privacy',async()=>{
  for(const shared of [true,false]){
-  await f.reset();const token=await f.link(shared),payload={token,...body('MARRIAGE'),...(shared?{employee_id:'employee-employee'}:{})};
+  await f.reset();const token=await f.link(shared),payload={token,...body('MARRIAGE',[today()]),...(shared?{employee_id:'employee-employee'}:{})};
   const context=await f.form('context',{token});if(shared){assert(context.shared);assert(!JSON.stringify(context).includes('available_days'));}else assert.equal(context.available_days,0);
   assert.equal((await f.form('preview',payload)).day_count,1);
   const receipt=await f.form('submit',payload);assert((await f.form('submit',payload)).duplicate);assert.equal((await f.row(receipt.reference)).leave_type,'MARRIAGE');

@@ -6,7 +6,7 @@ import {randomBytes} from 'node:crypto';
 import {all, one, run, insert, update, tx, audit as localAudit, assert, date, instant, now, today} from './db.mjs';
 import {digest, has as localHas, can as localCan} from './auth.mjs';
 import {attendanceRules, witaDate, shiftDay, parseFlags, buildRecap, dayStatus} from './attendance-rules.mjs';
-import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey, checkoutLimits} from './attendance-form.mjs';
+import {deviceView, unitTree, outsideOfficePolicy, outsideOfficePolicyKey, checkoutLimits, activeLeaveOn} from './attendance-form.mjs';
 const localDeps = {
   has: localHas,
   can: localCan,
@@ -453,6 +453,7 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       self: Boolean(user.employee_id && scope.byId.has(user.employee_id)),
       employee_id: user.employee_id || null,
       subordinates: scope.subordinates.size,
+      permit_approvals: Boolean(user.employee_id && scope.byId.get(user.employee_id)?.is_active && scope.direct.size > 0),
       schedule,
       shift_references: shiftReferences,
       readable: scope.readable.size,
@@ -684,6 +685,57 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
       };
     });
   }
+  if (p[1] === 'permits' && p.length === 2 && method === 'GET') {
+    const scope = await scopeOf(db, user, deps);
+    const ids = scope.byId.get(user.employee_id)?.is_active ? [...scope.direct].filter(id => scope.byId.get(id)?.is_active) : [];
+    if (!ids.length) return {
+      items: []
+    };
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = await all(db, `SELECT id,employee_id,work_date,reason,row_version FROM attendance_permit_requests WHERE status='PENDING' AND employee_id IN (${placeholders}) ORDER BY created_at,id`, ...ids);
+    return {
+      items: rows.map(row => ({
+        ...row,
+        employee: view(scope.byId.get(row.employee_id))
+      }))
+    };
+  }
+  if (p[1] === 'permits' && p.length === 4 && p[3] === 'decision' && method === 'POST') {
+    assert(['APPROVED', 'REJECTED'].includes(b.status), 'Pilih Setujui atau Tolak.');
+    return await tx(db, async () => {
+      const row = await one(db, 'SELECT * FROM attendance_permit_requests WHERE id=?', p[2]);
+      const person = row && (await directory(db, row.employee_id))[0];
+      assert(person?.is_active && !person.ambiguous && user.employee_id && (await directory(db, user.employee_id))[0]?.is_active && person.id !== user.employee_id && person.supervisor_employee_id === user.employee_id, 'Pengajuan tidak tersedia untuk akun ini.', 403);
+      assert(row.status === 'PENDING', 'Pengajuan ini sudah diputuskan.', 409);
+      let noteId = null;
+      if (b.status === 'APPROVED') {
+        assert(!await one(db, 'SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL', person.id, row.work_date), 'Tanggal ini sudah memiliki keterangan absensi.', 409);
+        assert(!await activeLeaveOn(db, person.id, row.work_date), 'Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak izin ini, atau tolak/batalkan cutinya lebih dulu.', 409);
+        noteId = (await insert(db, 'attendance_day_notes', {
+          employee_id: person.id,
+          work_date: row.work_date,
+          kind: 'IZIN',
+          note: row.reason,
+          created_by: user.id
+        })).id;
+      }
+      await update(db, 'attendance_permit_requests', row.id, b.row_version, {
+        status: b.status,
+        decided_by: user.id,
+        decided_at: now(),
+        day_note_id: noteId
+      });
+      await audit(db, user, b.status, 'attendance_permit_requests', row.id, {
+        employee_id: person.id,
+        work_date: row.work_date,
+        day_note_id: noteId
+      });
+      return {
+        id: row.id,
+        status: b.status
+      };
+    });
+  }
   if (p[1] === 'notes' && p.length === 2 && method === 'POST') {
     await targetAccess(db, user, deps, b.employee_id);
     const day = workDate(b.work_date);
@@ -691,7 +743,9 @@ export async function attendanceRoutes({db, user, p, method, body: b = {}, url},
     assert(['IZIN', 'SAKIT', 'DINAS_LUAR'].includes(b.kind), 'Pilih Izin, Sakit, atau Dinas luar.');
     const note = typeof b.note === 'string' ? b.note.trim().slice(0, 500) : '';
     return await tx(db, async () => {
+      if (typeof db.query === 'function') await one(db, 'SELECT pg_advisory_xact_lock(hashtextextended(?,0))', `portal.permit:${b.employee_id}`);
       assert(!await one(db, 'SELECT id FROM attendance_day_notes WHERE employee_id=? AND work_date=? AND revoked_at IS NULL', b.employee_id, day), 'Tanggal ini sudah punya keterangan. Cabut dulu bila ingin mengganti.', 409);
+      assert(b.kind !== 'IZIN' || !await activeLeaveOn(db, b.employee_id, day), 'Pegawai ini sudah punya cuti pada tanggal itu, menunggu atau disetujui. Tolak atau batalkan cutinya dulu bila ingin mencatat izin.', 409);
       const row = await insert(db, 'attendance_day_notes', {
         employee_id: b.employee_id,
         work_date: day,

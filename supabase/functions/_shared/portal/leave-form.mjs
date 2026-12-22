@@ -1,6 +1,6 @@
 import {assert,audit,today} from './db.mjs';
 import {leaveRoutes} from './leaves.mjs';
-import {leaveApprovalRoute} from './leave-approval.mjs';
+import {leaveApprovalRoute,activeLeaveApproverIds,assertReadyLeaveRoute} from './leave-approval.mjs';
 export const formDigest=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(x=>x.toString(16).padStart(2,'0')).join('');
 export async function takeLeaveFormSlot(db,ip,action){
  assert(typeof ip==='string'&&ip.length<=45&&/^[a-f0-9:.]+$/i.test(ip),'Jalur pengiriman tidak valid.',400);
@@ -16,8 +16,10 @@ export async function publicLeaveForm(db,action,body,requestId){
  assert(['context','preview','submit'].includes(action),'Alamat tidak ditemukan.',404);
  assert(typeof body.token==='string'&&/^[a-f0-9]{64}$/.test(body.token),'Tautan tidak aktif. Minta tautan formulir kepada SDM.',404);
  const hash=await formDigest(body.token);
- let [link]=await db.query('SELECT id,employee_id,expires_at::text expires_at FROM leave_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE',[hash]);
- if(!link){[link]=await db.query('SELECT id,expires_at::text expires_at FROM leave_shared_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR UPDATE',[hash]);if(link)link.shared=true;}
+ // FOR SHARE cukup untuk menahan pencabutan tautan. FOR UPDATE juga menahan pembatalan cuti dari HP, yang
+ // memeriksa tautan asal pengajuannya sambil memegang kunci cuti, sehingga keduanya saling menunggu (deadlock).
+ let [link]=await db.query('SELECT id,employee_id,expires_at::text expires_at FROM leave_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR SHARE',[hash]);
+ if(!link){[link]=await db.query('SELECT id,expires_at::text expires_at FROM leave_shared_form_links WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now() FOR SHARE',[hash]);if(link)link.shared=true;}
  assert(link,'Tautan tidak aktif atau kedaluwarsa. Minta tautan baru kepada SDM.',404);
  assert(!body.website,'Permintaan tidak valid.');
  if(link.shared&&action==='context'){
@@ -29,9 +31,10 @@ export async function publicLeaveForm(db,action,body,requestId){
   const groups=new Map();for(const row of rows){const list=groups.get(row.id)||[];list.push(row);groups.set(row.id,list);}
   const everyone=[...groups.values()].map(list=>({...list[0],placement_ambiguous:list.length!==1})),byId=new Map(everyone.map(e=>[e.id,e]));
   const people=everyone.filter(e=>['Pegawai Kontrak (PKWT)','Pegawai Probation'].includes(e.employment_status));
-  return {shared:true,today:today(),expires_at:link.expires_at,employees:people.map(e=>{let route=[];try{route=leaveApprovalRoute(e,byId,assert);}catch{}return {id:e.id,full_name:e.full_name,unit_name:e.unit_name||'',
+  const activeApprovers=await activeLeaveApproverIds(db);
+  return {shared:true,today:today(),expires_at:link.expires_at,employees:people.map(e=>{let route=[],blocked=null;try{route=assertReadyLeaveRoute(leaveApprovalRoute(e,byId,assert),activeApprovers,assert);}catch(error){blocked=error.message;}return {id:e.id,full_name:e.full_name,unit_name:e.unit_name||'',
    position_name:[e.position_name,e.unit_name,...(people.filter(p=>p.full_name===e.full_name).length>1?['ID berakhir '+e.suffix]:[])].filter(Boolean).join(' · '),
-   approver:route.map(a=>a.name).join(' → ')||null,can_request:route.length>0};})};
+   approver:route.map(a=>a.name).join(' → ')||null,can_request:route.length>0,request_block_reason:blocked};})};
  }
  if(link.shared){
   assert(typeof body.employee_id==='string','Pilih nama pegawai dari hasil pencarian.');
@@ -49,7 +52,7 @@ export async function publicLeaveForm(db,action,body,requestId){
   const own=result.balances.find(b=>b.employee_id===link.employee_id);
   return {today:result.today,name:result.me.name,unit_name:own?.unit_name||'',position_name:own?.position_name||'',
    available_days:own?.available_days||0,reserved_days:own?.reserved_days||0,approver:result.approvers.map(a=>a.name).join(' → ')||null,
-   can_request:result.capabilities.can_request,expires_at:link.expires_at};
+   can_request:result.capabilities.can_request,request_block_reason:result.request_block_reason,expires_at:link.expires_at};
  }
  if(action==='preview')return {dates:result.dates,day_count:result.dates.length,approver:result.approvers.map(a=>a.name).join(' → '),
   conflicts:[...new Set(result.conflicts.map(c=>c.date))],allocations:result.allocations};

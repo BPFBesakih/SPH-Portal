@@ -7,6 +7,7 @@ import {visitRoutes,isVisitSheetAction,authorizeVisitSheetAction} from './lib/vi
 import {takeGuideFormIpSlot,admitGuideForm,guideFormContext,submitGuideForm,guideFormReceipt,recordGuideFormResult,ipFingerprint} from './lib/guide-form.mjs';
 import {runVisitSheetSync,checkVisitSheetConnection,syncVisitSheetAfterSubmit,visitSheetConfig} from './lib/visit-sheets.mjs';
 import {attendanceRoutes} from './lib/attendance.mjs';
+import {birthdayRoutes} from './lib/birthdays.mjs';
 import {attendanceFormRequest,attendanceRetentionDue,runAttendanceRetention} from './lib/attendance-form.mjs';
 import {localAttendancePhotos} from './lib/attendance-photos.mjs';
 import {archiveRoutes,archiveUploadAllowed} from './lib/archives.mjs';
@@ -49,6 +50,7 @@ export function createApp({db=openDb(),dataDir=resolve(process.env.DATA_DIR||'da
   // Absensi: selfie lokal di <dataDir>/attendance; retensi berjalan sesudah balasan dikirim.
   const attendancePhotos=localAttendancePhotos(dataDir);
   const attendanceDeps={has,can,audit,readPhoto:key=>attendancePhotos.get(key)};
+  const birthdayDeps={announcementsManager,audit,readPhoto:key=>attendancePhotos.get(key)};
   // E-Arsip: berkas di <dataDir>/files seperti lampiran lain; hanya rute arsip yang boleh membacanya.
   const archiveDeps={claimFile,readFile:key=>readFileSync(resolve(dataDir,'files',key)),claimStorage:()=>{}};
   function rateLimit(req,key){const ip=req.socket.remoteAddress||'unknown',k=ip+key,entry=attempts.get(k)||{count:0,until:Date.now()+15*60000};if(entry.until<Date.now()){entry.count=0;entry.until=Date.now()+15*60000;}entry.count++;attempts.set(k,entry);if(attempts.size>5000)for(const [key,v]of attempts)if(v.until<Date.now())attempts.delete(key);assert(entry.count<=30,'Terlalu banyak percobaan. Coba lagi 15 menit kemudian.',429);}
@@ -160,7 +162,7 @@ export function createApp({db=openDb(),dataDir=resolve(process.env.DATA_DIR||'da
       if(p[0]==='attachments'&&method==='POST'){send(attach(db,user,body.type,body.owner_id,body),201);return;}
       if(p[0]==='files'&&p[1]&&method==='GET') {const {file,data}=download(db,user,p[1],dataDir);res.writeHead(200,{'Content-Type':file.mime_type,'Content-Disposition':`${url.searchParams.get('inline')==='1'&&['image/png','image/jpeg'].includes(file.mime_type)?'inline':'attachment'}; filename*=UTF-8''${encodeURIComponent(file.original_name)}`,'Content-Length':data.length,'Cache-Control':'private, no-store'});res.end(data);return;}
       const ctx={db,user,p,method,body,url};
-      for(const handler of [briefingRoutes,quickReportManagement,announcementRoutes,hrRoutes,securityRoutes,rosterRoutes,adminRoutes,purchasingRoutes,visitRoutes,c=>attendanceRoutes(c,attendanceDeps),c=>archiveRoutes(c,archiveDeps)]){const result=await handler(ctx);if(result!==undefined){send(result,method==='POST'?201:200);return;}}
+      for(const handler of [briefingRoutes,quickReportManagement,announcementRoutes,c=>birthdayRoutes(c,birthdayDeps),hrRoutes,securityRoutes,rosterRoutes,adminRoutes,purchasingRoutes,visitRoutes,c=>attendanceRoutes(c,attendanceDeps),c=>archiveRoutes(c,archiveDeps)]){const result=await handler(ctx);if(result!==undefined){send(result,method==='POST'?201:200);return;}}
       throw new AppError(404,'Alamat API tidak ditemukan.');
     } catch(error) {
       const conflict=/UNIQUE constraint/.test(error.message),invalid=/FOREIGN KEY constraint|CHECK constraint|NOT NULL constraint/.test(error.message);

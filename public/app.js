@@ -1,5 +1,6 @@
 import './photo-slideshow.js';
 import {bindAnnouncements,syncAnnouncementBadges,announcementSummary,handleAnnouncementAction,unreadAnnouncementCount,loadAnnouncementSummary,invalidateAnnouncementSummary,resetAnnouncementSummary} from './announcements.js';
+import {loadBirthdays,invalidateBirthdays,resetBirthdays,birthdayNotices,bindBirthdays,handleBirthdayAction} from './birthdays.js';
 import {showReportPhoto} from './field-reports.js';
 import {state,api,post,refresh,permitted} from './api.js';
 import {esc,icon,avatar,initials,button,formDialog,dialog,toast,formatDate,localToday} from './ui.js';
@@ -8,7 +9,7 @@ import {showTrainingCalendarEvent} from './training-calendar.js';
 import {handleFormAction} from './forms.js';
 import {bindBriefings,handleBriefingAction} from './briefings.js';
 import {bindLeavesPage,handleLeaveAction,resetLeaves} from './leaves.js';
-import {bindAttendancePage,resetAttendance,attendanceEligible,probeAttendance} from './attendance.js';
+import {bindAttendancePage,resetAttendance,attendanceEligible,probeAttendance,loadPermitNotices,invalidatePermitNotices,permitNotices} from './attendance.js';
 import {bindArchivesPage,resetArchives,archivesEligible,archivesReadyFor,archivesAllowed,loadArchiveSummary,archiveNotices,archiveNav,archiveRoutes,refreshArchivesForRoute} from './archives.js';
 import {loadLeaveNotifications,invalidateLeaveNotifications,resetLeaveNotifications,leaveNoticeCount,leaveNoticeKeys,leaveNotices} from './leave-notifications.js';
 import {openCoachingShareLink} from './coaching-link-management.js';
@@ -82,10 +83,12 @@ function refreshSummaryUI(){
 const needsPurchasingOverview=()=>Boolean(state.me?.user.employee_id||state.permissions.some(p=>p.startsWith('purchasing.')));
 function refreshBackgroundSummaries(route){
   const session=state.me,update=()=>{if(state.me===session)refreshSummaryUI();};
-  if(route!=='announcements')loadAnnouncementSummary({background:true}).then(update).catch(()=>{});
+  if(route!=='announcements'){loadAnnouncementSummary({background:true}).then(update).catch(()=>{});loadBirthdays({background:true}).then(update).catch(()=>{});}
   if(needsPurchasingOverview())loadPurchasingOverview({background:true}).then(update).catch(()=>{});
   loadLeaveNotifications({background:true}).then(update).catch(()=>{});
-  if(state.attendanceReady===undefined&&attendanceEligible())probeAttendance().then(ready=>{if(ready)update();}).catch(()=>{});
+  const permits=()=>loadPermitNotices({background:true}).then(update).catch(()=>{});
+  if(state.attendanceReady)permits();
+  else if(state.attendanceReady===undefined&&attendanceEligible())probeAttendance().then(ready=>{if(ready){update();permits();}}).catch(()=>{});
   if(!archiveRoutes.includes(route)&&archivesEligible())loadArchiveSummary({background:true}).then(changed=>{if(changed)update();}).catch(()=>{});
 }
 function navigate(){return navigation.run(async isCurrent=>{
@@ -124,16 +127,27 @@ function navigate(){return navigation.run(async isCurrent=>{
 });}
 // Lonceng: jumlah informasi belum dibaca + tindakan Pengadaan yang menunggu akun ini.
 function bellItems(){
-  const items=[...(hasModule('purchasing')?purchasingNotices():[]),...leaveNotices(),...archiveNotices()];const unread=unreadAnnouncementCount();
+  const items=[...(hasModule('purchasing')?purchasingNotices():[]),...leaveNotices(),...permitNotices(),...archiveNotices()];const unread=unreadAnnouncementCount();
   if(unread)items.push({route:'announcements',count:unread,title:'Informasi internal belum dibaca',note:'Pengumuman yang masih berlaku',ico:'bell'});
+  items.push(...birthdayNotices());
   return items;
 }
-function syncBell(){const total=bellItems().reduce((n,i)=>n+i.count,0);document.querySelectorAll('[data-bell-count]').forEach(el=>{el.textContent=total>99?'99+':total;el.hidden=!total;});}
+const bellList=items=>items.length?items.map(i=>`<a class="bell-item" href="#${i.route}">${icon(i.ico)}<span><strong>${esc(i.title)}</strong><small>${esc(i.note)}</small></span><span class="badge-count">${i.count}</span></a>`).join(''):'<p class="bell-empty">Tidak ada notifikasi baru.</p>';
+let bellMarkup='';
+function syncBell(){
+  const items=bellItems(),total=items.reduce((n,i)=>n+i.count,0);
+  document.querySelectorAll('[data-bell-count]').forEach(el=>{el.textContent=total>99?'99+':total;el.hidden=!total;});
+  // Panel yang sudah terbuka (misalnya otomatis karena cuti) ikut memuat data yang datang belakangan.
+  const list=document.querySelector('[data-bell-items]'),html=bellList(items);if(!list||html===bellMarkup)return;
+  const focused=list.contains(document.activeElement)&&document.activeElement.hash;
+  list.innerHTML=bellMarkup=html;
+  if(focused)([...list.querySelectorAll('a')].find(link=>link.hash===focused)||document.querySelector('[data-bell-close]')).focus();
+}
 function closeBell(){document.querySelector('.bell-panel')?.remove();document.querySelector('[data-action=notifications]')?.setAttribute('aria-expanded','false');}
 function openBell(){
   closeBell();const bell=document.querySelector('[data-action=notifications]');if(!bell)return;
   const items=bellItems(),panel=document.createElement('div');panel.className='bell-panel';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Notifikasi');
-  panel.innerHTML=`<header><strong>Notifikasi</strong><button type="button" class="icon-button" data-bell-close aria-label="Tutup notifikasi">${icon('close')}</button></header>${items.length?items.map(i=>`<a class="bell-item" href="#${i.route}">${icon(i.ico)}<span><strong>${esc(i.title)}</strong><small>${esc(i.note)}</small></span><span class="badge-count">${i.count}</span></a>`).join(''):'<p class="bell-empty">Tidak ada notifikasi baru.</p>'}<a class="bell-footer" href="#announcements">Buka Informasi Internal ${icon('arrow')}</a>`;
+  panel.innerHTML=`<header><strong>Notifikasi</strong><button type="button" class="icon-button" data-bell-close aria-label="Tutup notifikasi">${icon('close')}</button></header><div data-bell-items>${bellMarkup=bellList(items)}</div><a class="bell-footer" href="#announcements">Buka Informasi Internal ${icon('arrow')}</a>`;
   document.body.append(panel);const r=bell.getBoundingClientRect();panel.style.top=`${Math.round(r.bottom+8)}px`;panel.style.right=`${Math.min(Math.max(12,Math.round(window.innerWidth-r.right)),Math.max(12,window.innerWidth-panel.getBoundingClientRect().width-12))}px`;
   bell.setAttribute('aria-expanded','true');panel.querySelector('a,button')?.focus();
 }
@@ -155,17 +169,22 @@ function remindOnce(){
 }
 document.addEventListener('badges-changed',syncBell);
 document.addEventListener('leave-notices-changed',()=>{document.querySelectorAll('[data-leave-count]').forEach(el=>{el.textContent=leaveNoticeCount();el.hidden=!leaveNoticeCount();});syncBell();remindOnce();});
-function pollLeaveNotifications(force=false){if(state.me&&!state.me.user.must_change_password&&!document.hidden)loadLeaveNotifications({background:true,force:force===true}).catch(()=>{});}
-setInterval(pollLeaveNotifications,30000);
-window.addEventListener('focus',()=>pollLeaveNotifications(true));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollLeaveNotifications(true);});
-document.addEventListener('click',e=>{const panel=document.querySelector('.bell-panel');if(!panel)return;const link=e.target.closest('.bell-panel a');if(link?.hash==='#leaves?tab=approvals'&&location.hash===link.hash)document.dispatchEvent(new Event('refresh-app'));if(e.target.closest('[data-bell-close]')||link||(!e.target.closest('.bell-panel')&&!e.target.closest('[data-action=notifications]')))closeBell();});
+// Cuti dan izin yang menunggu keputusan akun ini diperiksa berkala supaya lonceng tidak tertinggal.
+function pollApprovals(force=false){
+  if(!state.me||state.me.user.must_change_password||document.hidden)return;
+  const options={background:true,force:force===true};
+  loadLeaveNotifications(options).catch(()=>{});loadPermitNotices(options).catch(()=>{});
+}
+setInterval(pollApprovals,30000);
+window.addEventListener('focus',()=>pollApprovals(true));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollApprovals(true);});
+document.addEventListener('click',e=>{const panel=document.querySelector('.bell-panel');if(!panel)return;const link=e.target.closest('.bell-panel a');if(['#leaves?tab=approvals','#attendance?tab=permits'].includes(link?.hash)&&location.hash===link.hash)document.dispatchEvent(new Event('refresh-app'));if(e.target.closest('[data-bell-close]')||link||(!e.target.closest('.bell-panel')&&!e.target.closest('[data-action=notifications]')))closeBell();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.querySelector('.bell-panel')){closeBell();document.querySelector('[data-action=notifications]')?.focus();}});
 window.addEventListener('resize',closeBell);
 function bindPage(){
   bindLeavesPage();
   bindBriefings();
-  bindAnnouncements();syncAnnouncementBadges();syncBell();
+  bindAnnouncements();bindBirthdays();syncAnnouncementBadges();syncBell();
   document.querySelector('#list-search')?.addEventListener('input',e=>{state.filter=e.target.value.toLowerCase();state.page=1;if(state.route==='logbook'){clearTimeout(logbookSearchTimer);logbookSearchTimer=setTimeout(refreshLogbookList,200);}else updateList();});
   document.querySelector('#unit-filter')?.addEventListener('change',e=>{state.unit=e.target.value;state.page=1;updateList();});
   document.querySelector('#dashboard-date')?.addEventListener('change',async e=>{state.date=e.target.value;await navigate();});
@@ -192,7 +211,7 @@ function passwordForm(required=false){
 }
 async function loginPage(){
   clearSessionLock();resumeNavigation=false;
-  stopSessionWatch();navigation.invalidate();state.me=null;state.permissions=[];state.items=[];state.trainingCalendarItems=[];state.trainingSelectedDay=null;closeDetails();closeBell();resetPurchasingState();resetLeaves();resetAttendance();resetArchives();resetLeaveNotifications();resetAnnouncementSummary();state.bellShown=false;state.leaveNoticeSeen=null;document.querySelectorAll('dialog').forEach(d=>d.close());document.title='Masuk — SPH-Portal';
+  stopSessionWatch();navigation.invalidate();state.me=null;state.permissions=[];state.items=[];state.trainingCalendarItems=[];state.trainingSelectedDay=null;closeDetails();closeBell();resetPurchasingState();resetLeaves();resetAttendance();resetArchives();resetLeaveNotifications();resetAnnouncementSummary();resetBirthdays();state.bellShown=false;state.leaveNoticeSeen=null;document.querySelectorAll('dialog').forEach(d=>d.close());document.title='Masuk — SPH-Portal';
   app.innerHTML=`<div class="login-page"><section class="login-brand-panel"><a class="brand" href="/"><img src="/assets/mark.svg" alt="Logo Badan Pengelola Besakih" width="42" height="42"><div><div class="brand-name">SPH-Portal</div><div class="brand-subtitle">SDM & Operasional</div></div></a><div class="login-story"><div class="eyebrow">Portal internal BP Besakih</div><h1>Bersama merawat kawasan suci.</h1><p>Satu ruang untuk mengelola tim, mengembangkan pelayanan, dan menjaga kawasan Besakih.</p></div><besakih-photo-slideshow></besakih-photo-slideshow></section><section class="login-form-panel"><div class="login-form-box"><div class="eyebrow">Selamat datang kembali</div><h2>Masuk ke portal</h2><p>Gunakan akun yang diberikan oleh administrator.</p><form id="login-form"><label class="field"><span>Username</span><input name="username" autocomplete="username" placeholder="Masukkan username" required maxlength="64"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" placeholder="Masukkan password" required maxlength="128"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Masuk ke portal ${icon('arrow')}</button></form><button class="button text" data-action="recover">Pulihkan password</button><p class="login-footer">Akses terbatas untuk pengguna yang diberi izin.<br>© ${new Date().getFullYear()} Badan Pengelola Besakih</p></div></section></div>`;
   document.querySelector('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.target,button=form.querySelector('[type=submit]');button.disabled=true;form.querySelector('.form-error').textContent='';try{await post('auth/login',Object.fromEntries(new FormData(form)));state.me=await api('auth/me');state.permissions=state.me.permissions;watchSession(state.me);await navigate();}catch(err){form.querySelector('.form-error').textContent=err.message;button.disabled=false;}});
 }
@@ -235,6 +254,7 @@ document.addEventListener('click',async event=>{
     if(await handleBriefingAction(action,el))return;
     if(action==='export-patroli'||action==='export-coaching'){openReportExport(action==='export-patroli'?'patroli':'coaching');return;}
     if(await handleAnnouncementAction(action,el))return;
+    if(handleBirthdayAction(action,el))return;
     if(await handlePurchasingAction(action,el))return;
     if(action==='coaching-share-link'){const previous=el.disabled;el.disabled=true;try{await openCoachingShareLink();}finally{el.disabled=previous;}return;}
     if(action==='report-photo'){showReportPhoto(el.dataset.id);return;}
@@ -252,8 +272,8 @@ document.addEventListener('click',async event=>{
     const original=el.disabled;el.disabled=true;try{await handleFormAction(action,el);}finally{el.disabled=original;}
   }catch(err){toast(err.message,true);}
 });
-document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();invalidateLeaveNotifications();pollLeaveNotifications();});
-document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidatePurchasingOverview();navigate();});
+document.addEventListener('data-changed',()=>{invalidateAnnouncementSummary();invalidateBirthdays();invalidatePurchasingOverview();invalidateLeaveNotifications();invalidatePermitNotices();pollApprovals();});
+document.addEventListener('refresh-app',()=>{invalidateAnnouncementSummary();invalidateBirthdays();invalidatePurchasingOverview();navigate();});
 document.addEventListener('session-ended',event=>{
   const {account,again}=event.detail||{};
   if(!again)stopSessionWatch();
