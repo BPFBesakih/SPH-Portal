@@ -39,7 +39,7 @@ Satu simpanan mencatat **Pengecekan** dan tanggal terakhir dicek. Perubahan peng
 - Lokasi yang belum ada di daftar: petugas meminta Pengelola Aset menambahkannya.
 - Aset berstatus Hilang atau Dihapuskan yang ternyata ditemukan belum bisa dikembalikan ke register lewat layar. Catat kodenya untuk Pengelola.
 
-Jangan mulai merapikan lokasi atau Cek Cepat selama data di portal masih berupa impor pratinjau yang akan dihapus. Skrip hapus pratinjau (PR #57) menolak berjalan bila sudah ada data yang dibuat di portal; bila dipaksa, daftar lokasi, hubungan lokasi, dan hasil pengecekan ikut terhapus.
+Data aset di portal adalah data resmi (lihat [Status data](#status-data)), jadi hasil pengecekan langsung berlaku.
 
 ## Akses
 
@@ -54,7 +54,19 @@ Jangan mulai merapikan lokasi atau Cek Cepat selama data di portal masih berupa 
 
 Migrasi membuat template peran tanpa menetapkan akun. Pilih cakupan **ALL** untuk petugas modul ini. Super Admin menerima semua izin modul. Nama teknis izin mengikuti awalan `assets.*` dan `inventory.*` sesuai aturan tabel izin Portal. Drive menyimpan lampiran kejadian di folder privat `SPH-Portal-Aset`.
 
+## Status data
+
+Diputuskan 23 Desember 2026: impor 7 Desember 2026 dipakai sebagai **data resmi**. Rencana menghapusnya lalu mengimpor ulang dibatalkan. Aplikasi tidak membedakan `mode` impor, jadi tidak ada yang perlu diubah di basis data.
+
+- **Jangan jalankan skrip atau SQL hapus pratinjau** (PR #57). Aset, daftar lokasi, dan hasil pengecekan akan ikut terhapus.
+- **Input di platform lama dihentikan.** Aset yang diinput di sana setelah 7 Desember ditambahkan lewat **Tambah Aset**, urut menurut kodenya dan sebelum aset baru lain di subkategori yang sama. Kedua sistem melanjutkan nomor urut yang sama, jadi cocokkan kode yang dibuat portal dengan label yang sudah tertempel.
+- **Persediaan** disamakan dengan **opname** di portal pada hari pindah, karena mutasi di platform lama setelah 7 Desember tidak ikut terbawa.
+- **Penyusutan:** sampai November 2026 portal memakai arsip platform lama. Mulai Desember 2026 portal menghitung garis lurus sejak bulan perolehan, sehingga akumulasinya bisa berbeda dari arsip. Keuangan menetapkan saldo awal atau menerima hitungan portal **sebelum menutup bulan pertama**; saldo awal tidak bisa diubah untuk bulan yang sudah ditutup.
+
 ## Paket migrasi vendor
+
+Bagian ini menjelaskan jalur impor yang dipakai 7 Desember 2026. Mode `cutover` tidak dipakai lagi setelah keputusan di atas.
+
 
 Siapkan salinan resmi vendor di direktori privat yang diabaikan Git, misalnya `data/imports/aset-uji`. Pertahankan salinan mentah dan buat paket JSON hasil pemetaan terpisah. Pakai ID internal yang stabil pada semua pengambilan data dan simpan ID asli sebagai string `legacy_id`. Referensi dalam paket menunjuk ID internal. Simpan nama lokasi, bidang dan pemegang asli di kolom `legacy_*` sambil mencocokkan referensi dengan data Portal. Tandai riwayat yang diduga ganda dan pertahankan kedua barisnya. Tandai barang merchandise historis dengan `is_active: 0` dan pertahankan riwayatnya.
 
