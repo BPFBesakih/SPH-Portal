@@ -19,7 +19,7 @@ const areaMenu=(prefix,pemda)=>[
 ];
 export const assetNavGroups=[
   ['Aset · Inventory',[['assets','Beranda','dashboard','assets:any'],['asset-reports','Laporan','chart','assets.reports.read']]],
-  ['Asset',[...areaMenu('asset',false).slice(0,1),['asset-check','Cek Cepat','check','assets.events.record'],['asset-barcode-reports','Hilang Barcode','tag','assets.events.read'],...areaMenu('asset',false).slice(1)]],['Aset Pemda',areaMenu('pemda',true)],
+  ['Asset',[...areaMenu('asset',false).slice(0,1),['asset-check','Cek Cepat','check','assets.events.record'],['asset-approvals','Pengajuan & Persetujuan','inbox','assets.events.record'],['asset-barcode-reports','Hilang Barcode','tag','assets.events.read'],...areaMenu('asset',false).slice(1)]],['Aset Pemda',areaMenu('pemda',true)],
   ['Inventory',[['inventory-list','Daftar Inventory','package','inventory.items.read'],['inventory-movements','Mutasi','log','inventory.stock.read'],['inventory-recap','Rekap Mutasi','chart','inventory.reports.read'],['inventory-categories','Kategori','category','inventory.items.manage'],['inventory-groups','Group','folder','inventory.items.manage']]],
   ['Pengaturan',[['asset-locations','Lokasi','location','assets.registry.manage']]]
 ];
@@ -33,6 +33,9 @@ const regRead=()=>permitted('assets.registry.read');
 const regManage=()=>permitted('assets.registry.manage');
 const values=()=>permitted('assets.registry.values');
 const eventWrite=()=>permitted('assets.events.record');
+const canEdit=()=>regManage()||eventWrite();
+const hasPending=a=>Number(a.pending_change||a.pending_loss)===1;
+const canChange=a=>activeAsset(a)&&!hasPending(a);
 const labels=()=>permitted('assets.labels.print');
 const reportExport=()=>permitted('assets.reports.export');
 const masterPath=ctx=>ctx.route.endsWith('subcategories')?'subcategories':ctx.route.endsWith('categories')?'categories':'locations';
@@ -69,7 +72,7 @@ function registerColumns(ctx) {
   const page=Number(ctx.params.page)||1;
   return [
     col('No','',(_,i)=>number((page-1)*25+i+1),false),
-    col('Actions','',r=>`<div class="asset-row-actions">${detailLink(ctx,r.id)}${labels()?action('Cetak','label',r.id,'tag','text'):''}${regManage()&&activeAsset(r)?action('Edit','asset-edit',r.id,'edit','text'):''}</div>`),
+    col('Actions','',r=>`<div class="asset-row-actions">${detailLink(ctx,r.id)}${labels()?action('Cetak','label',r.id,'tag','text'):''}${canEdit()&&canChange(r)?action(regManage()?'Edit':'Ajukan edit','asset-edit',r.id,'edit','text'):''}</div>`),
     col('Asset Code','code',r=>`<code>${esc(r.code)}</code>`),...(latestFirst(ctx.params)?[col('Diinput','input_at',r=>esc(inputTime(r.input_at)))]:[]),col('Barcode','barcode',undefined,false),col('Kategori','category_name',undefined,false),col('Sub Kategori','subcategory_name'),col('Nama','name'),col('Jumlah','',()=>'1',false),col('Tgl Perolehan','acquired_on',r=>formatDate(r.acquired_on),false),col('Sumber','source',undefined,false),
     ...(values()?[col('Harga Perolehan','acquisition_cost',r=>esc(money(r.acquisition_cost)),false)]:[]),
     col('Umur Ekonomis (Tahun)','life_months',r=>r.life_months?number(r.life_months/12):'—',false),
@@ -103,14 +106,14 @@ function facts(asset) {
   return `<dl class="asset-facts">${fields.map(([title,value])=>`<div${['Nama','Asset Code','Lokasi','Pengguna'].includes(title)?' data-scan-summary':''}><dt>${esc(title)}</dt><dd>${display(value)}</dd></div>`).join('')}</dl>`;
 }
 function assetActions(ctx,asset,scanning=false) {
-  return (eventWrite()&&activeAsset(asset)&&Number(asset.pending_loss)!==1?action('Tambah Riwayat/Pengecekan','event-new',asset.id,'plus','primary'):Number(asset.pending_loss)===1&&permitted('assets.events.read')?link('Lihat usulan kehilangan',assetPrefix(ctx,asset)+'-history',{asset_id:asset.id},'log','primary'):'')+
-    (scanning?detailLink(ctx,asset.id):'')+(regManage()&&activeAsset(asset)?action('Edit Data Aset','asset-edit',asset.id,'edit'):'')+
+  return (eventWrite()&&canChange(asset)?action('Tambah Riwayat/Pengecekan','event-new',asset.id,'plus','primary'):hasPending(asset)&&permitted('assets.events.read')?link('Lihat pengajuan',assetPrefix(ctx,asset)+'-history',{asset_id:asset.id},'log','primary'):'')+
+    (scanning?detailLink(ctx,asset.id):'')+(canEdit()&&canChange(asset)?action(regManage()?'Edit Data Aset':'Ajukan Edit Data Aset','asset-edit',asset.id,'edit'):'')+
     (permitted('assets.depreciation.read')?link('Lihat Penyusutan',ctx.prefix+'-depreciation',{asset_id:asset.id},'chart'):'')+
     (labels()?action('Cetak Label','label',asset.id,'tag'):'')+(permitted('assets.registry.void')&&activeAsset(asset)?action('Batalkan aset','asset-void',asset.id,'filex','text'):'');
 }
 function eventTable(ctx,rows) {
   const files=r=>(r.files||[]).map(f=>`<a href="/api/files/${encodeURIComponent(f.id)}" download>${esc(f.original_name||'Unduh lampiran')}</a>`).join('<br>')||'—';
-  return table([col('Tanggal','event_date',r=>formatDate(r.event_date)),col('Asset Code','asset_code'),col('Nama','asset_name'),col('Jenis','kind',r=>esc(r.kind)+(r.possible_duplicate?' <span class="badge warm">Kemungkinan ganda</span>':'')),col('Kondisi','condition',historyInspectionPill),col('Catatan','notes'),col('Lampiran','files',files),col('Keputusan','decision',r=>pill(decisionText[r.decision]||r.decision||'Tercatat')),
+  return table([col('Tanggal','event_date',r=>formatDate(r.event_date)),col('Asset Code','asset_code'),col('Nama','asset_name'),col('Jenis','kind',r=>esc(r.kind)+(r.possible_duplicate?' <span class="badge warm">Kemungkinan ganda</span>':'')),col('Kondisi','condition',historyInspectionPill),col('Catatan','notes',r=>'<div class="asset-proposal-summary">'+esc([r.notes,r.proposal_summary,r.backdate_reason?'Alasan tanggal mundur: '+r.backdate_reason:''].filter(Boolean).join('\n')||'—')+'</div>'),col('Pengaju','reporter_name'),col('Lampiran','files',files),col('Keputusan','decision',r=>pill(decisionText[r.decision]||r.decision||'Tercatat')+(r.reviewer_name?' <small>'+esc(r.reviewer_name)+'</small>':'')+(r.decision_reason?'<div class="asset-proposal-summary">'+esc(r.decision_reason)+'</div>':'')),
     ...(permitted('assets.events.approve')?[col('Actions','',r=>r.decision==='PENDING'?action('Tinjau','event-decide',r.id,'audit','text'):'—')]:[])],rows,'Belum ada riwayat.');
 }
 async function detailPage(ctx) {
@@ -144,6 +147,14 @@ async function historyPage(ctx) {
   ctx.events=data.rows;
   return heading(assetTitles[ctx.route],ctx.params.asset_id?'Riwayat satu aset.':'',ctx.params.asset_id?link('Seluruh History',ctx.route,{},'log'):eventWrite()&&regRead()?link('Pilih aset untuk riwayat',ctx.prefix+'-scan',{},'search','primary'):'')+section('',eventTable(ctx,data.rows)+pager(ctx,data.total));
 }
+async function approvalsPage(ctx){
+  const manager=permitted('assets.events.approve'),decision=ctx.params.decision===undefined?(manager?'PENDING':'ALL'):ctx.params.decision;
+  const data=await read('assets/events',{decision:decision==='ALL'?'':decision,mine:manager?'':'1',page:ctx.params.page,page_size:25});
+  ctx.events=data.rows;
+  const controls=filterForm(select('Status','decision',[{id:'ALL',name:'Semua status'},{id:'PENDING',name:'Menunggu persetujuan'},{id:'APPROVED',name:'Disetujui'},{id:'REJECTED',name:'Ditolak'}],decision,null),ctx.route);
+  return heading(manager?'Persetujuan Aset':'Pengajuan Saya',manager?'Tinjau perubahan aset BP dan Pemda. Data resmi berubah setelah disetujui.':'Pantau pengajuan perubahanmu dan hasil keputusan Pengelola.')+
+    section('',controls+eventTable(ctx,data.rows)+pager(ctx,data.total));
+}
 async function masterPage(ctx) {
   const kind=masterPath(ctx),[m,notice]=await Promise.all([getMasters(ctx),kind==='locations'?locationTextsNotice():'']),rows=m[kind];
   ctx.masters=m;
@@ -166,6 +177,7 @@ export async function loadAssetsPage(route='assets') {
   else if(route==='asset-reports'||route.endsWith('-depreciation'))content=await financePage(ctx);
   else if(route.endsWith('-list'))content=params.id?await detailPage(ctx):await registerPage(ctx);
   else if(route==='asset-check')content=await checkPage(ctx);
+  else if(route==='asset-approvals')content=await approvalsPage(ctx);
   else if(route.endsWith('-scan'))content=scanPage(ctx);
   else if(route==='asset-locations'&&params.view)content=await locationTextsPage(ctx,getMasters);
   else if(route.endsWith('-history'))content=await historyPage(ctx);
@@ -181,7 +193,7 @@ async function assetForm(ctx,a) {
     select('Kategori','category_id',m.categories,v.category_id,'Pilih kategori','required')+
     select('Sub Kategori','subcategory_id',subcategories(v.category_id),v.subcategory_id,'Pilih subkategori','required')+
     input('Tanggal Perolehan','acquired_on',v.acquired_on||today(),'date','required')+
-    (values()?input('Harga Perolehan (Rp)','acquisition_cost',v.acquisition_cost??0,'number','min="0" step="1" required'):'')+
+    (values()&&regManage()?input('Harga Perolehan (Rp)','acquisition_cost',v.acquisition_cost??0,'number','min="0" step="1" required'):'')+
     input('Masa (Tahun)','life_years',v.life_months?v.life_months/12:'','number','min="0.01" step="any" required')+
     input('Sumber','source',v.source)+(!a?input('Jumlah','quantity',1,'number','required min="1" step="1"'):'')+
     locationField('Lokasi','location',m.locations,v.location_name)+lookup('Bidang','org_unit_id',m.units,v.org_unit_id)+
@@ -189,16 +201,15 @@ async function assetForm(ctx,a) {
     (a?input('Kondisi','condition',v.condition,'text','readonly'):select('Kondisi','condition',conditions,v.condition||'Baik',null,'required'))+
     holderField('Nama Pengguna',m.employees,a?v.employee_name:'')+
     textarea('Catatan','notes',v.notes);
-  const modal=formDialog(a?'Edit Data Aset · '+a.code:'Tambah Aset',fields,async(d,f)=>{
+  const modal=formDialog(a?(regManage()?'Edit Data Aset · ':'Ajukan Edit Data Aset · ')+a.code:'Tambah Aset',fields,async(d,f)=>{
     const life=Math.round(Number(d.life_years)*12);
     if(life<1||Math.abs(life-Number(d.life_years)*12)>0.001)throw new Error('Masa ekonomis harus setara dengan jumlah bulan utuh.');
     if(!a&&(d.status==='Digunakan')===holderBlank(d.holder_name))throw new Error('Isi Nama Pengguna untuk aset Digunakan. Aset Tersedia harus tanpa pengguna.');
     const body={name:d.name,subcategory_id:d.subcategory_id,acquired_on:d.acquired_on,life_months:life,source:d.source,org_unit_id:lookupId(f,'org_unit_id','bidang'),notes:d.notes,...holderValue(f),...locationValue(f,'location')};
-    if(values())body.acquisition_cost=Number(d.acquisition_cost);
-    if(a) await patch('assets/register/'+a.id,{...body,row_version:a.row_version});
-    else await post('assets/register',{...body,quantity:Number(d.quantity),status:d.status,condition:d.condition,operation_id:key});
-    changed(a?'Data aset tersimpan.':number(d.quantity)+' aset tersimpan.');
-  },{wide:true,note:a?'Perubahan Nama Pengguna dan Lokasi tercatat otomatis di History. Kondisi dan status diubah lewat Tambah Riwayat/Pengecekan.':'Setiap unit mendapat satu kode aset. Nomor mengikuti urutan kategori dan subkategori. Isi Nama Pengguna untuk aset yang sedang digunakan.'});
+    if(values()&&regManage())body.acquisition_cost=Number(d.acquisition_cost);
+    const result=a?await patch('assets/register/'+a.id,{...body,row_version:a.row_version}):await post('assets/register',{...body,quantity:Number(d.quantity),status:d.status,condition:d.condition,operation_id:key});
+    changed(result.pending?'Usulan dikirim. Menunggu persetujuan Pengelola.':a?'Data aset tersimpan.':number(d.quantity)+' aset tersimpan.');
+  },{wide:true,note:a?(regManage()?'Perubahan Nama Pengguna dan Lokasi tercatat otomatis di History. Kondisi dan status diubah lewat Tambah Riwayat/Pengecekan.':'Perubahan hanya menjadi usulan; data resmi belum berubah sampai Pengelola menyetujui.'):'Setiap unit mendapat satu kode aset. Nomor mengikuti urutan kategori dan subkategori. Isi Nama Pengguna untuk aset yang sedang digunakan.'});
   const f=modal.querySelector('form');
   bindLocationField(f.elements.location);
   // Status awal mengikuti Nama Pengguna: terisi berarti Digunakan, kosong atau hanya "-" berarti Tersedia (sama dengan server).
@@ -231,10 +242,10 @@ async function eventForm(ctx,a) {
     if(event.kind==='Penyerahan'&&holderBlank(d.holder_name))throw new Error('Isi Nama Pengguna tujuan penyerahan.');
     const attachment=f.elements.attachment.files[0];
     if(attachment&&file!==attachment){uploaded=(await uploadFile(attachment)).id;file=attachment;}
-    await post('assets/events',{asset_id:a.id,row_version:a.row_version,...event,event_date:d.event_date,notes:d.notes,
+    const result=await post('assets/events',{asset_id:a.id,row_version:a.row_version,...event,event_date:d.event_date,notes:d.notes,
       ...(event.kind==='Hilang'?{}:locationValue(f,'location')),...(event.kind==='Penyerahan'?holderValue(f):{}),
       file_ids:attachment?[uploaded]:[],backdate_reason:d.backdate_reason||''});
-    changed(event.kind==='Hilang'?'Temuan Tidak ketemu/hilang diajukan untuk disetujui.':event.kind==='Penghapusan'?'Riwayat diajukan untuk disetujui.':'Riwayat dan kondisi aset tersimpan.');
+    changed(result.pending||result.event?.decision==='PENDING'?'Pengajuan dikirim. Menunggu persetujuan Pengelola.':'Riwayat dan kondisi aset tersimpan.');
   },{wide:true});
   const f=modal.querySelector('form'),update=()=>{
     const checking=f.elements.kind.value==='Pengecekan',fieldset=f.querySelector('[data-inspection-choices]');
@@ -343,7 +354,8 @@ export function bindAssetsPage(main=document) {
       else if(type==='event-new')await eventForm(ctx,asset);
       else if(type==='event-decide') {
         const row=ctx.events.find(r=>r.id===id);
-        formDialog('Tinjau '+row.kind+' · '+row.asset_code,select('Keputusan','decision',[{id:'APPROVED',name:'Setujui'},{id:'REJECTED',name:'Tolak'}],'','Pilih keputusan','required')+textarea('Alasan keputusan','reason','','required'),async d=>{
+        formDialog('Tinjau '+row.kind+' · '+row.asset_code,
+          '<div class="full"><strong>Pengaju: '+esc(row.reporter_name||'—')+'</strong><p>Tanggal kejadian: '+esc(formatDate(row.event_date))+'</p><div class="asset-proposal-summary">'+esc([row.notes,row.proposal_summary,row.backdate_reason?'Alasan tanggal mundur: '+row.backdate_reason:''].filter(Boolean).join('\n')||'—')+'</div></div>'+select('Keputusan','decision',[{id:'APPROVED',name:'Setujui'},{id:'REJECTED',name:'Tolak'}],'','Pilih keputusan','required')+textarea('Alasan keputusan','reason','','required'),async d=>{
           await post('assets/events/'+row.id+'/decision',{...d,row_version:row.row_version});changed('Keputusan tersimpan.');
         });
       } else if(type==='location-link')locationTextsAction(ctx,panel);

@@ -32,27 +32,35 @@ Perapian bukan perpindahan barang, jadi tidak masuk History; jejaknya ada di aud
 3. Pilih hasil: Baik, Rusak ringan, Rusak berat, atau Tidak ketemu/hilang. Periksa Lokasi dan Nama Pengguna. Bila berbeda dari catatan, layar menuliskan perubahan yang akan disimpan.
 4. Tekan **Simpan dan lanjut**. Kamera terbuka lagi untuk barang berikutnya dan mengabaikan label yang baru saja diproses.
 
-Satu simpanan mencatat **Pengecekan** dan tanggal terakhir dicek. Perubahan pengguna menjadi riwayat Penyerahan atau Pengembalian tersendiri. Semuanya tersimpan bersama atau tidak sama sekali. Bila sinyal terputus saat menyimpan dan muncul pesan data sudah berubah, tekan **Muat ulang barang ini**; tanda **Sudah dicek hari ini** berarti simpanan sebelumnya sudah masuk. Cek Cepat memerlukan sambungan internet.
+Satu simpanan petugas membuat pengajuan **Pengecekan** dengan usulan kondisi, lokasi dan Nama Pengguna. Kondisi harus dipilih secara aktif, ruangan yang tidak terdaftar ditolak untuk petugas, dan pencarian dikunci selama pengiriman. Setelah disetujui oleh salah satu Pengelola atau Super Admin, tanggal terakhir dicek dan data resmi diperbarui secara atomik; perubahan pengguna menjadi riwayat Penyerahan atau Pengembalian tersendiri. Bila sinyal putus, tekan **Muat ulang barang ini**: status menunggu persetujuan menunjukkan pengajuan sudah diterima, bukan data resmi sudah berubah. Cek Cepat memerlukan internet.
 
 - Barang tanpa label atau label rusak: **Hilang Barcode**.
 - Barang yang tidak ketemu: ketik kodenya, pilih **Tidak ketemu/hilang**. Status resmi Hilang menunggu persetujuan Pengelola Aset. Pengelola menemukan usulannya di Daftar Aset lewat **Saringan lainnya → Hasil inventarisasi → Tidak ketemu/hilang**, lalu **Lihat usulan kehilangan**.
 - Lokasi yang belum ada di daftar: petugas meminta Pengelola Aset menambahkannya.
 - Aset berstatus Hilang atau Dihapuskan yang ternyata ditemukan belum bisa dikembalikan ke register lewat layar. Catat kodenya untuk Pengelola.
 
-Data aset di portal adalah data resmi (lihat [Status data](#status-data)), jadi hasil pengecekan langsung berlaku.
+### 3. Pengajuan & Persetujuan
+
+- Petugas dapat mengajukan **Edit Data Aset**, **Cek Cepat**, serta perubahan lewat **Tambah Riwayat/Pengecekan**. Data resmi tidak berubah saat pengajuan; hanya versi data dan jejak usulan dicatat.
+- Pengelola Aset dan Super Admin dapat mengedit atau mencatat pengecekan langsung tanpa persetujuan tambahan. Untuk kehilangan dan penghapusan, tahap persetujuan yang sudah ada tetap dipertahankan.
+- Buka **Asset → Pengajuan & Persetujuan**. Petugas melihat pengajuan sendiri; pengelola melihat usulan BP dan Pemda, pengaju serta rincian perubahan. Cukup satu pengelola atau Super Admin menyetujui. Penolakan wajib beralasan dan tidak mengubah data resmi.
+- Satu aset hanya boleh memiliki satu pengajuan terbuka. Perubahan lain, termasuk perapian lokasi, diblokir sampai pengajuan selesai. Versi data diverifikasi saat persetujuan agar usulan lama tidak menimpa data baru.
+- Lokasi baru, tambah/batalkan aset, nilai perolehan dan konfigurasi tetap bukan kewenangan petugas. Pengajuan bukan izin untuk menghapus atau mengubah harga.
+
+Data di portal adalah data resmi (lihat [Status data](#status-data)); hanya pembaruan langsung Pengelola dan pengajuan yang telah disetujui yang berlaku.
 
 ## Akses
 
 | Template peran | Tugas utama |
 | --- | --- |
-| ASET_PETUGAS | Membaca register, mengecek aset (termasuk Cek Cepat), mencatat History dan mencetak label. Memilih lokasi dari daftar, tidak menambah lokasi baru. Nilai perolehan dan nilai buku disembunyikan. |
-| ASET_PENGELOLA | Mengelola register dan daftar referensi, merapikan dan menambah lokasi, memeriksa kejadian, menyetujui penghapusan atau kehilangan dan membatalkan kesalahan. |
+| ASET_PETUGAS | Membaca register, mengajukan edit dan cek aset (termasuk Cek Cepat) serta riwayat, memantau keputusan, mencetak label. Memilih lokasi dari daftar, tidak menambah lokasi baru. Nilai perolehan dan nilai buku disembunyikan. |
+| ASET_PENGELOLA | Mengelola register dan daftar referensi, merapikan dan menambah lokasi, menyetujui/menolak seluruh pengajuan petugas, mengubah data langsung dan membatalkan kesalahan. |
 | ASET_KEUANGAN | Memeriksa nilai, menyetujui saldo awal, menutup bulan serta mengekspor laporan aset dan rekap persediaan. |
 | ASET_PIMPINAN | Melihat nilai, register, penyusutan dan laporan aset. |
 | PERSEDIAAN_PETUGAS | Membaca barang dan mencatat mutasi masuk atau keluar. |
 | PERSEDIAAN_PENGELOLA | Mengelola barang, mutasi, opname, koreksi dan laporan persediaan. |
 
-Migrasi membuat template peran tanpa menetapkan akun. Pilih cakupan **ALL** untuk petugas modul ini. Super Admin menerima semua izin modul. Nama teknis izin mengikuti awalan `assets.*` dan `inventory.*` sesuai aturan tabel izin Portal. Drive menyimpan lampiran kejadian di folder privat `SPH-Portal-Aset`.
+Gunakan cakupan **ALL** untuk peran Aset. Super Admin terhitung sebagai Pengelola. Penugasan awal: dua pegawai pengelola yang dinominasikan; petugas dari posisi koordinator/staf Infrastruktur, MEP dan IT, serta hanya satu pegawai SDM yang dinominasikan. Skrip `scripts/assign-asset-team.sql` memilih penempatan primer aktif dan akun portal aktif; tidak membuat akun, tidak mengubah role modul lain, dan tidak menambah role redundan pada Super Admin. ID pegawai kedua pengelola dan petugas SDM dimasukkan saat rilis secara privat, bukan disimpan dalam repository. Jalankan ulang setelah akun tim yang belum tersedia dibuat dan daftar terbaru diverifikasi. Nama teknis izin mengikuti awalan `assets.*` dan `inventory.*` sesuai aturan tabel izin Portal. Drive menyimpan lampiran kejadian di folder privat `SPH-Portal-Aset`.
 
 ## Status data
 
@@ -112,15 +120,16 @@ Rollback: deploy kembali salinan `portal-api` dan revert merge. Nama yang sudah 
 
 Hanya Pages (berkas `public/assets.js`, `public/asset-ui.js`, `public/assets.css`); tanpa migrasi dan tanpa deploy `portal-api`. Rollback: revert merge.
 
-### Rilis lokasi baku dan Cek Cepat
+### Rilis lokasi baku, Cek Cepat dan persetujuan petugas
 
-Tanpa migrasi: memakai tabel `asset_locations` dan kolom `assets.location_id`/`legacy_location` yang sudah ada.
+Migrasi aditif `20261223005748_asset_officer_approval.sql` membuat tabel privat `portal.asset_event_proposals` (RLS aktif, akses langsung dicabut) dan indeks pengajuan tertunda. Tidak mengubah data aset yang sudah ada.
 
-1. Simpan salinan `portal-api` aktif, lalu deploy `supabase/deploy/portal-api/index.ts` SHA-256 `b2ca58dfc23def30a647eb16539924c02714da5a5be3c7859c6d402abe15ca6f`, dibangun dari snapshot master `c8cdabc` (`de44d78f943de0b75e12cab5a635e9b1e427198da735fbc8805f6f34c1a6bbda`). Bila SHA-256 versi aktif lain, jalankan `node scripts/build-assets-deploy.mjs <aktif.ts> <sha256>` dan deploy hasilnya.
-2. Merge ke `master`; Pages menayangkan bundel `portal-98c951da3c7a.js`.
+1. Hentikan sementara penulisan Aset selama rilis. Simpan salinan `portal-api` aktif dan periksa SHA-256 terhadap snapshot master `c8cdabc` (`de44d78f943de0b75e12cab5a635e9b1e427198da735fbc8805f6f34c1a6bbda`).
+2. Terapkan migrasi sebelum deploy. Deploy `supabase/deploy/portal-api/index.ts`; bila snapshot produksi berubah, bangun ulang dari salinan aktif dengan `node scripts/build-assets-deploy.mjs <aktif.ts> <sha256>` agar modul lain tidak mundur.
+3. Merge ke master setelah API sehat. Pages menayangkan bundel sesuai `site-info/dist/portal-static/manifest.json`. Uji regresi, pengajuan petugas, keputusan Pengelola dan Super Admin, serta kamera HP fisik.
+4. Preview penugasan role dengan `psql -v manager_one=ID -v manager_two=ID -v sdm_officer=ID -f scripts/assign-asset-team.sql` (default ROLLBACK). Verifikasi ID pegawai, daftar penempatan, dan akun yang belum aktif. Hanya setelah persetujuan rilis jalankan lagi dengan `-v apply=true`. Simpan ID role assignment dari RETURNING untuk rollback. Buat akun yang belum tersedia melalui alur Admin biasa bila disetujui.
+5. Standardisasi lokasi dalam batch kecil, lalu buka kembali operasi Aset.
 
-Deploy `portal-api` sebelum merge. Pages baru dengan API lama mengabaikan Nama Pengguna yang diubah di Cek Cepat, menolak perubahan Lokasi di Edit Data Aset, dan tidak menampilkan **Rapikan lokasi lama**. API baru dengan Pages lama aman.
-
-Rollback: deploy kembali salinan `portal-api` dan revert merge. Lokasi yang sudah dihubungkan dan riwayat yang sudah tercatat tetap tampil dengan versi lama. Untuk melepas hubungan yang belum dikonfirmasi: `UPDATE portal.assets SET location_id=NULL,row_version=row_version+1 WHERE location_id IS NOT NULL AND legacy_location IS NOT NULL AND voided_at IS NULL;`
+**Rollback:** hentikan penulisan Aset. Sebelum mengembalikan API lama, selesaikan pengajuan yang masih tertunda dengan API baru atau nonaktifkan akses tulis/approval sementara (API lama tidak memahami jenis proposal baru). Cabut hanya role assignment yang baru dibuat jika perlu; jangan cabut Super Admin atau role modul lain. Deploy salinan API aktif sebelumnya dan revert merge; pertahankan tabel proposal/riwayat dan data yang sudah disetujui. Jika rollback darurat, jangan gunakan History approval versi lama untuk memutus pengajuan baru. Jangan menghapus seluruh relasi lokasi atau proposal secara massal.
 
 Integrasi penerimaan Pengadaan, Asetku, permintaan barang oleh unit dan cakupan per unit mengikuti tahap setelah operasional awal.

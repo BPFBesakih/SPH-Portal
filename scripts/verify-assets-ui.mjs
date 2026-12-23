@@ -301,8 +301,16 @@ try {
   if(process.env.ASSET_UI_SHOTS){await mobile.waitForTimeout(7000);await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-cek-cepat.png',fullPage:true});}
   await widthOk('Cek Cepat');
   await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await form.waitFor({state:'detached'});
-  await mobile.getByRole('heading',{name:'Baru dicek · 1 barang'}).waitFor();await mobile.getByText('Kursi rapat tersimpan.').waitFor();
+  await mobile.getByRole('heading',{name:'Baru dicek · 1 barang'}).waitFor();await mobile.getByText('Kursi rapat diajukan. Menunggu persetujuan.').waitFor();
   if(process.env.ASSET_UI_SHOTS)await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-cek-tersimpan.png'});
+  const beforeChair=one(db,"SELECT a.*,l.name location FROM assets a JOIN asset_locations l ON l.id=a.location_id WHERE a.code='BP.06.27.10-2023.301'");
+  assert.equal(beforeChair.location,'Gudang Lantai 2');
+  await go(manager,'asset-approvals');
+  await manager.locator('tr').filter({hasText:'BP.06.27.10-2023.301'}).getByRole('button',{name:'Tinjau'}).click();
+  await dialog.getByText('Lokasi: Gudang Lantai 2 → Ruang Arsip',{exact:false}).waitFor();
+  await dialog.getByLabel('Keputusan',{exact:true}).selectOption('APPROVED');
+  await dialog.getByLabel('Alasan keputusan').fill('Sesuai hasil pemeriksaan');
+  await submit();
   const chair=one(db,"SELECT a.*,l.name location FROM assets a JOIN asset_locations l ON l.id=a.location_id WHERE a.code='BP.06.27.10-2023.301'");
   assert.deepEqual([chair.location,chair.condition,chair.legacy_employee,chair.status],['Ruang Arsip','Rusak Ringan','Tamu Pura','Digunakan']);
   assert.equal(await codeField.inputValue(),'');
@@ -313,8 +321,10 @@ try {
   await mobile.locator('[data-check-result]').getByText('Aset Pemda',{exact:true}).waitFor();
   // Bila data lebih dulu diubah petugas lain, simpanan ditolak dan barang bisa dimuat ulang.
   db.prepare("UPDATE assets SET row_version=row_version+1 WHERE code='PEMDA.08.22.569'").run();
+  await form.getByText('Baik',{exact:true}).click();
   await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await mobile.getByRole('button',{name:'Muat ulang barang ini'}).click();
   await mobile.locator('[data-check-form] .form-error:empty').waitFor({state:'attached'});
+  await form.getByText('Baik',{exact:true}).click();
   await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await form.waitFor({state:'detached'});
   // Barang tidak ketemu: lokasi dan pengguna terkunci, laporannya menunggu persetujuan.
   await codeField.fill('BP.06.27.10-2023.305');await codeField.press('Enter');await form.waitFor();
@@ -336,8 +346,9 @@ try {
   },encodeQR(code,'svg',{ecc:'medium'}));
   await showQr('BP.06.27.10-2023.302');
   await mobile.getByRole('button',{name:'Kamera'}).click();await form.waitFor();
+  await form.getByText('Baik',{exact:true}).click();
   await form.getByRole('button',{name:'Simpan dan lanjut'}).click();
-  await mobile.locator('[data-camera-status]',{hasText:'Meja rapat tersimpan. Arahkan kamera ke label berikutnya.'}).waitFor();
+  await mobile.locator('[data-camera-status]',{hasText:'Meja rapat diajukan. Menunggu persetujuan. Arahkan kamera ke label berikutnya.'}).waitFor();
   await showQr('BP.06.27.10-2023.304');
   await mobile.locator('[data-check-result]').getByRole('heading',{name:'Lemari arsip'}).waitFor();
   await form.getByRole('button',{name:'Lewati'}).click();await mobile.locator('dialog[open]').waitFor();await mobile.keyboard.press('Escape');

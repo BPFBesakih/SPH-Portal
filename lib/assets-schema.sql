@@ -71,3 +71,11 @@ CREATE TABLE IF NOT EXISTS asset_barcode_reports (
  OR (status='RESOLVED' AND resolution_note IS NOT NULL AND length(trim(resolution_note)) BETWEEN 1 AND 1000 AND resolved_by IS NOT NULL AND resolved_at IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS asset_barcode_reports_status_date ON asset_barcode_reports(status,created_at,id);
+
+-- Proposal changes are separate from the official registry until a manager approves.
+CREATE TABLE IF NOT EXISTS asset_event_proposals (
+ id TEXT PRIMARY KEY REFERENCES asset_events(id), asset_version INTEGER NOT NULL,
+ changes_json TEXT NOT NULL, history_json TEXT NOT NULL, summary TEXT NOT NULL,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS asset_events_pending_lookup ON asset_events(asset_id) WHERE decision='PENDING';

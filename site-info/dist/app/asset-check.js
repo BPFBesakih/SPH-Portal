@@ -26,7 +26,7 @@ export async function checkPage(ctx) {
 function recentTable() {
   const rows=mine();
   return rows.length?section('Baru dicek · '+number(rows.length)+' barang',table([col('Jam','time'),col('Asset Code','code',r=>`<code>${esc(r.code)}</code>`),col('Nama','name'),
-    col('Hasil','result',r=>inspectionPill(r.result,r.result==='Hilang')),col('Lokasi','location'),col('Pengguna','holder')],rows.slice(0,10))):'';
+    col('Hasil','result',r=>inspectionPill(r.result,r.result==='Hilang')),col('Lokasi','location'),col('Pengguna','holder'),col('Keputusan','decision')],rows.slice(0,10))):'';
 }
 function card(ctx,asset) {
   const fact=(label,value)=>`<div data-scan-summary><dt>${esc(label)}</dt><dd>${value}</dd></div>`;
@@ -35,9 +35,10 @@ function card(ctx,asset) {
     <dl class="asset-facts">${fact('Asset Code',`<code>${esc(asset.code)}</code>`)}${fact('Tercatat di',display(asset.location_name))}${fact('Pengguna',display(asset.employee_name))}${fact('Terakhir dicek',esc(formatDate(asset.last_checked_on)))}</dl>`;
   const detail=link('Lihat Detail',listPrefix(asset)+'-list',{id:asset.id},'eye','text');
   if(Number(asset.pending_loss)===1)return section(asset.name,head+`<p class="asset-check-blocked">Barang ini dilaporkan tidak ketemu dan menunggu persetujuan. Bila barangnya ada di depan Anda, minta Pengelola Aset menolak laporannya di History, lalu pindai lagi.</p><div class="asset-record-actions">${link('Lihat usulan kehilangan',listPrefix(asset)+'-history',{asset_id:asset.id},'log')}${detail}</div>`);
+  if(Number(asset.pending_change)===1)return section(asset.name,head+'<p class="asset-check-blocked">Ada pengajuan yang menunggu persetujuan Pengelola. Data resmi belum berubah.</p>'+link('Lihat pengajuan',listPrefix(asset)+'-history',{asset_id:asset.id},'log'));
   if(['Hilang','Dihapuskan'].includes(asset.status))return section(asset.name,head+`<p class="asset-check-blocked">Barang ini sudah keluar dari register (${esc(asset.status)}). Sampaikan temuan ini kepada Pengelola Aset.</p><div class="asset-record-actions">${detail}</div>`);
   // Bidang selalu diisi nilai yang tercatat; ruangan yang sedang dicek menggantikan lokasinya.
-  return section(asset.name,head+`<form class="form asset-check-form" data-check-form><div class="form-grid">${inspectionChoices(asset.condition)}
+  return section(asset.name,head+`<form class="form asset-check-form" data-check-form><div class="form-grid">${inspectionChoices('')}
     <p class="full form-note" data-loss-note hidden>Barang tidak ditemukan. Laporan menunggu persetujuan Pengelola Aset; lokasi dan penggunanya tidak berubah.</p>
     ${locationField('Lokasi','location',ctx.masters.locations,asset.location_name)}${holderField('Nama Pengguna',ctx.masters.employees,asset.employee_name)}
     <p class="full form-note asset-check-move" data-move-note role="status"></p>${textarea('Catatan (opsional)','notes','','maxlength="2000" rows="2"')}</div>
@@ -46,20 +47,23 @@ function card(ctx,asset) {
 export function bindCheckPage(ctx,panel) {
   const room=panel.querySelector('[data-check-room]'),scan=panel.querySelector('[data-check-scan]'),result=panel.querySelector('[data-check-result]');
   const roomField=room.elements.room;
-  let camera=false,sequence=0,waiting=null;
+  let camera=false,sequence=0,waiting=null,saving=false;
   // Pengelola boleh mengetik ruangan baru; ruangan itu masuk daftar saat barang pertamanya disimpan.
   const currentRoom=()=>locationMatch(roomField)?.value||(permitted('assets.registry.manage')?roomField.value.trim():'');
   bindLocationField(roomField);
   room.addEventListener('submit',e=>e.preventDefault());
   roomField.addEventListener('change',()=>saveRoom(locationMatch(roomField)?.dataset.id));
-  const startCamera=options=>{camera=true;openCamera(scan,options).catch(e=>{camera=false;toast(e.message,true);});};
+  const startCamera=options=>{if(saving)return;camera=true;openCamera(scan,options).catch(e=>{camera=false;toast(e.message,true);});};
   panel.querySelector('[data-check-camera]').addEventListener('click',()=>startCamera());
   scan.addEventListener('submit',e=>{e.preventDefault();find(scan.elements.code.value.trim());});
   // Pilihan kamera hanya bertahan selama petugas memindai dengan kamera; mengetik kode mengembalikan fokus ke isian kode.
   scan.elements.code.addEventListener('input',()=>{camera=false;});
 
   async function find(code) {
-    if(!code)return;
+    if(!code||saving)return;
+    if(roomField.value.trim()&&!locationMatch(roomField)&&!permitted('assets.registry.manage')){
+      toast('Pilih ruangan yang terdaftar sebelum memindai.',true);roomField.focus();return;
+    }
     if(waiting)toast(waiting.name+' dilewati, belum disimpan.');
     waiting=null;
     const current=++sequence;result.textContent='Mencari aset…';
@@ -100,17 +104,23 @@ export function bindCheckPage(ctx,panel) {
     if(camera)startCamera({ignore:code,message});else scan.elements.code.focus();
   }
   async function save(form,asset,code,lost) {
-    if(form.dataset.busy)return;
+    if(form.dataset.busy||saving)return;
     const error=form.querySelector('.form-error'),button=form.querySelector('[type=submit]'),label=button.querySelector('span'),session=state.me;
     error.textContent='';form.dataset.busy='1';button.disabled=true;label.textContent='Menyimpan…';
+    saving=true;const controls=[...scan.querySelectorAll('input,button'),...form.querySelectorAll('input,textarea,select,[data-check-skip]'),roomField];
+    const disabled=controls.map(el=>el.disabled);
+    const restore=()=>controls.forEach((el,i)=>el.disabled=disabled[i]);
+    const submittedLocation=form.elements.location.value,submittedHolder=form.elements.holder_name.value;
+    controls.forEach(el=>el.disabled=true);
     try{
       const outcome=inspectionEvent('Pengecekan',form.elements.inspection_result.value,null);
       // Nama Pengguna hanya dikirim bila diubah. Lokasi selalu dikirim karena pengecekan juga mengonfirmasi tempatnya.
       const changedHolder=holderKey(form.elements.holder_name.value)!==holderKey(asset.employee_name);
-      const {asset:saved}=await post('assets/events',{asset_id:asset.id,row_version:asset.row_version,...outcome,event_date:today(),notes:form.elements.notes.value,
+      const {asset:saved,event,pending}=await post('assets/events',{asset_id:asset.id,row_version:asset.row_version,...outcome,event_date:today(),notes:form.elements.notes.value,
         ...(lost?{}:{...locationValue(form,'location'),...(changedHolder?holderValue(form):{})}),file_ids:[],backdate_reason:''});
       if(state.me!==session)return;
-      mine().unshift({time:formatTime(new Date().toISOString()),code:asset.code,name:asset.name,result:outcome.kind==='Hilang'?'Hilang':outcome.condition,location:saved?.location_name??asset.location_name,holder:saved?.employee_name??asset.employee_name});
+      const awaiting=pending||event?.decision==='PENDING';
+      mine().unshift({time:formatTime(new Date().toISOString()),code:asset.code,name:asset.name,result:outcome.kind==='Hilang'?'Hilang':outcome.condition,location:awaiting&&!lost?submittedLocation:(saved?.location_name??asset.location_name),holder:awaiting&&!lost?submittedHolder:(saved?.employee_name??asset.employee_name),decision:awaiting?'Menunggu persetujuan':'Tersimpan'});
       waiting=null;
       if(!panel.isConnected)return;
       // Lokasi baru dari Pengelola langsung tersedia untuk barang berikutnya.
@@ -120,14 +130,15 @@ export function bindCheckPage(ctx,panel) {
         roomField.dispatchEvent(new Event('input'));roomField.dispatchEvent(new Event('change'));
       }
       panel.querySelector('[data-check-recent]').innerHTML=recentTable();
-      clear(outcome.kind==='Hilang'?asset.name+' dilaporkan tidak ketemu. Menunggu persetujuan.':asset.name+' tersimpan.',code);
+      saving=false;restore();
+      clear(awaiting?asset.name+' diajukan. Menunggu persetujuan.':asset.name+' tersimpan.',code);
     }catch(e){
       if(!form.isConnected)return;
       error.textContent=e.message;
       // Biasanya karena kiriman pertama sudah tersimpan tetapi jawabannya terputus, atau petugas lain lebih dulu menyimpan.
       if(e.status===409){const retry=document.createElement('button');retry.type='button';retry.className='button text';retry.textContent='Muat ulang barang ini';retry.addEventListener('click',()=>{waiting=null;find(code);});error.append(' ',retry);}
     }finally{
-      delete form.dataset.busy;button.disabled=false;label.textContent='Simpan dan lanjut';
+      saving=false;restore();delete form.dataset.busy;button.disabled=false;label.textContent='Simpan dan lanjut';
     }
   }
 }

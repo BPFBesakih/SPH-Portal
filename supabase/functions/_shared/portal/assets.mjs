@@ -18,7 +18,8 @@ const assetFields = `a.id,a.ownership,a.code,a.barcode,a.name,a.category_id,c.na
  a.org_unit_id,coalesce(u.name,a.legacy_unit) unit_name,a.employee_id,coalesce(e.full_name,a.legacy_employee) employee_name,
  e.ended_on employee_ended_on,a.status,a.condition,a.last_checked_on,a.retired_on,a.notes,a.created_at,${assetInputAt} input_at,a.row_version,
  (SELECT count(*) FROM asset_events h WHERE h.asset_id=a.id) histories_count,
- CASE WHEN ${pendingLoss} THEN 1 ELSE 0 END pending_loss`;
+ CASE WHEN ${pendingLoss} THEN 1 ELSE 0 END pending_loss,
+ CASE WHEN EXISTS (SELECT 1 FROM asset_events pending WHERE pending.asset_id=a.id AND pending.decision='PENDING') THEN 1 ELSE 0 END pending_change`;
 const masterTables = Object.freeze({
   categories: 'asset_categories',
   subcategories: 'asset_subcategories',
@@ -202,6 +203,9 @@ async function assetLinkLocations(db, user, b) {
       target = row.id;
     }
     const previous = link.from_location_id ? text(link.from_location_id, 'Lokasi sebelumnya', 100) : null;
+    const selection = ' FROM assets WHERE voided_at IS NULL AND location_id ' + (previous ? '=?' : 'IS NULL') + ' AND legacy_location IN (' + texts.map(() => '?').join(',') + ')';
+    const selectionArgs = [...previous ? [previous] : [], ...texts];
+    assert(!await one(db, "SELECT id" + selection + " AND EXISTS (SELECT 1 FROM asset_events h WHERE h.asset_id=assets.id AND h.decision='PENDING') LIMIT 1", ...selectionArgs), 'Ada aset menunggu persetujuan pada lokasi ini. Selesaikan usulan terlebih dahulu.', 409);
     const result = await run(db, 'UPDATE assets SET location_id=?,updated_at=?,row_version=row_version+1 WHERE voided_at IS NULL AND location_id ' + (previous ? '=?' : 'IS NULL') + ' AND legacy_location IN (' + texts.map(() => '?').join(',') + ')', target, now(), ...previous ? [previous] : [], ...texts);
     const changed = Number(result.changes);
     assert(changed > 0, 'Penulisan "' + texts[0] + '" sudah dihubungkan. Muat ulang halaman.', 409);
@@ -413,18 +417,49 @@ async function assetEdit(db, user, id, b, voiding) {
       ok: true
     };
   }
+  await assertNoPending(db, id);
+  assert(!old.retired_on && !['Hilang', 'Dihapuskan'].includes(old.status), 'Aset sudah keluar dari register.', 409);
+  const pending = !await can(db, user, 'assets.registry.manage');
+  if (pending) assert(b.acquisition_cost === undefined, 'Harga perolehan hanya dapat diubah Pengelola Aset.', 403);
   const {fields} = await assetMetadata(db, user, b, old);
   const first = await one(db, 'SELECT min(event_date) AS first_date FROM asset_events WHERE asset_id=?', id);
   assert(!first?.first_date || fields.acquired_on <= first.first_date, 'Tanggal perolehan melampaui riwayat pertama.');
   assert(old.row_version === b.row_version, 'Data sudah berubah. Muat ulang sebelum menyimpan.', 409);
+  const deferred = pending ? [] : null;
   const extra = {
-    ...await assetLocationChange(db, user, old, b),
-    ...await assetHolderChange(db, user, old, b, 'Diubah lewat Edit Data Aset')
+    ...await assetLocationChange(db, user, old, b, deferred),
+    ...await assetHolderChange(db, user, old, b, 'Diubah lewat Edit Data Aset', deferred)
   };
-  await update(db, 'assets', id, b.row_version, {
+  const changes = {
     ...fields,
     ...extra
-  });
+  };
+  if (pending) {
+    const summary = await assetChangeSummary(db, old, changes);
+    if (!summary) return {
+      ...await assetDetail(db, user, id),
+      pending: false
+    };
+    const event = await insert(db, 'asset_events', {
+      asset_id: id,
+      kind: 'Edit Data Aset',
+      event_date: today(),
+      notes: 'Usulan pembaruan data aset',
+      from_location_id: old.location_id,
+      location_id: changes.location_id ?? null,
+      from_employee_id: old.employee_id,
+      employee_id: changes.employee_id ?? null,
+      decision: 'PENDING',
+      recorded_by: user.id
+    });
+    await saveAssetProposal(db, user, old, event, changes, deferred, summary);
+    return {
+      ...await assetDetail(db, user, id),
+      event,
+      pending: true
+    };
+  }
+  await update(db, 'assets', id, b.row_version, changes);
   await audit(db, user, 'UPDATE', 'assets', id, {
     fields: [...Object.keys(fields), ...Object.keys(extra)]
   });
@@ -433,7 +468,7 @@ async function assetEdit(db, user, id, b, voiding) {
 async function assertNoPending(db, id) {
   assert(!await one(db, "SELECT id FROM asset_events WHERE asset_id=? AND decision='PENDING'", id), 'Selesaikan persetujuan yang terbuka untuk aset ini.', 409);
 }
-async function assetLocationChange(db, user, a, b) {
+async function assetLocationChange(db, user, a, b, deferred = null) {
   const next = await assetLocationInput(db, user, b);
   if (!next || next.id === a.location_id && (next.id || !a.legacy_location)) return {};
   const from = await locationName(db, a), changes = {
@@ -443,7 +478,7 @@ async function assetLocationChange(db, user, a, b) {
   if (holderKey(from) === holderKey(next.name)) return changes;
   await assertNoPending(db, a.id);
   assert(!a.retired_on && !['Hilang', 'Dihapuskan'].includes(a.status), 'Aset sudah keluar dari register.', 409);
-  const event = await insert(db, 'asset_events', {
+  const h = {
     asset_id: a.id,
     kind: 'Pindah Lokasi',
     event_date: today(),
@@ -456,25 +491,21 @@ async function assetLocationChange(db, user, a, b) {
     employee_id: null,
     decision: 'APPROVED',
     recorded_by: user.id
-  });
-  await audit(db, user, 'RECORD', 'asset_events', event.id, {
-    asset_id: a.id,
-    kind: 'Pindah Lokasi',
-    source: 'edit'
-  });
+  };
+  await recordAssetHistory(db, user, h, deferred);
   return changes;
 }
-async function assetHolderChange(db, user, a, b, source) {
+async function assetHolderChange(db, user, a, b, source, deferred = null) {
   if (b.holder_name === undefined && b.employee_id === undefined) return {};
   const next = await assetHolder(db, b);
   const changed = next.employee_id && a.employee_id ? next.employee_id !== a.employee_id : holderKey(next.name) !== holderKey(await holderName(db, a));
-  if (changed) return await assetHolderEvent(db, user, a, next, source);
+  if (changed) return await assetHolderEvent(db, user, a, next, source, deferred);
   return next.employee_id && !a.employee_id ? {
     employee_id: next.employee_id,
     legacy_employee: null
   } : {};
 }
-async function assetHolderEvent(db, user, a, holder, source) {
+async function assetHolderEvent(db, user, a, holder, source, deferred = null) {
   await assertNoPending(db, a.id);
   const kind = holder.name ? 'Penyerahan' : 'Pengembalian';
   const keepStatus = kind === 'Pengembalian' && a.status !== 'Digunakan';
@@ -493,15 +524,66 @@ async function assetHolderEvent(db, user, a, holder, source) {
     recorded_by: user.id
   };
   const changes = assetEventChanges(a, h, holder, keepStatus);
-  const event = await insert(db, 'asset_events', h);
-  await audit(db, user, 'RECORD', 'asset_events', event.id, {
-    asset_id: a.id,
-    kind,
-    source
-  });
+  await recordAssetHistory(db, user, h, deferred);
   return changes;
 }
-async function assetEventList(db, q) {
+async function recordAssetHistory(db, user, h, deferred = null) {
+  if (deferred) {
+    deferred.push(h);
+    return;
+  }
+  const event = await insert(db, 'asset_events', h);
+  await audit(db, user, 'RECORD', 'asset_events', event.id, {
+    asset_id: h.asset_id,
+    kind: h.kind
+  });
+}
+async function assetChangeSummary(db, old, changes) {
+  const next = {
+    ...old,
+    ...changes
+  }, parts = [];
+  const add = (label, from, to) => {
+    if (String(from ?? '') !== String(to ?? '')) parts.push(label + ': ' + (from ?? '—') + ' → ' + (to ?? '—'));
+  };
+  for (const [key, label] of [['name', 'Nama'], ['acquired_on', 'Tanggal perolehan'], ['life_months', 'Umur ekonomis (bulan)'], ['source', 'Sumber'], ['notes', 'Catatan'], ['status', 'Status'], ['condition', 'Kondisi'], ['last_checked_on', 'Terakhir dicek']]) add(label, old[key], next[key]);
+  if (old.subcategory_id !== next.subcategory_id) {
+    const previous = await get(db, 'asset_subcategories', old.subcategory_id), current = await get(db, 'asset_subcategories', next.subcategory_id);
+    const previousCat = await get(db, 'asset_categories', previous.category_id), currentCat = await get(db, 'asset_categories', current.category_id);
+    add('Subkategori', previousCat.code + '.' + previous.code + ' ' + previous.name, currentCat.code + '.' + current.code + ' ' + current.name);
+  }
+  if (old.org_unit_id !== next.org_unit_id) {
+    const from = old.org_unit_id ? (await get(db, 'org_units', old.org_unit_id)).name : old.legacy_unit, to = next.org_unit_id ? (await get(db, 'org_units', next.org_unit_id)).name : next.legacy_unit;
+    add('Bidang', from, to);
+    if (from === to) parts.push('Konfirmasi bidang: ' + (to || '—'));
+  }
+  if (old.location_id !== next.location_id || old.legacy_location !== next.legacy_location) {
+    const from = await locationName(db, old), to = await locationName(db, next);
+    add('Lokasi', from, to);
+    if (from === to) parts.push('Konfirmasi lokasi baku: ' + (to || '—'));
+  }
+  if (old.employee_id !== next.employee_id || old.legacy_employee !== next.legacy_employee) {
+    const from = await holderName(db, old), to = await holderName(db, next);
+    add('Nama Pengguna', from, to);
+    if (from === to) parts.push('Konfirmasi pengguna terdaftar: ' + (to || '—'));
+  }
+  return parts.join('\n');
+}
+async function saveAssetProposal(db, user, a, event, changes, history, summary) {
+  await insert(db, 'asset_event_proposals', {
+    id: event.id,
+    asset_version: a.row_version + 1,
+    changes_json: JSON.stringify(changes),
+    history_json: JSON.stringify(history),
+    summary: summary || 'Konfirmasi ' + event.kind
+  });
+  await update(db, 'assets', a.id, a.row_version, {});
+  await audit(db, user, 'SUBMIT', 'asset_events', event.id, {
+    asset_id: a.id,
+    kind: event.kind
+  }, event.backdate_reason || '');
+}
+async function assetEventList(db, user, q) {
   const where = [], args = [];
   for (const [param, column] of [['ownership', 'a.ownership'], ['asset_id', 'h.asset_id'], ['decision', 'h.decision']]) {
     if (q.get(param)) {
@@ -509,11 +591,16 @@ async function assetEventList(db, q) {
       args.push(text(q.get(param), 'Filter', 100));
     }
   }
+  if (q.get('mine') === '1') {
+    where.push('h.recorded_by=?');
+    args.push(user.id);
+  }
   const {page, page_size} = pageSettings(q);
-  const from = ' FROM asset_events h JOIN assets a ON a.id=h.asset_id' + (where.length ? ' WHERE ' + where.join(' AND ') : '');
+  const from = ' FROM asset_events h JOIN assets a ON a.id=h.asset_id LEFT JOIN asset_event_proposals proposal ON proposal.id=h.id LEFT JOIN users recorder ON recorder.id=h.recorded_by LEFT JOIN employees reporter ON reporter.id=recorder.employee_id LEFT JOIN users decider ON decider.id=h.decided_by LEFT JOIN employees reviewer ON reviewer.id=decider.employee_id' + (where.length ? ' WHERE ' + where.join(' AND ') : '');
   const total = Number((await one(db, 'SELECT count(*) AS n' + from, ...args)).n);
   const rows = await all(db, `SELECT h.id,h.asset_id,a.code asset_code,a.name asset_name,h.kind,h.event_date,h.notes,h.condition,
-  h.from_location_id,h.location_id,h.from_employee_id,h.employee_id,h.decision,h.decision_reason,h.decided_at,h.possible_duplicate,h.row_version` + from + ' ORDER BY h.event_date DESC,h.created_at DESC,h.id DESC LIMIT ? OFFSET ?', ...args, page_size, (page - 1) * page_size);
+  h.from_location_id,h.location_id,h.from_employee_id,h.employee_id,h.decision,h.decision_reason,h.decided_at,h.backdate_reason,h.possible_duplicate,h.row_version,proposal.summary proposal_summary,
+  coalesce(reporter.full_name,recorder.username) reporter_name,coalesce(reviewer.full_name,decider.username) reviewer_name` + from + ' ORDER BY h.event_date DESC,h.created_at DESC,h.id DESC LIMIT ? OFFSET ?', ...args, page_size, (page - 1) * page_size);
   const files = rows.length ? await all(db, `SELECT x.event_id,f.id,f.original_name,f.size_bytes,f.mime_type FROM asset_event_files x JOIN files f ON x.file_id=f.id
   WHERE x.event_id IN (__IDS__) AND f.status='AVAILABLE' ORDER BY x.created_at,x.id`.replace('__IDS__', rows.map(() => '?').join(',')), ...rows.map(r => r.id)) : [];
   for (const row of rows) row.files = files.filter(f => f.event_id === row.id);
@@ -584,7 +671,7 @@ async function assetRecordEvent(db, user, b) {
   const files = b.file_ids ?? [];
   assert(Array.isArray(files) && files.length <= 8 && files.every(id => typeof id === 'string') && new Set(files).size === files.length, 'Daftar lampiran tidak valid.');
   assert(kind !== 'Penghapusan' || files.length, 'Berita acara wajib dilampirkan untuk penghapusan.');
-  const pending = ['Penghapusan', 'Hilang'].includes(kind);
+  const pending = !await can(db, user, 'assets.registry.manage') || ['Penghapusan', 'Hilang'].includes(kind);
   const holder = kind === 'Penyerahan' ? await assetHolder(db, b) : kind === 'Pengembalian' ? {
     employee_id: null,
     legacy_employee: null,
@@ -592,7 +679,7 @@ async function assetRecordEvent(db, user, b) {
   } : null;
   const checking = kind === 'Pengecekan' && (b.holder_name !== undefined || b.employee_id !== undefined);
   assert(!checking || day === current, 'Nama Pengguna hanya bisa diubah pada pengecekan hari ini.');
-  const location = await assetLocationInput(db, user, b, 'Lokasi tujuan'), from = await locationName(db, a);
+  const location = kind === 'Hilang' ? undefined : await assetLocationInput(db, user, b, 'Lokasi tujuan'), from = await locationName(db, a);
   const moved = location?.id && holderKey(location.name) !== holderKey(from);
   const h = {
     asset_id: a.id,
@@ -600,7 +687,7 @@ async function assetRecordEvent(db, user, b) {
     event_date: day,
     backdate_reason,
     notes: joinNotes(optionalText(b.notes, 'Catatan', 2000), holder && transferNote(await holderName(db, a), holder.name), moved && locationNote(from, location.name)),
-    condition: b.condition ? enumValue(b.condition, conditions, 'Kondisi') : null,
+    condition: kind !== 'Hilang' && b.condition ? enumValue(b.condition, conditions, 'Kondisi') : null,
     from_location_id: a.location_id,
     from_employee_id: a.employee_id,
     location_id: location?.id ?? null,
@@ -608,7 +695,14 @@ async function assetRecordEvent(db, user, b) {
     decision: pending ? 'PENDING' : 'APPROVED',
     recorded_by: user.id
   };
+  assert(kind !== 'Pengecekan' || h.condition, 'Pilih kondisi hasil pengecekan.');
   const changes = assetEventChanges(a, h, holder);
+  const deferred = pending ? [] : null;
+  const holderChanges = checking ? await assetHolderChange(db, user, a, b, 'Diubah lewat Cek Cepat', deferred) : {};
+  const combined = {
+    ...changes,
+    ...holderChanges
+  };
   const event = await insert(db, 'asset_events', h);
   for (const id of files) {
     const file = await claimFile(db, user, id);
@@ -618,18 +712,17 @@ async function assetRecordEvent(db, user, b) {
       file_id: id
     });
   }
-  const holderChanges = checking ? await assetHolderChange(db, user, a, b, 'Diubah lewat Cek Cepat') : {};
-  await update(db, 'assets', a.id, b.row_version, pending ? {} : {
-    ...changes,
-    ...holderChanges
-  });
-  await audit(db, user, pending ? 'SUBMIT' : 'RECORD', 'asset_events', event.id, {
-    asset_id: a.id,
-    kind
-  }, backdate_reason || '');
+  if (pending) await saveAssetProposal(db, user, a, event, combined, deferred, await assetChangeSummary(db, a, combined)); else {
+    await update(db, 'assets', a.id, b.row_version, combined);
+    await audit(db, user, 'RECORD', 'asset_events', event.id, {
+      asset_id: a.id,
+      kind
+    }, backdate_reason || '');
+  }
   return {
     event,
-    asset: (await assetDetail(db, user, a.id)).asset
+    asset: (await assetDetail(db, user, a.id)).asset,
+    pending
   };
 }
 async function assetDecide(db, user, id, b) {
@@ -639,7 +732,13 @@ async function assetDecide(db, user, id, b) {
   const reason = decision === 'REJECTED' ? text(b.reason, 'Alasan penolakan', 1000) : optionalText(b.reason, 'Catatan keputusan', 1000);
   const a = await get(db, 'assets', event.asset_id);
   if (decision === 'APPROVED') {
-    const changes = assetEventChanges(a, event);
+    const proposal = await one(db, 'SELECT * FROM asset_event_proposals WHERE id=?', id);
+    if (proposal) assert(a.row_version === proposal.asset_version, 'Aset berubah sejak usulan dibuat. Tolak dan ajukan ulang.', 409);
+    assert(!a.voided_at && !a.retired_on && !['Hilang', 'Dihapuskan'].includes(a.status), 'Aset sudah keluar dari register.', 409);
+    const changes = proposal ? JSON.parse(proposal.changes_json) : assetEventChanges(a, event);
+    if (changes.employee_id) await assetActiveReference(db, 'employees', changes.employee_id, 'Pengguna');
+    if (changes.location_id) await assetActiveReference(db, 'asset_locations', changes.location_id, 'Lokasi');
+    if (changes.org_unit_id) await assetActiveReference(db, 'org_units', changes.org_unit_id, 'Bidang');
     if (changes.retired_on) {
       const month = changes.retired_on.slice(0, 7);
       const closed = await one(db, `SELECT p.month FROM asset_depreciation_periods p
@@ -648,6 +747,13 @@ async function assetDecide(db, user, id, b) {
       assert(!closed, 'Tanggal keluar memengaruhi periode penyusutan yang telah ditutup.', 409);
     }
     await update(db, 'assets', a.id, a.row_version, changes);
+    if (proposal) for (const h of JSON.parse(proposal.history_json)) await recordAssetHistory(db, user, {
+      ...h,
+      decision: 'APPROVED',
+      decided_by: user.id,
+      decided_at: now(),
+      decision_reason: reason
+    });
   }
   const updated = await update(db, 'asset_events', id, b.row_version, {
     decision,
@@ -813,14 +919,17 @@ export async function assetRoutes({db, user, p, method, body = {}, url}) {
     }
     const voiding = method === 'POST' && action === 'void' && p.length === 4;
     if (method === 'PATCH' && p.length === 3 || voiding) {
-      await requireAsset(db, user, voiding ? 'assets.registry.void' : 'assets.registry.manage');
+      if (voiding) await requireAsset(db, user, 'assets.registry.void'); else if (!await can(db, user, 'assets.registry.manage')) {
+        await requireAsset(db, user, 'assets.registry.read');
+        await requireAsset(db, user, 'assets.events.record');
+      }
       return await tx(db, async () => await assetEdit(db, user, id, body, voiding));
     }
   }
   if (resource === 'events') {
     if (method === 'GET' && p.length === 2) {
       await requireAsset(db, user, 'assets.events.read');
-      return await assetEventList(db, q);
+      return await assetEventList(db, user, q);
     }
     if (method === 'POST' && p.length === 2) {
       await requireAsset(db, user, 'assets.events.record');

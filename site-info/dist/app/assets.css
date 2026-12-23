@@ -165,3 +165,5 @@
   .asset-check .asset-inspection-option { padding: 8px 10px; line-height: 1.25; }
   .asset-location-table .field { min-width: 0; }
 }
+
+.asset-proposal-summary { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 36rem; }

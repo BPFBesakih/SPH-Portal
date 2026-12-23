@@ -17,13 +17,14 @@ function fixture(t) {
   insert(db,'user_roles',{user_id:user.id,role_id:one(db,'SELECT id FROM roles WHERE code=?',role).id,scope_kind:'ALL'});
   return user;
  }
- const manager=person('ASET_PENGELOLA'), officer=person('ASET_PETUGAS'), outsider=person('PERSEDIAAN_PETUGAS'), finance=person('ASET_KEUANGAN');
+ const manager=person('ASET_PENGELOLA'), officer=person('ASET_PETUGAS'), outsider=person('PERSEDIAAN_PETUGAS'), finance=person('ASET_KEUANGAN'), superadmin=person('SUPER_ADMIN');
  const call=(user,method,path,body={},query={})=>assetRoutes({db,user,p:path.split('/'),method,body,url:new URL('http://local/?'+new URLSearchParams(query))});
  const cat=call(manager,'POST','assets/categories',{code:'06',name:'Aktiva lainnya',life_months:48}).item;
  const sub=call(manager,'POST','assets/subcategories',{category_id:cat.id,code:'27',name:'Penyimpanan data'}).item;
  const location=call(manager,'POST','assets/locations',{name:'Gudang'}).item;
  const body={operation_id:randomUUID(),name:'Flashdisk',acquired_on:'2024-10-12',acquisition_cost:100000,subcategory_id:sub.id,quantity:2,condition:'Baik'};
- return {db,manager,officer,outsider,finance,call,cat,sub,body,location};
+ const approve=(event,user=manager)=>call(user,'POST','assets/events/'+event.id+'/decision',{decision:'APPROVED',row_version:event.row_version}).event;
+ return {db,manager,officer,outsider,finance,superadmin,call,approve,cat,sub,body,location};
 }
 
 test('Kode per subkategori berurutan, kekal setelah perubahan dan pembatalan, simpan ulang idempoten',t=>{
@@ -63,19 +64,21 @@ test('Scan mengenali kode lama dan ID tanpa mencocokkan potongan kode',t=>{
 });
 
 test('Serah terima atomik, bukti privat dan persetujuan penghapusan terikat pada riwayat',t=>{
- const {db,manager,officer,outsider,call,body,location}=fixture(t);
+ const {db,manager,officer,outsider,call,approve,body,location}=fixture(t);
  const a=call(manager,'POST','assets/register',body).rows[0];
  const employee=insert(db,'employees',{employee_no:'0001',full_name:'Pegawai Uji',employment_status:'AKTIF',joined_on:'2024-01-01'});
  const base={asset_id:a.id,event_date:today(),row_version:1};
  assert.throws(()=>call(officer,'POST','assets/events',{...base,kind:'Penyerahan'}),{status:422});
  assert.equal(one(db,'SELECT count(*) n FROM asset_events').n,0);
- call(officer,'POST','assets/events',{...base,kind:'Penyerahan',employee_id:employee.id,location_id:location.id});
+ const handover=call(officer,'POST','assets/events',{...base,kind:'Penyerahan',employee_id:employee.id,location_id:location.id});
+ assert.equal(handover.event.decision,'PENDING');assert.equal(get(db,'assets',a.id).status,'Tersedia');
+ approve(handover.event);
  assert.equal(get(db,'assets',a.id).status,'Digunakan');
  assert.equal(get(db,'assets',a.id).employee_id,employee.id);
  assert.throws(()=>call(officer,'POST','assets/events',{...base,kind:'Pengembalian'}),{status:409});
- assert.throws(()=>call(officer,'POST','assets/events',{...base,row_version:2,kind:'Penghapusan'}),{status:422});
+ assert.throws(()=>call(officer,'POST','assets/events',{...base,row_version:get(db,'assets',a.id).row_version,kind:'Penghapusan'}),{status:422});
  const file=insert(db,'files',{storage_key:randomUUID(),original_name:'berita.pdf',mime_type:'application/pdf',size_bytes:11,checksum:'test',status:'AVAILABLE',uploaded_by:officer.id});
- const request=call(officer,'POST','assets/events',{...base,row_version:2,kind:'Penghapusan',file_ids:[file.id]}).event;
+ const request=call(officer,'POST','assets/events',{...base,row_version:get(db,'assets',a.id).row_version,kind:'Penghapusan',file_ids:[file.id]}).event;
  assert.equal(get(db,'assets',a.id).status,'Digunakan');
  assert.equal(fileAllowed(db,officer,file.id),true);
  assert.equal(fileAllowed(db,outsider,file.id),false);
@@ -164,12 +167,15 @@ test('Nama Pengguna diketik bebas, ditautkan ke pegawai bila namanya cocok, dan 
  assert.equal(relinked.employee_id,employee.id);
  assert.equal(histories(linked.id).length,0);
  // Tambah Riwayat Penyerahan menerima nama bebas dan tidak mewajibkan lokasi tujuan.
- call(officer,'POST','assets/events',{asset_id:free.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',notes:'Dipinjam',row_version:cleared.row_version});
+ call(manager,'POST','assets/events',{asset_id:free.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',notes:'Dipinjam',row_version:cleared.row_version});
  const handed=get(db,'assets',free.id);
  assert.deepEqual([handed.employee_id,handed.legacy_employee,handed.status],[null,'Tamu Pura','Digunakan']);
  assert(histories(free.id).some(e=>e.kind==='Penyerahan' && e.notes==='Dipinjam · Pengguna: — → Tamu Pura'));
- // Petugas tanpa izin kelola tidak bisa mengubah pengguna lewat Edit.
- assert.throws(()=>call(officer,'PATCH','assets/register/'+free.id,{holder_name:'Lain',row_version:handed.row_version}),{status:403});
+ // Petugas mengajukan perubahan; data resmi tetap.
+ const proposed=call(officer,'PATCH','assets/register/'+free.id,{holder_name:'Lain',row_version:handed.row_version});
+ assert.equal(proposed.pending,true);assert.equal(get(db,'assets',free.id).legacy_employee,'Tamu Pura');
+ call(manager,'POST','assets/events/'+proposed.event.id+'/decision',{decision:'APPROVED',row_version:proposed.event.row_version});
+ assert.equal(get(db,'assets',free.id).legacy_employee,'Lain');
 });
 
 test('Nama Pengguna: nama pegawai berspasi ganda tetap cocok, tanda strip berarti kosong, dan pengosongan selalu tercatat di History',t=>{
@@ -255,7 +261,7 @@ test('Hasil inventarisasi memiliki empat pilihan dan kehilangan tetap melalui pe
  const asset=call(manager,'POST','assets/register',{...body,quantity:1,location_id:location.id}).rows[0];
  const detail=()=>call(officer,'GET','assets/register/'+asset.id).asset;
  const list=result=>call(officer,'GET','assets/register',{}, {inspection_result:result}).rows;
- const event=(kind,condition)=>call(officer,'POST','assets/events',{asset_id:asset.id,kind,condition,event_date:today(),row_version:detail().row_version}).event;
+ const event=(kind,condition)=>call(kind==='Hilang'?officer:manager,'POST','assets/events',{asset_id:asset.id,kind,condition,event_date:today(),row_version:detail().row_version}).event;
  assert.equal(detail().pending_loss,0);
  assert.equal(list('Baik').length,1);
  event('Pengecekan','Rusak Ringan');assert.equal(detail().condition,'Rusak Ringan');assert.equal(list('Rusak Ringan').length,1);
@@ -297,9 +303,9 @@ test('Lokasi di Edit Data Aset: mengikuti daftar baku, tercatat di History, dan 
  assert.equal(other.location_id,moved.location_id);
  assert.equal(one(db,'SELECT count(*) n FROM asset_locations').n,2);
  assert.throws(()=>call(manager,'POST','assets/locations',{name:'ruang rapat'}),{status:409});
- // Kondisi dan status tetap hanya lewat riwayat; petugas tidak bisa mengedit data aset.
+ // Kondisi dan status tetap hanya lewat riwayat; petugas hanya dapat mengajukan lokasi yang dikenal.
  assert.throws(()=>call(manager,'PATCH','assets/register/'+a.id,{condition:'Rusak Berat',row_version:moved.row_version}),/status atau kondisi/);
- assert.throws(()=>call(officer,'PATCH','assets/register/'+a.id,{location_id:location.id,row_version:moved.row_version}),{status:403});
+ assert.throws(()=>call(officer,'PATCH','assets/register/'+a.id,{location_name:'Ruang entah',row_version:moved.row_version}),/belum ada di daftar/);
  // Lokasi dan Nama Pengguna yang diubah bersama menghasilkan dua riwayat; pengosongan lokasi juga tercatat.
  const both=call(manager,'PATCH','assets/register/'+a.id,{location_id:null,holder_name:'Tamu',row_version:moved.row_version}).asset;
  assert.deepEqual([both.location_name,both.employee_name,both.status],[null,'Tamu','Digunakan']);
@@ -311,11 +317,16 @@ test('Lokasi di Edit Data Aset: mengikuti daftar baku, tercatat di History, dan 
 });
 
 test('Cek Cepat: kondisi, lokasi dan pengguna tersimpan sekali kirim, untuk aset BP dan Pemda',t=>{
- const {db,manager,officer,call,body,location}=fixture(t);
+ const {db,manager,officer,call,approve,body,location}=fixture(t);
  const employee=insert(db,'employees',{employee_no:'0008',full_name:'Ni Luh Sari',employment_status:'AKTIF',joined_on:'2024-01-01'});
  const room=call(manager,'POST','assets/locations',{name:'Ruang Arsip'}).item;
  const a=call(manager,'POST','assets/register',{...body,quantity:1,location_id:location.id}).rows[0];
- const check=(asset,extra)=>call(officer,'POST','assets/events',{asset_id:asset.id,kind:'Pengecekan',event_date:today(),row_version:asset.row_version,...extra});
+ const check=(asset,extra)=>{
+  const response=call(officer,'POST','assets/events',{asset_id:asset.id,kind:'Pengecekan',event_date:today(),row_version:asset.row_version,...extra});
+  assert.equal(response.pending,true);assert.equal(response.asset.condition,asset.condition);
+  approve(response.event);
+  return {...response,asset:call(officer,'GET','assets/register/'+asset.id).asset};
+ };
  const {event,asset}=check(a,{condition:'Rusak Ringan',location_id:room.id,holder_name:'ni luh sari',notes:'Roda patah'});
  assert.deepEqual([asset.condition,asset.location_name,asset.employee_id,asset.status,asset.last_checked_on],['Rusak Ringan','Ruang Arsip',employee.id,'Digunakan',today()]);
  assert.equal(event.notes,'Roda patah · Lokasi: Gudang → Ruang Arsip');
@@ -334,7 +345,7 @@ test('Cek Cepat: kondisi, lokasi dan pengguna tersimpan sekali kirim, untuk aset
  assert.equal(get(db,'assets',a.id).row_version,again.asset.row_version);
  assert.equal(rows().length,3);
  // Barang dalam perbaikan tidak bisa berganti pengguna lewat pengecekan; seluruh kiriman dibatalkan.
- const repair=call(officer,'POST','assets/events',{asset_id:a.id,kind:'Perbaikan',event_date:today(),row_version:again.asset.row_version}).asset;
+ const repair=call(manager,'POST','assets/events',{asset_id:a.id,kind:'Perbaikan',event_date:today(),row_version:again.asset.row_version}).asset;
  assert.throws(()=>check(repair,{condition:'Baik',holder_name:'Tamu'}),/perbaikan/);
  assert.equal(rows().length,4);
  // Aset Pemda hasil impor dipindai tanpa memilih kelompok dan memakai lokasi yang sama.
@@ -374,7 +385,7 @@ test('Penulisan lokasi lama dihubungkan ke daftar baku tanpa kehilangan teks asl
  assert.equal(one(db,"SELECT count(*) n FROM audit_events WHERE action='LINK'").n,1);
  // Aset yang lokasinya sudah dikonfirmasi di lapangan tidak ikut berpindah saat hubungan diperbaiki.
  const rapat=get(db,'assets',ids[2]);
- call(officer,'POST','assets/events',{asset_id:rapat.id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_id:rapat.location_id,row_version:rapat.row_version});
+ call(manager,'POST','assets/events',{asset_id:rapat.id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_id:rapat.location_id,row_version:rapat.row_version});
  assert.deepEqual(link(manager,[{texts:['R. Rapat lt.1'],from_location_id:rapat.location_id,name:'Ruang Rapat Lantai 2'}]),{assets:1,created:1});
  assert.equal(get(db,'assets',ids[2]).location_id,rapat.location_id);
  assert.equal(call(officer,'GET','assets/register/'+ids[3]).asset.location_name,'Ruang Rapat Lantai 2');
@@ -396,4 +407,38 @@ test('Usulan lokasi baku mengelompokkan penulisan yang setara dan memisahkan lan
  assert.deepEqual(by('Ruang Rapat').texts.map(r=>r.text),['R. Rapat','Ruangan Rapat']); // memakai nama yang sudah ada di daftar
  assert.deepEqual([by('Sekretariat').similar,by('Sekertariat').similar],[['Sekertariat'],['Sekretariat']]);
  assert.equal(groups.reduce((sum,g)=>sum+g.texts.length,0),rows.length);
+});
+
+test('Pengajuan Edit: satu Pengelola atau Super Admin menyetujui; data resmi, izin dan jejak keputusan dijaga',t=>{
+ const {db,manager,superadmin,officer,outsider,call,approve,body,location}=fixture(t);
+ const a=call(manager,'POST','assets/register',{...body,quantity:1,location_id:location.id}).rows[0];
+ const room=call(manager,'POST','assets/locations',{name:'Ruang IT'}).item;
+ assert.throws(()=>call(outsider,'PATCH','assets/register/'+a.id,{name:'Tidak sah',row_version:a.row_version}),{status:403});
+ assert.throws(()=>call(officer,'PATCH','assets/register/'+a.id,{acquisition_cost:5,row_version:a.row_version}),{status:403});
+ assert.throws(()=>call(officer,'POST','assets/register',{...body,operation_id:randomUUID()}),{status:403});
+ const proposal=call(officer,'PATCH','assets/register/'+a.id,{name:'Monitor',location_id:room.id,holder_name:'Tim IT',row_version:a.row_version});
+ assert.equal(proposal.pending,true);assert.equal(proposal.event.decision,'PENDING');
+ assert.deepEqual([proposal.asset.name,proposal.asset.location_id,proposal.asset.employee_name,proposal.asset.pending_change],[a.name,location.id,null,1]);
+ assert.throws(()=>call(officer,'PATCH','assets/register/'+a.id,{name:'Ganda',row_version:proposal.asset.row_version}),{status:409});
+ assert.throws(()=>call(manager,'PATCH','assets/register/'+a.id,{name:'Konflik',row_version:proposal.asset.row_version}),{status:409});
+ assert.throws(()=>approve(proposal.event,officer),{status:403});
+ assert.throws(()=>approve(proposal.event,outsider),{status:403});
+ const inbox=call(manager,'GET','assets/events',{},{decision:'PENDING'}).rows;
+ assert.equal(inbox.length,1);assert.match(inbox[0].proposal_summary,/Lokasi: Gudang → Ruang IT/);
+ assert.match(inbox[0].proposal_summary,/Nama: Flashdisk → Monitor/);
+ assert.equal(call(officer,'GET','assets/events',{},{mine:1}).total,1);
+ approve(proposal.event,superadmin);
+ const after=call(officer,'GET','assets/register/'+a.id).asset;
+ assert.deepEqual([after.name,after.location_id,after.employee_name,after.pending_change],['Monitor',room.id,'Tim IT',0]);
+ assert.equal(get(db,'asset_events',proposal.event.id).decided_by,superadmin.id);
+ assert.throws(()=>approve(proposal.event,manager),{status:409});
+ const reject=call(officer,'PATCH','assets/register/'+a.id,{name:'Gagal',row_version:after.row_version});
+ call(manager,'POST','assets/events/'+reject.event.id+'/decision',{decision:'REJECTED',reason:'Data tidak sesuai',row_version:reject.event.row_version});
+ assert.equal(get(db,'assets',a.id).name,'Monitor');
+ const direct=call(superadmin,'PATCH','assets/register/'+a.id,{name:'Monitor Baru',row_version:get(db,'assets',a.id).row_version}).asset;
+ assert.equal(direct.name,'Monitor Baru');assert.equal(direct.pending_change,0);
+ const stale=call(officer,'PATCH','assets/register/'+a.id,{name:'Usulan lama',row_version:direct.row_version});
+ run(db,'UPDATE assets SET row_version=row_version+1 WHERE id=?',a.id);
+ assert.throws(()=>approve(stale.event),{status:409});
+ assert.equal(get(db,'assets',a.id).name,'Monitor Baru');
 });
