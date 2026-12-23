@@ -442,3 +442,55 @@ test('Pengajuan Edit: satu Pengelola atau Super Admin menyetujui; data resmi, iz
  assert.throws(()=>approve(stale.event),{status:409});
  assert.equal(get(db,'assets',a.id).name,'Monitor Baru');
 });
+
+test('Cek petugas yang sama dengan catatan langsung tersimpan; perubahan disetujui sekaligus per ruangan',t=>{
+ const {db,manager,officer,outsider,call,body,location}=fixture(t);
+ const room=call(manager,'POST','assets/locations',{name:'Ruang Arsip'}).item;
+ const [a,b,c,d,e]=call(manager,'POST','assets/register',{...body,quantity:5,location_id:location.id}).rows;
+ const check=(asset,extra={})=>call(officer,'POST','assets/events',{asset_id:asset.id,kind:'Pengecekan',condition:'Baik',event_date:today(),row_version:get(db,'assets',asset.id).row_version,...extra});
+ // Tanpa perubahan: tersimpan tanpa pengajuan, atas nama petugas, dan boleh memuat catatan.
+ const same=check(a,{location_id:location.id,holder_name:'',notes:'Lengkap'});
+ assert.deepEqual([same.pending,same.event.decision,same.event.recorded_by,same.event.notes],[false,'APPROVED',officer.id,'Lengkap']);
+ assert.deepEqual([same.asset.last_checked_on,same.asset.pending_change,same.asset.condition],[today(),0,'Baik']);
+ assert.equal(one(db,'SELECT count(*) n FROM asset_event_proposals').n,0);
+ // Kondisi, lokasi, pengguna, atau tanggal mundur tetap menunggu persetujuan.
+ const moved=check(b,{location_id:room.id}), broken=check(c,{condition:'Rusak Berat',location_id:location.id}), held=check(d,{holder_name:'Tamu'});
+ for(const r of [moved,broken,held])assert.deepEqual([r.pending,r.event.decision],[true,'PENDING']);
+ const yesterday=new Date(Date.parse(today()+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+ const fresh=call(manager,'POST','assets/register',{...body,quantity:1,location_id:room.id,operation_id:randomUUID()}).rows[0];
+ const back=check(fresh,{event_date:yesterday,backdate_reason:'Dicatat di kertas'});
+ assert.equal(back.pending,true);
+ const lost=check(e,{kind:'Hilang',condition:undefined});
+ // Pengelompokan memakai ruangan yang diusulkan; barang hilang terpisah.
+ const rooms=()=>call(manager,'GET','assets/events/rooms').rooms.map(r=>[r.room,r.total,r.pemda]);
+ assert.deepEqual(rooms(),[['Gudang',2,0],['Ruang Arsip',2,0]]);
+ assert.throws(()=>call(officer,'GET','assets/events/rooms'),{status:403});
+ const list=params=>call(manager,'GET','assets/events',{},{decision:'PENDING',...params}).rows.map(r=>r.asset_id).sort();
+ assert.deepEqual(list({review:'ROOM',room:'Ruang Arsip'}),[b.id,fresh.id].sort());
+ assert.deepEqual(list({review:'SOLO'}),[e.id]);
+ const approve=(user,events)=>call(user,'POST','assets/events/approve',{events:events.map(({event})=>({id:event.id,row_version:event.row_version}))});
+ assert.throws(()=>approve(officer,[moved]),{status:403});assert.throws(()=>approve(outsider,[moved]),{status:403});
+ assert.throws(()=>approve(manager,[]),{status:422});assert.throws(()=>approve(manager,[moved,moved]),{status:422});
+ // Barang hilang tidak bisa diselipkan; seluruh kiriman dibatalkan.
+ assert.throws(()=>approve(manager,[moved,lost]),/satu per satu/);
+ assert.equal(get(db,'assets',b.id).location_id,location.id);
+ // Usulan yang datanya sudah berubah dilewati beserta alasannya, sisanya tetap tersimpan.
+ run(db,'UPDATE assets SET row_version=row_version+1 WHERE id=?',c.id);
+ const result=approve(manager,[moved,broken,held]);
+ assert.equal(result.approved,2);
+ assert.deepEqual(result.skipped.map(s=>[s.id,s.asset_code]),[[broken.event.id,c.code]]);assert.match(result.skipped[0].reason,/ajukan ulang/);
+ assert.deepEqual([get(db,'assets',b.id).location_id,get(db,'assets',c.id).condition,get(db,'assets',d.id).legacy_employee,get(db,'assets',d.id).status],[room.id,'Baik','Tamu','Digunakan']);
+ assert.equal(one(db,"SELECT decided_by FROM asset_events WHERE asset_id=? AND kind='Penyerahan'",d.id).decided_by,manager.id);
+ // Diulang karena sinyal putus: tidak ada yang tercatat dua kali.
+ assert.deepEqual(approve(manager,[moved,held]),{approved:0,skipped:[moved,held].map((r,i)=>({id:r.event.id,asset_code:[b,d][i].code,reason:'Riwayat ini sudah diputuskan.'}))});
+ assert.equal(one(db,"SELECT count(*) n FROM asset_events WHERE asset_id=? AND kind='Penyerahan'",d.id).n,1);
+ // Menolak tetap wajib beralasan; menyetujui satu pengajuan tidak.
+ const decide=(event,extra)=>call(manager,'POST','assets/events/'+event.id+'/decision',{row_version:event.row_version,...extra});
+ assert.throws(()=>decide(broken.event,{decision:'REJECTED'}),{status:422});
+ decide(broken.event,{decision:'REJECTED',reason:'Ajukan ulang'});decide(lost.event,{decision:'APPROVED',reason:''});
+ assert.equal(get(db,'assets',e.id).status,'Hilang');
+ assert.deepEqual(rooms(),[['Ruang Arsip',1,0]]);
+ // Aset tanpa lokasi muncul sebagai kelompok tersendiri.
+ run(db,'UPDATE assets SET location_id=NULL WHERE id=?',a.id);check(a,{condition:'Rusak Ringan'});
+ assert.deepEqual(list({review:'ROOM',room:'-'}),[a.id]);
+});

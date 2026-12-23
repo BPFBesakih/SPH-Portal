@@ -32,7 +32,7 @@ Perapian bukan perpindahan barang, jadi tidak masuk History; jejaknya ada di aud
 3. Pilih hasil: Baik, Rusak ringan, Rusak berat, atau Tidak ketemu/hilang. Periksa Lokasi dan Nama Pengguna. Bila berbeda dari catatan, layar menuliskan perubahan yang akan disimpan.
 4. Tekan **Simpan dan lanjut**. Kamera terbuka lagi untuk barang berikutnya dan mengabaikan label yang baru saja diproses.
 
-Satu simpanan petugas membuat pengajuan **Pengecekan** dengan usulan kondisi, lokasi dan Nama Pengguna. Kondisi harus dipilih secara aktif, ruangan yang tidak terdaftar ditolak untuk petugas, dan pencarian dikunci selama pengiriman. Setelah disetujui oleh salah satu Pengelola atau Super Admin, tanggal terakhir dicek dan data resmi diperbarui secara atomik; perubahan pengguna menjadi riwayat Penyerahan atau Pengembalian tersendiri. Bila sinyal putus, tekan **Muat ulang barang ini**: status menunggu persetujuan menunjukkan pengajuan sudah diterima, bukan data resmi sudah berubah. Cek Cepat memerlukan internet.
+Hasil yang sama dengan catatan resmi (kondisi, lokasi dan Nama Pengguna tidak berubah) **langsung tersimpan** dan tanggal terakhir dicek diperbarui. Bila ada yang berubah, simpanan petugas menjadi pengajuan **Pengecekan** dengan usulan kondisi, lokasi dan Nama Pengguna; layar memberi tahu mana yang berlaku sebelum disimpan. Kondisi harus dipilih secara aktif, ruangan yang tidak terdaftar ditolak untuk petugas, dan pencarian dikunci selama pengiriman. Setelah disetujui oleh salah satu Pengelola atau Super Admin, tanggal terakhir dicek dan data resmi diperbarui secara atomik; perubahan pengguna menjadi riwayat Penyerahan atau Pengembalian tersendiri. Bila sinyal putus, tekan **Muat ulang barang ini**: status menunggu persetujuan menunjukkan pengajuan sudah diterima, bukan data resmi sudah berubah. Cek Cepat memerlukan internet.
 
 - Barang tanpa label atau label rusak: **Hilang Barcode**.
 - Barang yang tidak ketemu: ketik kodenya, pilih **Tidak ketemu/hilang**. Status resmi Hilang menunggu persetujuan Pengelola Aset. Pengelola menemukan usulannya di Daftar Aset lewat **Saringan lainnya → Hasil inventarisasi → Tidak ketemu/hilang**, lalu **Lihat usulan kehilangan**.
@@ -41,9 +41,12 @@ Satu simpanan petugas membuat pengajuan **Pengecekan** dengan usulan kondisi, lo
 
 ### 3. Pengajuan & Persetujuan
 
+- **Tanpa persetujuan:** pengecekan petugas bertanggal hari ini yang hasilnya sama dengan catatan resmi. Yang bertambah hanya riwayat dan tanggal ceknya. Pengecekan bertanggal mundur tetap diajukan.
 - Petugas dapat mengajukan **Edit Data Aset**, **Cek Cepat**, serta perubahan lewat **Tambah Riwayat/Pengecekan**. Data resmi tidak berubah saat pengajuan; hanya versi data dan jejak usulan dicatat.
 - Pengelola Aset dan Super Admin dapat mengedit atau mencatat pengecekan langsung tanpa persetujuan tambahan. Untuk kehilangan dan penghapusan, tahap persetujuan yang sudah ada tetap dipertahankan.
-- Buka **Asset → Pengajuan & Persetujuan**. Petugas melihat pengajuan sendiri; pengelola melihat usulan BP dan Pemda, pengaju serta rincian perubahan. Cukup satu pengelola atau Super Admin menyetujui. Penolakan wajib beralasan dan tidak mengubah data resmi.
+- Buka **Asset → Pengajuan & Persetujuan**. Petugas melihat pengajuan sendiri. Pengelola melihat pengajuan BP dan Pemda **per ruangan** (ruangan yang diusulkan, atau lokasi tercatat bila barang tidak pindah): buka satu ruangan, periksa perubahannya, hapus centang yang meragukan, lalu tekan **Setujui** sekali untuk paling banyak 50 pengajuan. Cukup satu pengelola atau Super Admin menyetujui.
+- Pengajuan yang datanya sudah berubah dilewati dan alasannya ditampilkan; pengajuan lain tetap tersimpan. Menolak dilakukan lewat **Tinjau** dan wajib beralasan; menyetujui tidak perlu alasan. Penolakan tidak mengubah data resmi.
+- **Barang hilang dan penghapusan** tampil terpisah dan selalu ditinjau satu per satu.
 - Satu aset hanya boleh memiliki satu pengajuan terbuka. Perubahan lain, termasuk perapian lokasi, diblokir sampai pengajuan selesai. Versi data diverifikasi saat persetujuan agar usulan lama tidak menimpa data baru.
 - Lokasi baru, tambah/batalkan aset, nilai perolehan dan konfigurasi tetap bukan kewenangan petugas. Pengajuan bukan izin untuk menghapus atau mengubah harga.
 

@@ -227,6 +227,23 @@ try{
   assert.equal(checked.event.notes,'Lokasi: Gudang Lantai 1 → Pos Jaga');
   assert.equal((await one(db,'SELECT count(*) n FROM asset_events WHERE asset_id=?',chairs[0].id)).n,2);
   await assert.rejects(route(officer,'assets/events','','POST',{asset_id:chairs[1].id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_name:'Ruang Entah',row_version:2}),/belum ada di daftar/);
+  // Cek petugas yang sama dengan catatan langsung tersimpan; perubahannya disetujui sekaligus per ruangan.
+  const confirmed=await route(officer,'assets/events','','POST',{asset_id:chairs[0].id,kind:'Pengecekan',condition:'Rusak Ringan',event_date:today(),location_id:guardPost.id,row_version:approved.row_version});
+  assert.deepEqual([confirmed.pending,confirmed.event.decision,confirmed.event.recorded_by],[false,'APPROVED',officer.id]);
+  const visitors=[await old('911','Pos Jaga Lama'),await old('912','Pos Jaga Lama')],batch=[];
+  for(const v of visitors)batch.push((await route(officer,'assets/events','','POST',{asset_id:v.id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_id:guardPost.id,row_version:1})).event);
+  assert.deepEqual((await route(manager,'assets/events/rooms')).rooms.map(r=>[r.room,r.total,r.pemda]),[['Pos Jaga',2,0]]);
+  assert.equal((await route(manager,'assets/events','decision=PENDING&review=ROOM&room=Pos+Jaga')).total,2);
+  assert.equal((await route(manager,'assets/events','decision=PENDING&review=SOLO')).total,0);
+  await assert.rejects(route(officer,'assets/events/rooms'),e=>e.status===403);
+  const send=()=>route(manager,'assets/events/approve','','POST',{events:batch.map(e=>({id:e.id,row_version:e.row_version}))});
+  await assert.rejects(route(officer,'assets/events/approve','','POST',{events:[{id:batch[0].id,row_version:1}]}),e=>e.status===403);
+  await pg.query('UPDATE portal.assets SET row_version=row_version+1 WHERE id=$1',[visitors[1].id]);
+  const outcome=await send();
+  assert.deepEqual([outcome.approved,outcome.skipped.map(s=>s.id)],[1,[batch[1].id]]);
+  assert.equal((await one(db,'SELECT location_id FROM assets WHERE id=?',visitors[0].id)).location_id,guardPost.id);
+  await route(manager,'assets/events/'+batch[1].id+'/decision','','POST',{decision:'REJECTED',reason:'Ajukan ulang',row_version:batch[1].row_version});
+  console.log('PASS cek tanpa perubahan langsung tersimpan dan persetujuan per ruangan');
   // Memperbaiki hubungan yang keliru tidak memindahkan barang yang tempatnya sudah dikonfirmasi.
   assert.deepEqual(await route(manager,'assets/location-links','','POST',{links:[{texts:['GUDANG LT.1','Gudang Lantai 1'],from_location_id:store.id,location_id:guardPost.id}]}),{assets:1,created:0});
   const relocated=(await route(manager,'assets/register/'+chairs[2].id,'','PATCH',{location_name:'Ruang Arsip',row_version:2})).asset;

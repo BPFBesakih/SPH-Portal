@@ -298,6 +298,7 @@ try {
   assert.equal(await form.getByLabel('Lokasi',{exact:false}).inputValue(),'Ruang Arsip');
   assert.equal(await mobile.locator('[data-move-note]').textContent(),'Lokasi akan diubah dari Gudang Lantai 2 ke Ruang Arsip.');
   await form.getByText('Rusak ringan').click();await form.getByLabel('Nama Pengguna').fill('Tamu Pura');
+  await mobile.locator('[data-move-note]',{hasText:'Perubahan ini menunggu persetujuan Pengelola.'}).waitFor();
   if(process.env.ASSET_UI_SHOTS){await mobile.waitForTimeout(7000);await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-cek-cepat.png',fullPage:true});}
   await widthOk('Cek Cepat');
   await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await form.waitFor({state:'detached'});
@@ -306,14 +307,25 @@ try {
   const beforeChair=one(db,"SELECT a.*,l.name location FROM assets a JOIN asset_locations l ON l.id=a.location_id WHERE a.code='BP.06.27.10-2023.301'");
   assert.equal(beforeChair.location,'Gudang Lantai 2');
   await go(manager,'asset-approvals');
+  await manager.locator('tr').filter({hasText:'Ruang Arsip'}).getByRole('link',{name:'Buka'}).click();
   await manager.locator('tr').filter({hasText:'BP.06.27.10-2023.301'}).getByRole('button',{name:'Tinjau'}).click();
   await dialog.getByText('Lokasi: Gudang Lantai 2 → Ruang Arsip',{exact:false}).waitFor();
+  // Alasan wajib hanya saat menolak.
+  await dialog.getByLabel('Keputusan',{exact:true}).selectOption('REJECTED');
+  assert.equal(await dialog.getByLabel('Alasan',{exact:false}).evaluate(el=>el.required),true);
   await dialog.getByLabel('Keputusan',{exact:true}).selectOption('APPROVED');
-  await dialog.getByLabel('Alasan keputusan').fill('Sesuai hasil pemeriksaan');
-  await submit();
+  await submit();await manager.getByText('Tidak ada lagi pengajuan yang menunggu di ruangan ini.').waitFor();
   const chair=one(db,"SELECT a.*,l.name location FROM assets a JOIN asset_locations l ON l.id=a.location_id WHERE a.code='BP.06.27.10-2023.301'");
   assert.deepEqual([chair.location,chair.condition,chair.legacy_employee,chair.status],['Ruang Arsip','Rusak Ringan','Tamu Pura','Digunakan']);
   assert.equal(await codeField.inputValue(),'');
+  // Hasil yang sama dengan catatan langsung tersimpan tanpa pengajuan.
+  await codeField.fill('BP.06.27.10-2023.301');await codeField.press('Enter');await form.waitFor();
+  await form.getByText('Rusak ringan').click();
+  assert.equal(await mobile.locator('[data-move-note]').textContent(),'Sama dengan catatan, langsung tersimpan.');
+  if(process.env.ASSET_UI_SHOTS){await mobile.waitForTimeout(7000);await mobile.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-cek-sama.png',fullPage:true});}
+  await form.getByRole('button',{name:'Simpan dan lanjut'}).click();await form.waitFor({state:'detached'});
+  await mobile.getByText('Kursi rapat tersimpan.').waitFor();
+  assert.equal(one(db,"SELECT count(*) n FROM asset_events WHERE decision='PENDING'").n,0);
   // Label Pemda di halaman yang sama; ruangan tetap terisi setelah halaman dimuat ulang.
   await mobile.reload();await mobile.locator('[data-asset-page="asset-check"][data-bound]').waitFor();
   assert.equal(await room.inputValue(),'Ruang Arsip');
@@ -352,8 +364,34 @@ try {
   await showQr('BP.06.27.10-2023.304');
   await mobile.locator('[data-check-result]').getByRole('heading',{name:'Lemari arsip'}).waitFor();
   await form.getByRole('button',{name:'Lewati'}).click();await mobile.locator('dialog[open]').waitFor();await mobile.keyboard.press('Escape');
+  // Pengelola menyetujui satu ruangan sekaligus. Usulan yang datanya sudah berubah dilewati dan alasannya ditampilkan.
+  const lampId=one(db,"SELECT id FROM assets WHERE code='PEMDA.08.22.569'").id;
+  await go(manager,'asset-approvals');
+  await manager.getByRole('heading',{name:'Barang hilang dan penghapusan · 1 pengajuan'}).waitFor();
+  if(process.env.ASSET_UI_SHOTS){await manager.waitForTimeout(7000);await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/setuju-ruangan.png',fullPage:true});}
+  await manager.locator('tr').filter({hasText:'Ruang Arsip'}).getByRole('link',{name:'Buka'}).click();
+  const approveButton=manager.locator('[data-as-action="approve-room"]');
+  await manager.getByText('2 dari 2 dicentang').waitFor();assert.match(await approveButton.textContent(),/Setujui 2 pengajuan/);
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/setuju-daftar.png',fullPage:true});
+  await manager.setViewportSize({width:390,height:844});
+  assert(await manager.locator('body').evaluate(el=>el.scrollWidth<=window.innerWidth),'Persetujuan ruangan melampaui layar HP.');
+  if(process.env.ASSET_UI_SHOTS){await manager.waitForTimeout(700);await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-setuju-daftar.png'});}
+  // Tombol Setujui menempel di bawah layar walau daftarnya lebih panjang dari layar.
+  await manager.setViewportSize({width:390,height:600});await manager.evaluate(()=>scrollTo(0,0));
+  const bar=await approveButton.boundingBox();assert(bar.y+bar.height<=600&&bar.y>450,'Tombol Setujui tidak menempel di bawah layar.');
+  await manager.getByLabel('Centang semua').uncheck();assert(await approveButton.isDisabled());
+  await manager.getByLabel('Setujui BP.06.27.10-2023.302').check();
+  assert.match(await approveButton.textContent(),/Setujui 1 pengajuan/);
+  await approveButton.click();await manager.getByText('1 dari 1 dicentang').waitFor();
+  assert.equal(one(db,"SELECT l.name FROM assets a JOIN asset_locations l ON l.id=a.location_id WHERE a.code='BP.06.27.10-2023.302'").name,'Ruang Arsip');
+  db.prepare('UPDATE assets SET row_version=row_version+1 WHERE id=?').run(lampId);
+  await approveButton.click();
+  await dialog.getByText('Aset berubah sejak usulan dibuat. Tolak dan ajukan ulang.',{exact:false}).waitFor();
+  if(process.env.ASSET_UI_SHOTS)await manager.screenshot({path:process.env.ASSET_UI_SHOTS+'/hp-setuju-dilewati.png'});
+  await manager.keyboard.press('Escape');
+  assert.equal(one(db,"SELECT count(*) n FROM asset_events WHERE decision='PENDING'").n,2);
   assert.deepEqual(failures,[]);
-  console.log('Lulus: desktop dan HP, register, cetak QR massal, ekspor, History, mutasi, laporan, kamera QR sintetis, batas izin, rapikan lokasi lama, dan Cek Cepat.');
+  console.log('Lulus: desktop dan HP, register, cetak QR massal, ekspor, History, mutasi, laporan, kamera QR sintetis, batas izin, rapikan lokasi lama, Cek Cepat, dan persetujuan per ruangan.');
 } finally {
   await browser?.close();await new Promise(done=>server.close(done));db.close();rmSync(dir,{recursive:true,force:true});
 }

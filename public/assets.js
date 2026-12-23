@@ -3,6 +3,7 @@ import {esc,formatDate,formDialog,icon,number,toast} from './ui.js';
 import {encodeQR} from './vendor/qr.js';
 import {assetInspectionPill,historyInspectionPill,inspectionChoices,inspectionEvent,inspectionOptions,inspectionResult,inspectionText,action,changed,col,display,downloadExcel,filterForm,heading,holderBlank,href,input,inputTime,latestFirst,link,money,monthNow,navigate,opts,orderSelect,pager,pill,printPreview,read,section,select,stat,table,textarea,today} from './asset-ui.js';
 import {barcodeReportPage,barcodeReportAction} from './asset-barcode-reports.js';
+import {approvalsPage,approveRoom,bindApprovals} from './asset-approvals.js';
 import {bindCheckPage,checkPage} from './asset-check.js';
 import {bindLocationField,holderField,holderValue,locationField,locationValue,lookup,lookupId,openCamera} from './asset-fields.js';
 import {bindLocationTexts,locationTextsAction,locationTextsNotice,locationTextsPage} from './asset-locations.js';
@@ -147,14 +148,6 @@ async function historyPage(ctx) {
   ctx.events=data.rows;
   return heading(assetTitles[ctx.route],ctx.params.asset_id?'Riwayat satu aset.':'',ctx.params.asset_id?link('Seluruh History',ctx.route,{},'log'):eventWrite()&&regRead()?link('Pilih aset untuk riwayat',ctx.prefix+'-scan',{},'search','primary'):'')+section('',eventTable(ctx,data.rows)+pager(ctx,data.total));
 }
-async function approvalsPage(ctx){
-  const manager=permitted('assets.events.approve'),decision=ctx.params.decision===undefined?(manager?'PENDING':'ALL'):ctx.params.decision;
-  const data=await read('assets/events',{decision:decision==='ALL'?'':decision,mine:manager?'':'1',page:ctx.params.page,page_size:25});
-  ctx.events=data.rows;
-  const controls=filterForm(select('Status','decision',[{id:'ALL',name:'Semua status'},{id:'PENDING',name:'Menunggu persetujuan'},{id:'APPROVED',name:'Disetujui'},{id:'REJECTED',name:'Ditolak'}],decision,null),ctx.route);
-  return heading(manager?'Persetujuan Aset':'Pengajuan Saya',manager?'Tinjau perubahan aset BP dan Pemda. Data resmi berubah setelah disetujui.':'Pantau pengajuan perubahanmu dan hasil keputusan Pengelola.')+
-    section('',controls+eventTable(ctx,data.rows)+pager(ctx,data.total));
-}
 async function masterPage(ctx) {
   const kind=masterPath(ctx),[m,notice]=await Promise.all([getMasters(ctx),kind==='locations'?locationTextsNotice():'']),rows=m[kind];
   ctx.masters=m;
@@ -177,7 +170,7 @@ export async function loadAssetsPage(route='assets') {
   else if(route==='asset-reports'||route.endsWith('-depreciation'))content=await financePage(ctx);
   else if(route.endsWith('-list'))content=params.id?await detailPage(ctx):await registerPage(ctx);
   else if(route==='asset-check')content=await checkPage(ctx);
-  else if(route==='asset-approvals')content=await approvalsPage(ctx);
+  else if(route==='asset-approvals')content=await approvalsPage(ctx,eventTable);
   else if(route.endsWith('-scan'))content=scanPage(ctx);
   else if(route==='asset-locations'&&params.view)content=await locationTextsPage(ctx,getMasters);
   else if(route.endsWith('-history'))content=await historyPage(ctx);
@@ -330,6 +323,7 @@ export function bindAssetsPage(main=document) {
   if(scan){scan.addEventListener('submit',e=>{e.preventDefault();runScan(ctx,scan);});scan.elements.code.focus({preventScroll:true});}
   if(ctx.route==='asset-check')bindCheckPage(ctx,panel);
   if(ctx.locationGroups)bindLocationTexts(ctx,panel);
+  if(ctx.approvals)bindApprovals(ctx,panel);
   panel.addEventListener('change',e=>{
     if(!e.target.matches('[data-pick-label],[data-all-labels]'))return;
     const choices=[...panel.querySelectorAll('[data-pick-label]')],all=panel.querySelector('[data-all-labels]');
@@ -354,11 +348,14 @@ export function bindAssetsPage(main=document) {
       else if(type==='event-new')await eventForm(ctx,asset);
       else if(type==='event-decide') {
         const row=ctx.events.find(r=>r.id===id);
-        formDialog('Tinjau '+row.kind+' · '+row.asset_code,
-          '<div class="full"><strong>Pengaju: '+esc(row.reporter_name||'—')+'</strong><p>Tanggal kejadian: '+esc(formatDate(row.event_date))+'</p><div class="asset-proposal-summary">'+esc([row.notes,row.proposal_summary,row.backdate_reason?'Alasan tanggal mundur: '+row.backdate_reason:''].filter(Boolean).join('\n')||'—')+'</div></div>'+select('Keputusan','decision',[{id:'APPROVED',name:'Setujui'},{id:'REJECTED',name:'Tolak'}],'','Pilih keputusan','required')+textarea('Alasan keputusan','reason','','required'),async d=>{
+        const modal=formDialog('Tinjau '+row.kind+' · '+row.asset_code,
+          '<div class="full"><strong>Pengaju: '+esc(row.reporter_name||'—')+'</strong><p>Tanggal kejadian: '+esc(formatDate(row.event_date))+'</p><div class="asset-proposal-summary">'+esc([row.notes,row.proposal_summary,row.backdate_reason?'Alasan tanggal mundur: '+row.backdate_reason:''].filter(Boolean).join('\n')||'—')+'</div></div>'+select('Keputusan','decision',[{id:'APPROVED',name:'Setujui'},{id:'REJECTED',name:'Tolak'}],'','Pilih keputusan','required')+textarea('Alasan (wajib bila menolak)','reason','','maxlength="1000"'),async d=>{
           await post('assets/events/'+row.id+'/decision',{...d,row_version:row.row_version});changed('Keputusan tersimpan.');
         });
-      } else if(type==='location-link')locationTextsAction(ctx,panel);
+        const f=modal.querySelector('form');
+        f.elements.decision.addEventListener('change',()=>{f.elements.reason.required=f.elements.decision.value==='REJECTED';});
+      } else if(type==='approve-room')await approveRoom(ctx,panel);
+      else if(type==='location-link')locationTextsAction(ctx,panel);
       else if(type.startsWith('master-'))masterForm(ctx,id);
       else if(type==='label')await labelPreview([asset]);
       else if(type==='labels'){

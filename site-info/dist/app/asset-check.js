@@ -92,6 +92,10 @@ export function bindCheckPage(ctx,panel) {
       const parts=[];
       if(!lost()&&to&&holderKey(to)!==holderKey(from))parts.push(from?`Lokasi akan diubah dari ${from} ke ${to}.`:`Lokasi akan diisi ${to}.`);
       if(!lost()&&holderKey(form.elements.holder_name.value)!==holderKey(asset.employee_name))parts.push('Nama Pengguna akan diubah dan dicatat di History.');
+      // Petugas tahu sebelum menyimpan apakah hasilnya langsung tersimpan atau menunggu Pengelola (aturannya sama dengan server).
+      const outcome=form.elements.inspection_result.value;
+      if(!lost()&&!permitted('assets.registry.manage')&&outcome)
+        parts.push(parts.length||outcome!==asset.condition?'Perubahan ini menunggu persetujuan Pengelola.':'Sama dengan catatan, langsung tersimpan.');
       move.textContent=parts.join(' ');
     };
     form.addEventListener('input',update);update();
