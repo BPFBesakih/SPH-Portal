@@ -494,3 +494,30 @@ test('Cek petugas yang sama dengan catatan langsung tersimpan; perubahan disetuj
  run(db,'UPDATE assets SET location_id=NULL WHERE id=?',a.id);check(a,{condition:'Rusak Ringan'});
  assert.deepEqual(list({review:'ROOM',room:'-'}),[a.id]);
 });
+
+test('Setiap ruangan di daftar pengajuan bisa dibuka, termasuk lokasi lama berupa strip atau berspasi tepi',t=>{
+ const {db,manager,officer,call,sub}=fixture(t);
+ const texts=['-',' -- ',null,'Gudang A\n','\u00a0Gudang A ','Pos - 1'];
+ const assets=texts.map((legacy_location,i)=>insert(db,'assets',{ownership:'REGULER',category_id:sub.category_id,subcategory_id:sub.id,code:'BP.06.27.10-2023.80'+i,barcode:'BP.06.27.10-2023.80'+i,
+  name:'Kursi '+i,acquired_on:'2023-10-01',acquisition_cost:0,life_months:48,status:'Tersedia',condition:'Baik',legacy_id:'ruang-'+i,legacy_location}));
+ for(const a of assets)call(officer,'POST','assets/events',{asset_id:a.id,kind:'Pengecekan',condition:'Rusak Ringan',event_date:today(),row_version:a.row_version});
+ // Lokasi baku yang terlanjur bernama "-" juga berarti tanpa lokasi.
+ const dash=insert(db,'asset_locations',{name:'-',org_unit_id:null});
+ run(db,'UPDATE assets SET location_id=? WHERE id=?',dash.id,assets[0].id);
+ const rooms=call(manager,'GET','assets/events/rooms').rooms;
+ assert.deepEqual(rooms.map(r=>[r.room,r.total]),[['',3],['Gudang A',2],['Pos - 1',1]]);
+ for(const r of rooms)assert.equal(call(manager,'GET','assets/events',{},{decision:'PENDING',review:'ROOM',room:r.room||'-'}).total,r.total);
+});
+
+test('Aset salah input bisa dibatalkan setelah pengajuannya ditolak, tetapi tidak bila pengajuan masih terbuka atau riwayatnya berlaku',t=>{
+ const {db,manager,officer,call,body}=fixture(t);
+ const [a,b]=call(manager,'POST','assets/register',{...body,quantity:2}).rows;
+ const version=asset=>get(db,'assets',asset.id).row_version;
+ const cancel=asset=>call(manager,'POST','assets/register/'+asset.id+'/void',{reason:'Salah input',row_version:version(asset)});
+ const {event}=call(officer,'POST','assets/events',{asset_id:a.id,kind:'Pengecekan',condition:'Rusak Berat',event_date:today(),row_version:version(a)});
+ assert.throws(()=>cancel(a),/persetujuan yang terbuka/);
+ call(manager,'POST','assets/events/'+event.id+'/decision',{decision:'REJECTED',reason:'Aset salah input',row_version:event.row_version});
+ cancel(a);assert.ok(get(db,'assets',a.id).voided_at);
+ call(officer,'POST','assets/events',{asset_id:b.id,kind:'Pengecekan',condition:'Baik',event_date:today(),row_version:version(b)});
+ assert.throws(()=>cancel(b),/usulan penghapusan/);
+});

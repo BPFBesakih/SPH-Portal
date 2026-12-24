@@ -236,6 +236,13 @@ try{
   assert.equal((await route(manager,'assets/events','decision=PENDING&review=ROOM&room=Pos+Jaga')).total,2);
   assert.equal((await route(manager,'assets/events','decision=PENDING&review=SOLO')).total,0);
   await assert.rejects(route(officer,'assets/events/rooms'),e=>e.status===403);
+  // Lokasi lama berupa strip atau berspasi tepi tetap bisa dibuka dari daftar ruangan.
+  const odd=[];
+  for(const [n,text] of [['921','-'],['922','Ruang Tepi\n'],['923','\u00a0Ruang Tepi']])odd.push((await route(officer,'assets/events','','POST',{asset_id:(await old(n,text)).id,kind:'Pengecekan',condition:'Rusak Berat',event_date:today(),row_version:1})).event);
+  const oddRooms=(await route(manager,'assets/events/rooms')).rooms;
+  assert.deepEqual(oddRooms.map(r=>[r.room,r.total]).sort(),[['',1],['Pos Jaga',2],['Ruang Tepi',2]]);
+  for(const r of oddRooms)assert.equal((await route(manager,'assets/events',new URLSearchParams({decision:'PENDING',review:'ROOM',room:r.room||'-'}).toString())).total,r.total);
+  for(const e of odd)await route(manager,'assets/events/'+e.id+'/decision','','POST',{decision:'REJECTED',reason:'Uji',row_version:e.row_version});
   const send=()=>route(manager,'assets/events/approve','','POST',{events:batch.map(e=>({id:e.id,row_version:e.row_version}))});
   await assert.rejects(route(officer,'assets/events/approve','','POST',{events:[{id:batch[0].id,row_version:1}]}),e=>e.status===403);
   await pg.query('UPDATE portal.assets SET row_version=row_version+1 WHERE id=$1',[visitors[1].id]);
@@ -280,4 +287,40 @@ try{
   await pg.exec(roleSql); // idempotent
   assert.equal((await rolesFor(m1)).filter(r=>r==='ASET_PENGELOLA').length,1);
   console.log('PASS penugasan rilis: dua pengelola, SDM terpilih, tim teknis, Super Admin, idempoten');
+
+  // Versi SQL Editor (tanpa psql): pratinjau dan isian keliru tidak mengubah apa pun, hasil akhirnya sama dengan versi psql.
+  const editorFile=readFileSync(new URL('./assign-asset-team-editor.sql',import.meta.url),'utf8');
+  const editor=async (values,apply=false)=>{
+    let sql=editorFile;
+    for(const [slot,value] of [['ISI PENGELOLA 1',values[0]],['ISI PENGELOLA 2',values[1]],['ISI PETUGAS SDM',values[2]]]){
+      assert.equal(sql.split("'"+slot+"'").length,2);
+      sql=sql.replace("'"+slot+"'",()=>"'"+value.replaceAll("'","''")+"'");
+    }
+    assert.equal(sql.split('false AS terapkan').length,2);
+    return (await pg.query(apply?sql.replace('false AS terapkan','true AS terapkan'):sql)).rows;
+  };
+  const team=[m1,m2,hr,tech,superTech,other],rolesNow=async()=>Promise.all(team.map(rolesFor)),expected=await rolesNow();
+  await pg.exec("DELETE FROM public.app_user_roles WHERE role_id IN (SELECT id FROM public.app_roles WHERE code IN ('ASET_PENGELOLA','ASET_PETUGAS')) AND user_id IN ("+team.map(p=>"'"+p.user.id+"'").join(',')+")");
+  const cleared=await rolesNow();assert.notDeepEqual(cleared,expected);
+  const noAccount=await insert(db,'employees',{employee_no:'9017',full_name:'Tanpa Akun',employment_status:'AKTIF',joined_on:'2024-01-01'});
+  await insert(db,'employee_placements',{employee_id:noAccount.id,position_id:it.id,valid_from:'2024-01-01',is_primary:1});
+  // Nama, nomor pegawai, dan ID sama-sama diterima; huruf besar/kecil dan spasi ganda diabaikan.
+  const names=[' Manager-ONE ','9012',hr.employee.id];
+  const preview=await editor(names);
+  assert.match(preview[0].hasil,/^PRATINJAU/);
+  const status=rows=>Object.fromEntries(rows.filter(r=>r.nama).map(r=>[r.nama,[r.peran,r.hasil]]));
+  assert.deepEqual(status(preview),{'manager-one':['ASET_PENGELOLA','Akan diberi peran'],'manager-two':['ASET_PENGELOLA','Akan diberi peran'],'nominated-hr':['ASET_PETUGAS','Akan diberi peran'],
+    'eligible-it':['ASET_PETUGAS','Akan diberi peran'],'super-it':['ASET_PETUGAS','Super Admin, tidak perlu peran tambahan'],'Tanpa Akun':['ASET_PETUGAS','Belum punya akun aktif, dilewati']});
+  await insert(db,'employees',{employee_no:'9018',full_name:'Manager-One ',employment_status:'AKTIF',joined_on:'2024-01-01'});
+  for(const [values,message] of [[['ISI PENGELOLA 1','9012','9013'],/tidak ditemukan/],[['manager-one','9012','9013'],/cocok dengan 2 pegawai/],[['9011','9011','9013'],/lebih dari satu peran/],[['9011','9012','9011'],/lebih dari satu peran/],[['9011','9012','9017'],/belum punya akun portal aktif/]]){
+    const rows=await editor(values,true);
+    assert.match(rows[0].hasil,/^DIBATALKAN/);assert.match(rows[1].hasil,message);assert(rows.every(r=>r.id_penugasan===null));
+  }
+  assert.deepEqual(await rolesNow(),cleared);
+  const applied=await editor(['9011','9012','9013'],true);
+  assert.equal(applied[0].hasil,'SELESAI: 4 peran diberikan.');assert.equal(applied.filter(r=>r.id_penugasan).length,4);
+  assert.deepEqual(await rolesNow(),expected);
+  assert.equal((await editor(['9011','9012','9013'],true))[0].hasil,'SELESAI: 0 peran diberikan.');
+  assert.deepEqual(await rolesNow(),expected);
+  console.log('PASS penugasan lewat SQL Editor: pratinjau, isian keliru dibatalkan, hasil sama dengan versi psql');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}

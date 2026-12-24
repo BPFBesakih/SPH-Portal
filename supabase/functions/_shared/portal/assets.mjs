@@ -407,7 +407,8 @@ async function assetEdit(db, user, id, b, voiding) {
   const old = await get(db, 'assets', id);
   assert(!old.voided_at, 'Aset telah dibatalkan.', 409);
   if (voiding) {
-    assert(!await one(db, 'SELECT id FROM asset_events WHERE asset_id=? LIMIT 1', id), 'Aset yang memiliki riwayat harus melalui usulan penghapusan.', 409);
+    await assertNoPending(db, id);
+    assert(!await one(db, "SELECT id FROM asset_events WHERE asset_id=? AND decision<>'REJECTED' LIMIT 1", id), 'Aset yang memiliki riwayat harus melalui usulan penghapusan.', 409);
     const reason = text(b.reason, 'Alasan pembatalan', 1000);
     await update(db, 'assets', id, b.row_version, {
       voided_at: now(),
@@ -584,7 +585,9 @@ async function saveAssetProposal(db, user, a, event, changes, history, summary) 
     kind: event.kind
   }, event.backdate_reason || '');
 }
-const eventRoom = "coalesce(room_target.name,room_now.name,nullif(trim(a.legacy_location),''),'')";
+const blanks = ' \t\r\n\u00a0';
+const roomLabel = column => `CASE WHEN trim(${column},'-${blanks}')='' THEN NULL ELSE trim(${column},'${blanks}') END`;
+const eventRoom = `coalesce(${['room_target.name', 'room_now.name', 'a.legacy_location'].map(roomLabel).join(',')},'')`;
 const eventRoomFrom = ' LEFT JOIN asset_locations room_target ON room_target.id=h.location_id LEFT JOIN asset_locations room_now ON room_now.id=a.location_id';
 const soloFilter = "h.kind IN ('" + soloKinds.join("','") + "')";
 async function assetPendingRooms(db) {
@@ -602,9 +605,11 @@ async function assetPendingRooms(db) {
 async function assetEventList(db, user, q) {
   const where = [], args = [];
   if (q.get('review')) where.push((enumValue(q.get('review'), ['SOLO', 'ROOM'], 'Peninjauan') === 'SOLO' ? '' : 'NOT ') + soloFilter);
-  if (q.get('room')) {
+  const room = q.get('room');
+  if (room) {
+    assert(room.length <= 2000, 'Ruangan tidak valid.');
     where.push(eventRoom + '=?');
-    args.push(q.get('room') === '-' ? '' : text(q.get('room'), 'Ruangan', 2000));
+    args.push(room === '-' ? '' : room);
   }
   for (const [param, column] of [['ownership', 'a.ownership'], ['asset_id', 'h.asset_id'], ['decision', 'h.decision']]) {
     if (q.get(param)) {
