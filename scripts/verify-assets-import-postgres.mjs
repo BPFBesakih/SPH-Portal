@@ -117,6 +117,7 @@ try{
   await route(manager,'assets/events/'+lost.id+'/decision','','POST',{decision:'REJECTED',reason:'Barang ditemukan',row_version:lost.row_version});
   assert.equal((await route(officer,'assets/register/asset-1')).asset.pending_loss,0);
   assert.equal((await route(officer,'assets/register','inspection_result=Hilang')).total,0);
+  await pg.query('DELETE FROM portal.asset_event_proposals WHERE id=$1',[lost.id]);
   await pg.query('DELETE FROM portal.asset_events WHERE id=$1',[lost.id]); // fixture only: keep historical sequence for later depreciation checks
   console.log('PASS hasil inventarisasi, penanda kehilangan tertunda dan filter PostgreSQL');
   const close=month=>route(finance,'assets/depreciation/close','','POST',{month});
@@ -169,7 +170,10 @@ try{
   assert.deepEqual([handover.kind,handover.notes],['Penyerahan','Diubah lewat Edit Data Aset · Pengguna: — → Ruang Rapat']);
   const back=(await route(manager,'assets/register/'+fresh.id,'','PATCH',{holder_name:'',row_version:named.row_version})).asset;
   assert.deepEqual([back.employee_name,back.status],[null,'Tersedia']);
-  await route(officer,'assets/events','','POST',{asset_id:fresh.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',row_version:back.row_version});
+  const handoverProposal=await route(officer,'assets/events','','POST',{asset_id:fresh.id,kind:'Penyerahan',event_date:today(),holder_name:'Tamu Pura',row_version:back.row_version});
+  assert.equal(handoverProposal.event.decision,'PENDING');
+  assert.equal(handoverProposal.asset.employee_name,null);
+  await decide(handoverProposal.event,'APPROVED');
   assert.deepEqual(Object.values(await one(db,'SELECT legacy_employee,status FROM assets WHERE id=?',fresh.id)),['Tamu Pura','Digunakan']);
   console.log('PASS Nama Pengguna teks bebas lewat Edit Data Aset dan Penyerahan');
 
@@ -196,4 +200,127 @@ try{
   const returned=await one(db,"SELECT kind,notes FROM asset_events WHERE asset_id=? AND notes LIKE '%Status tetap%'",fresh.id);
   assert.deepEqual([returned.kind,returned.notes],['Pengembalian','Diubah lewat Edit Data Aset · Pengguna: Ruang Rapat → — · Status tetap Tersedia']);
   console.log('PASS pencocokan nama pegawai berspasi ganda dan Pengembalian data lama tercatat');
+
+  // Reinventarisasi: penulisan lokasi lama dihubungkan ke daftar baku, lalu Cek Cepat menyimpan kondisi, lokasi dan pengguna sekaligus.
+  const kind=await one(db,"SELECT category_id,subcategory_id,ownership FROM assets WHERE id='asset-1'");
+  const old=(n,legacy_location)=>insert(db,'assets',{...kind,code:'BP.06.27.10-2023.'+n,barcode:'BP.06.27.10-2023.'+n,name:'Kursi '+n,acquired_on:'2023-10-01',acquisition_cost:0,life_months:48,status:'Tersedia',condition:'Baik',legacy_id:'lok-'+n,legacy_location});
+  const chairs=[await old('901','GUDANG LT.1'),await old('902','Gudang Lantai 1'),await old('903','Pos Jaga')];
+  const openTexts=async()=>(await route(manager,'assets/location-texts')).rows.map(r=>[r.text,r.total,r.pemda]);
+  const waiting=await openTexts();
+  for(const text of ['GUDANG LT.1','Gudang Lantai 1','Pos Jaga'])assert.deepEqual(waiting.find(r=>r[0]===text),[text,1,0]);
+  await assert.rejects(route(officer,'assets/location-texts'),e=>e.status===403);
+  // Gateway membungkus tiap permintaan dalam satu transaksi, jadi satu baris yang ditolak membatalkan semuanya.
+  await pg.exec('BEGIN');
+  await assert.rejects(route(manager,'assets/location-links','','POST',{links:[{texts:['GUDANG LT.1'],name:'Gudang Lantai 1'},{texts:['Tidak ada'],name:'Lain'}]}),e=>e.status===409);
+  await pg.exec('ROLLBACK');
+  assert.equal((await one(db,'SELECT location_id FROM assets WHERE id=?',chairs[0].id)).location_id,null);
+  assert.deepEqual(await route(manager,'assets/location-links','','POST',{links:[{texts:['GUDANG LT.1','Gudang Lantai 1'],name:'Gudang Lantai 1'},{texts:['Pos Jaga'],name:'Pos Jaga'}]}),{assets:3,created:2});
+  const store=await one(db,"SELECT id FROM asset_locations WHERE name='Gudang Lantai 1'"),guardPost=await one(db,"SELECT id FROM asset_locations WHERE name='Pos Jaga'");
+  assert.equal((await route(officer,'assets/register','location_id='+store.id)).total,2);
+  const checked=await route(officer,'assets/events','','POST',{asset_id:chairs[0].id,kind:'Pengecekan',condition:'Rusak Ringan',event_date:today(),location_id:guardPost.id,holder_name:'I Wayan Sudi',row_version:2});
+  assert.equal(checked.event.decision,'PENDING');
+  assert.deepEqual([checked.asset.location_name,checked.asset.condition,checked.asset.employee_id],['Gudang Lantai 1','Baik',null]);
+  await assert.rejects(route(officer,'assets/events/'+checked.event.id+'/decision','','POST',{decision:'APPROVED',row_version:checked.event.row_version}),e=>e.status===403);
+  await decide(checked.event,'APPROVED');
+  const approved=(await route(officer,'assets/register/'+chairs[0].id)).asset;
+  assert.deepEqual([approved.location_name,approved.condition,approved.employee_id,approved.status,approved.last_checked_on],['Pos Jaga','Rusak Ringan',spaced.id,'Digunakan',today()]);
+  assert.equal(checked.event.notes,'Lokasi: Gudang Lantai 1 → Pos Jaga');
+  assert.equal((await one(db,'SELECT count(*) n FROM asset_events WHERE asset_id=?',chairs[0].id)).n,2);
+  await assert.rejects(route(officer,'assets/events','','POST',{asset_id:chairs[1].id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_name:'Ruang Entah',row_version:2}),/belum ada di daftar/);
+  // Cek petugas yang sama dengan catatan langsung tersimpan; perubahannya disetujui sekaligus per ruangan.
+  const confirmed=await route(officer,'assets/events','','POST',{asset_id:chairs[0].id,kind:'Pengecekan',condition:'Rusak Ringan',event_date:today(),location_id:guardPost.id,row_version:approved.row_version});
+  assert.deepEqual([confirmed.pending,confirmed.event.decision,confirmed.event.recorded_by],[false,'APPROVED',officer.id]);
+  const visitors=[await old('911','Pos Jaga Lama'),await old('912','Pos Jaga Lama')],batch=[];
+  for(const v of visitors)batch.push((await route(officer,'assets/events','','POST',{asset_id:v.id,kind:'Pengecekan',condition:'Baik',event_date:today(),location_id:guardPost.id,row_version:1})).event);
+  assert.deepEqual((await route(manager,'assets/events/rooms')).rooms.map(r=>[r.room,r.total,r.pemda]),[['Pos Jaga',2,0]]);
+  assert.equal((await route(manager,'assets/events','decision=PENDING&review=ROOM&room=Pos+Jaga')).total,2);
+  assert.equal((await route(manager,'assets/events','decision=PENDING&review=SOLO')).total,0);
+  await assert.rejects(route(officer,'assets/events/rooms'),e=>e.status===403);
+  // Lokasi lama berupa strip atau berspasi tepi tetap bisa dibuka dari daftar ruangan.
+  const odd=[];
+  for(const [n,text] of [['921','-'],['922','Ruang Tepi\n'],['923','\u00a0Ruang Tepi']])odd.push((await route(officer,'assets/events','','POST',{asset_id:(await old(n,text)).id,kind:'Pengecekan',condition:'Rusak Berat',event_date:today(),row_version:1})).event);
+  const oddRooms=(await route(manager,'assets/events/rooms')).rooms;
+  assert.deepEqual(oddRooms.map(r=>[r.room,r.total]).sort(),[['',1],['Pos Jaga',2],['Ruang Tepi',2]]);
+  for(const r of oddRooms)assert.equal((await route(manager,'assets/events',new URLSearchParams({decision:'PENDING',review:'ROOM',room:r.room||'-'}).toString())).total,r.total);
+  for(const e of odd)await route(manager,'assets/events/'+e.id+'/decision','','POST',{decision:'REJECTED',reason:'Uji',row_version:e.row_version});
+  const send=()=>route(manager,'assets/events/approve','','POST',{events:batch.map(e=>({id:e.id,row_version:e.row_version}))});
+  await assert.rejects(route(officer,'assets/events/approve','','POST',{events:[{id:batch[0].id,row_version:1}]}),e=>e.status===403);
+  await pg.query('UPDATE portal.assets SET row_version=row_version+1 WHERE id=$1',[visitors[1].id]);
+  const outcome=await send();
+  assert.deepEqual([outcome.approved,outcome.skipped.map(s=>s.id)],[1,[batch[1].id]]);
+  assert.equal((await one(db,'SELECT location_id FROM assets WHERE id=?',visitors[0].id)).location_id,guardPost.id);
+  await route(manager,'assets/events/'+batch[1].id+'/decision','','POST',{decision:'REJECTED',reason:'Ajukan ulang',row_version:batch[1].row_version});
+  console.log('PASS cek tanpa perubahan langsung tersimpan dan persetujuan per ruangan');
+  // Memperbaiki hubungan yang keliru tidak memindahkan barang yang tempatnya sudah dikonfirmasi.
+  assert.deepEqual(await route(manager,'assets/location-links','','POST',{links:[{texts:['GUDANG LT.1','Gudang Lantai 1'],from_location_id:store.id,location_id:guardPost.id}]}),{assets:1,created:0});
+  const relocated=(await route(manager,'assets/register/'+chairs[2].id,'','PATCH',{location_name:'Ruang Arsip',row_version:2})).asset;
+  assert.equal(relocated.location_name,'Ruang Arsip');
+  assert.equal((await one(db,'SELECT notes FROM asset_events WHERE asset_id=?',chairs[2].id)).notes,'Diubah lewat Edit Data Aset · Lokasi: Pos Jaga → Ruang Arsip');
+  const editProposal=await route(officer,'assets/register/'+chairs[2].id,'','PATCH',{name:'Kursi PTO',location_id:guardPost.id,row_version:relocated.row_version});
+  assert.equal(editProposal.pending,true);assert.equal(editProposal.asset.name,relocated.name);
+  await decide(editProposal.event,'APPROVED');
+  assert.deepEqual(Object.values(await one(db,'SELECT name,location_id FROM assets WHERE id=?',chairs[2].id)),['Kursi PTO',guardPost.id]);
+  assert.equal((await one(db,"SELECT rowsecurity FROM pg_tables WHERE schemaname='portal' AND tablename='asset_event_proposals'")).rowsecurity,true);
+  console.log('PASS lokasi baku, persetujuan Cek Cepat, edit petugas dan RLS proposal');
+
+  // Verify release role-assignment SQL on fictitious employees (not production identities).
+  const teamMember=async (name,role,number,position=null)=>{
+    const employee=await insert(db,'employees',{employee_no:number,full_name:name,employment_status:'AKTIF',joined_on:'2024-01-01'});
+    const user=await account(name,role);
+    await pg.query('UPDATE public.app_users SET employee_id=$1 WHERE id=$2',[employee.id,user.id]);
+    if(position)await insert(db,'employee_placements',{employee_id:employee.id,position_id:position.id,valid_from:'2024-01-01',is_primary:1});
+    return {employee,user};
+  };
+  const unit=await insert(db,'org_units',{code:'TEST-AS',name:'Unit Aset Uji'});
+  const it=await insert(db,'positions',{org_unit_id:unit.id,code:'BPB_S_P063',name:'Staf IT Uji'});
+  const m1=await teamMember('manager-one','ASET_PIMPINAN','9011'),m2=await teamMember('manager-two','ASET_PIMPINAN','9012');
+  const hr=await teamMember('nominated-hr','PERSEDIAAN_PETUGAS','9013'),tech=await teamMember('eligible-it','PERSEDIAAN_PETUGAS','9014',it);
+  const superTech=await teamMember('super-it','SUPER_ADMIN','9015',it),other=await teamMember('other-hr','PERSEDIAAN_PETUGAS','9016');
+  const roleSql=readFileSync(new URL('./assign-asset-team.sql',import.meta.url),'utf8')
+    .split('\\if :apply')[0].replace(/^\\.*$/gm,'')
+    .replaceAll(":'manager_one'","'"+m1.employee.id+"'").replaceAll(":'manager_two'","'"+m2.employee.id+"'").replaceAll(":'sdm_officer'","'"+hr.employee.id+"'")+'\nCOMMIT;';
+  await pg.exec(roleSql);
+  const rolesFor=async member=>(await pg.query("SELECT r.code FROM public.app_user_roles ur JOIN public.app_roles r ON r.id=ur.role_id WHERE ur.user_id=$1 ORDER BY r.code",[member.user.id])).rows.map(r=>r.code);
+  assert((await rolesFor(m1)).includes('ASET_PENGELOLA'));assert((await rolesFor(m2)).includes('ASET_PENGELOLA'));
+  assert((await rolesFor(hr)).includes('ASET_PETUGAS'));assert((await rolesFor(tech)).includes('ASET_PETUGAS'));
+  assert.deepEqual(await rolesFor(superTech),['SUPER_ADMIN']);assert.deepEqual(await rolesFor(other),['PERSEDIAAN_PETUGAS']);
+  await pg.exec(roleSql); // idempotent
+  assert.equal((await rolesFor(m1)).filter(r=>r==='ASET_PENGELOLA').length,1);
+  console.log('PASS penugasan rilis: dua pengelola, SDM terpilih, tim teknis, Super Admin, idempoten');
+
+  // Versi SQL Editor (tanpa psql): pratinjau dan isian keliru tidak mengubah apa pun, hasil akhirnya sama dengan versi psql.
+  const editorFile=readFileSync(new URL('./assign-asset-team-editor.sql',import.meta.url),'utf8');
+  const editor=async (values,apply=false)=>{
+    let sql=editorFile;
+    for(const [slot,value] of [['ISI PENGELOLA 1',values[0]],['ISI PENGELOLA 2',values[1]],['ISI PETUGAS SDM',values[2]]]){
+      assert.equal(sql.split("'"+slot+"'").length,2);
+      sql=sql.replace("'"+slot+"'",()=>"'"+value.replaceAll("'","''")+"'");
+    }
+    assert.equal(sql.split('false AS terapkan').length,2);
+    return (await pg.query(apply?sql.replace('false AS terapkan','true AS terapkan'):sql)).rows;
+  };
+  const team=[m1,m2,hr,tech,superTech,other],rolesNow=async()=>Promise.all(team.map(rolesFor)),expected=await rolesNow();
+  await pg.exec("DELETE FROM public.app_user_roles WHERE role_id IN (SELECT id FROM public.app_roles WHERE code IN ('ASET_PENGELOLA','ASET_PETUGAS')) AND user_id IN ("+team.map(p=>"'"+p.user.id+"'").join(',')+")");
+  const cleared=await rolesNow();assert.notDeepEqual(cleared,expected);
+  const noAccount=await insert(db,'employees',{employee_no:'9017',full_name:'Tanpa Akun',employment_status:'AKTIF',joined_on:'2024-01-01'});
+  await insert(db,'employee_placements',{employee_id:noAccount.id,position_id:it.id,valid_from:'2024-01-01',is_primary:1});
+  // Nama, nomor pegawai, dan ID sama-sama diterima; huruf besar/kecil dan spasi ganda diabaikan.
+  const names=[' Manager-ONE ','9012',hr.employee.id];
+  const preview=await editor(names);
+  assert.match(preview[0].hasil,/^PRATINJAU/);
+  const status=rows=>Object.fromEntries(rows.filter(r=>r.nama).map(r=>[r.nama,[r.peran,r.hasil]]));
+  assert.deepEqual(status(preview),{'manager-one':['ASET_PENGELOLA','Akan diberi peran'],'manager-two':['ASET_PENGELOLA','Akan diberi peran'],'nominated-hr':['ASET_PETUGAS','Akan diberi peran'],
+    'eligible-it':['ASET_PETUGAS','Akan diberi peran'],'super-it':['ASET_PETUGAS','Super Admin, tidak perlu peran tambahan'],'Tanpa Akun':['ASET_PETUGAS','Belum punya akun aktif, dilewati']});
+  await insert(db,'employees',{employee_no:'9018',full_name:'Manager-One ',employment_status:'AKTIF',joined_on:'2024-01-01'});
+  for(const [values,message] of [[['ISI PENGELOLA 1','9012','9013'],/tidak ditemukan/],[['manager-one','9012','9013'],/cocok dengan 2 pegawai/],[['9011','9011','9013'],/lebih dari satu peran/],[['9011','9012','9011'],/lebih dari satu peran/],[['9011','9012','9017'],/belum punya akun portal aktif/]]){
+    const rows=await editor(values,true);
+    assert.match(rows[0].hasil,/^DIBATALKAN/);assert.match(rows[1].hasil,message);assert(rows.every(r=>r.id_penugasan===null));
+  }
+  assert.deepEqual(await rolesNow(),cleared);
+  const applied=await editor(['9011','9012','9013'],true);
+  assert.equal(applied[0].hasil,'SELESAI: 4 peran diberikan.');assert.equal(applied.filter(r=>r.id_penugasan).length,4);
+  assert.deepEqual(await rolesNow(),expected);
+  assert.equal((await editor(['9011','9012','9013'],true))[0].hasil,'SELESAI: 0 peran diberikan.');
+  assert.deepEqual(await rolesNow(),expected);
+  console.log('PASS penugasan lewat SQL Editor: pratinjau, isian keliru dibatalkan, hasil sama dengan versi psql');
 }finally{await pg.close();rmSync(dir,{recursive:true,force:true});}
