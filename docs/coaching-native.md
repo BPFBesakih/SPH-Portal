@@ -12,6 +12,34 @@ Formulir dibuka langsung pada `https://bpbesakih.com/coaching/#<token>` tanpa ak
 - Pada **SDM → Evaluasi & Coaching**, pengelola tersebut melihat tombol **Salin Link Formulir Coaching**. Dialog dapat menyalin link atau membuka formulir. Link tidak disimpan di aset publik, penyimpanan browser, atau log.
 - Rekap Google Sheets lama tetap menjadi arsip. Kiriman native disimpan langsung di Supabase dan tidak menambahkan baris ke Sheets lama.
 
+## Isian menurut Peraturan No. 15 Tahun 2026
+
+Permintaan SDM, 25 Desember 2026. Berlaku untuk formulir tautan dan **Catat coaching** di portal; aturannya satu tempat di `lib/coaching.mjs`, pilihannya di `public/coaching-fields.js`.
+
+| Isian | Aturan |
+|---|---|
+| Jenis sesi | Berkala atau Insidental |
+| Dasar coaching | Boleh lebih dari satu: evaluasi kinerja, observasi lapangan, masukan pelanggan, kebutuhan kompetensi, atau Lainnya (wajib disebutkan) |
+| Durasi sesi | Bilangan bulat 1–480 menit |
+| Catatan hal positif | Teks |
+| Rencana perbaikan | Target, PIC, dan tanggal penyelesaian. PIC selalu pegawai yang di-coaching; pilihan PIC lain dari klien diabaikan |
+| Tanggal monitoring berikutnya | Pada atau setelah tanggal sesi |
+
+- Semua isian wajib. Di portal, Kendala dan Kesepakatan juga menjadi wajib, dan rencana perbaikan langsung tercatat sebagai tindak lanjut. Topik di portal tetap teks bebas dan foto tetap hanya ada di formulir tautan.
+- **Tambah tindakan** juga meminta target dan tanggal penyelesaian, dengan PIC pegawai yang di-coaching.
+- Sesi lama tidak diubah; isian barunya tampil sebagai "—" dan kosong di Excel.
+- Halaman dan server saling memeriksa versi (`form_version: 2`). Halaman baru menolak dipakai selama server lama masih aktif, dan halaman lama diminta muat ulang, sehingga isian baru tidak hilang diam-diam.
+
+### Urutan rilis
+
+1. Migrasi `20261225100000_coaching_form_fields.sql`. Hanya menambah kolom kosong; fungsi versi lama tetap berjalan sesudahnya.
+2. Simpan salinan `portal-api` dan `coaching-native` yang aktif sebagai titik kembali, lalu deploy keduanya dari `supabase/deploy/`.
+   - `portal-api`: dasar `a15d98c5132555b9b8e9be2efe034987296e915153e82871a90e5db017a7083f` (master `b06ddc8`) → `ac64a21a227fe76eb96049c31d4b348467a3538921cc9325c6866f1c76d0308c`. Bila versi aktif berbeda, bangun ulang: `node scripts/build-coaching-deploy.mjs <aktif.ts> <sha256>`.
+   - `coaching-native`: `05552acae309829ad23cb84b811fe232e25c421fe2a41f412bbc69d7ec4fe347`. Dibangun ulang dari sumber, jadi ikut memuat pembaruan modul Drive bersama; pemeriksaan kunci server dan foto tidak berubah.
+3. Merge ke `master` (Pages) segera sesudahnya. Di antara langkah 2 dan 3, kiriman dari halaman lama ditolak dengan pesan muat ulang, jadi pilih jam sepi.
+
+**Kembali ke versi lama:** revert merge, lalu pasang lagi salinan kedua fungsi. Kolom migrasi boleh dibiarkan; data yang sudah masuk tetap tersimpan.
+
 ## Aktivasi dan pencabutan
 
 Terapkan migrasi foundation `20261022214727_coaching_custom_form.sql`, lalu `20261023053253_coaching_native_links.sql` dan `20261023125306_coaching_share_link.sql`. Bangun fungsi menggunakan `node scripts/build-native-coaching.mjs`, deploy fungsi terpisah `coaching-native` dengan pemeriksaan kunci server di handler, dan rilis aset Cloudflare. Jangan menimpa `portal-api` dengan bundle lama.

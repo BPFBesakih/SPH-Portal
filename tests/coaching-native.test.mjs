@@ -21,7 +21,7 @@ function fixture(t){
  const account=(username,employee_id)=>{const u=insert(db,'users',{username,password_hash:password,status:'ACTIVE',employee_id,must_change_password:0,failed_login_count:0,password_changed_at:now()});insert(db,'user_roles',{user_id:u.id,role_id:one(db,"SELECT id FROM roles WHERE code='EMPLOYEE'").id,scope_kind:'SELF'});return u;};
  return {db,directory,unit,position,employees,link,account};
 }
-const payload=(f,extra={})=>({token,employee_id:f.employees[0].id,coach_employee_id:f.employees[1].id,department:'SEKRETARIAT',section:'Sumber Daya Manusia',held_on:'2026-10-23',due_on:'2026-10-30',topic:'Kinerja',constraints_notes:'Kendala contoh.',guidance_notes:'Arahan contoh.',agreement_notes:'Tindakan contoh.',photo:{mime_type:'image/png',data:png},idempotency_key:crypto.randomUUID(),...extra});
+const payload=(f,extra={})=>({token,employee_id:f.employees[0].id,coach_employee_id:f.employees[1].id,department:'SEKRETARIAT',section:'Sumber Daya Manusia',held_on:'2026-10-23',due_on:'2026-10-30',topic:'Kinerja',constraints_notes:'Kendala contoh.',guidance_notes:'Arahan contoh.',agreement_notes:'Tindakan contoh.',session_type:'BERKALA',coaching_basis:['OBSERVASI_LAPANGAN','EVALUASI_KINERJA'],duration_minutes:'60',positive_notes:'Hal baik contoh.',target_text:'Target contoh.',next_monitoring_on:'2026-11-06',photo:{mime_type:'image/png',data:png},idempotency_key:crypto.randomUUID(),...extra});
 const submit=(f,b)=>tx(f.db,()=>publicCoachingLink(f.db,'submit',b,f.directory,'fixture_request'));
 
 test('native context requires the private link and exposes searchable names without employee numbers',t=>{
@@ -37,7 +37,8 @@ test('native submission creates the portal session, action and private photo ato
  const f=fixture(t),result=submit(f,payload(f));assert.match(result.reference,/^CH-/);assert.deepEqual(Object.keys(result).sort(),['received_at','reference']);
  const session=one(f.db,'SELECT * FROM coaching_sessions'),file=one(f.db,'SELECT * FROM files'),source=one(f.db,'SELECT * FROM coaching_form_submissions');
  assert.equal(session.employee_id,f.employees[0].id);assert.equal(session.coach_employee_id,f.employees[1].id);assert.equal(session.created_by,null);assert.equal(session.held_at,'2026-10-22T16:00:00.000Z');assert.equal(source.form_id,`NATIVE_LINK:${f.link.id}`);
- assert.equal(one(f.db,'SELECT * FROM coaching_actions').due_on,'2026-10-30');assert.equal(one(f.db,'SELECT * FROM coaching_files').file_id,file.id);assert.equal(file.uploaded_by,null);
+ assert.deepEqual([session.session_type,session.coaching_basis,session.coaching_basis_other,session.duration_minutes,session.positive_notes,session.next_monitoring_on],['BERKALA','["EVALUASI_KINERJA","OBSERVASI_LAPANGAN"]',null,60,'Hal baik contoh.','2026-11-06']);
+ const plan=one(f.db,'SELECT * FROM coaching_actions');assert.deepEqual([plan.due_on,plan.target_text,plan.responsible_employee_id],['2026-10-30','Target contoh.',f.employees[0].id]);assert.equal(one(f.db,'SELECT * FROM coaching_files').file_id,file.id);assert.equal(file.uploaded_by,null);
  const employee=f.account('employee',f.employees[0].id),coach=f.account('coach',f.employees[1].id),outsider=f.account('outsider',f.employees[2].id);
  assert(fileAllowed(f.db,employee,file.id));assert(fileAllowed(f.db,coach,file.id));assert(!fileAllowed(f.db,outsider,file.id));
  const detail=await hrRoutes({db:f.db,user:employee,p:['coaching',session.id],method:'GET',body:{}});assert.equal(detail.files.length,1);assert.equal(detail.held_date_only,true);
@@ -53,7 +54,7 @@ test('uncertain native receipt retries preserve exactly one session, photo and a
 
 test('invalid identities, dates, evidence and historical placement fail before upload',t=>{
  const f=fixture(t),b=payload(f);
- for(const extra of [{employee_id:'unknown'},{coach_employee_id:'unknown'},{coach_employee_id:b.employee_id},{held_on:'2026-02-30'},{due_on:'2026-10-22'},{topic:'Unknown'},{photo:null},{photo:{mime_type:'image/png',data:'aGVsbG8='}},{photo:{mime_type:'image/png',data:png+'='}},{guidance_notes:'x'.repeat(10001)},{held_on:'2019-01-01'},{website:'bot'}])assert.throws(()=>submit(f,{...b,...extra}),e=>e.status===422);
+ for(const extra of [{employee_id:'unknown'},{coach_employee_id:'unknown'},{coach_employee_id:b.employee_id},{held_on:'2026-02-30'},{due_on:'2026-10-22'},{topic:'Unknown'},{photo:null},{photo:{mime_type:'image/png',data:'aGVsbG8='}},{photo:{mime_type:'image/png',data:png+'='}},{guidance_notes:'x'.repeat(10001)},{session_type:'RUTIN'},{coaching_basis:[]},{coaching_basis:'EVALUASI_KINERJA'},{coaching_basis:['EVALUASI_KINERJA','EVALUASI_KINERJA']},{coaching_basis:['LAINNYA']},{duration_minutes:''},{duration_minutes:'0'},{duration_minutes:'481'},{duration_minutes:'30.5'},{positive_notes:' '},{target_text:''},{next_monitoring_on:''},{next_monitoring_on:'2026-10-22'},{held_on:'2019-01-01'},{website:'bot'}])assert.throws(()=>submit(f,{...b,...extra}),e=>e.status===422);
  run(f.db,'UPDATE employees SET is_active=0 WHERE id=?',f.employees[0].id);assert.throws(()=>submit(f,b),e=>e.status===422);
  assert.equal(one(f.db,'SELECT count(*) n FROM files').n,0);assert.equal(one(f.db,'SELECT count(*) n FROM coaching_sessions').n,0);
 });
@@ -72,8 +73,8 @@ test('coaching rate slots include invalid attempts and remain separate from patr
 test('Cloudflare coaching bridge enforces origin, server auth and a small response surface',async()=>{
  const env={PORTAL_ORIGIN:'https://bpbesakih.com',SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SECRET_KEY:'fixture-secret'},calls=[];
  const req=(action,body,headers={})=>new Request(`https://bpbesakih.com/api/coaching-link/${action}`,{method:'POST',headers:{'Content-Type':'application/json',Origin:env.PORTAL_ORIGIN,'CF-Connecting-IP':'127.0.0.1',...headers},body:JSON.stringify(body)});
- const transport=async(url,init)=>{calls.push({url,init});return Response.json({ok:true,result:{label:'Coaching',today:'2026-10-23',employees:[{id:'employee',full_name:'Nama',position_name:'Unit',employee_no:'PRIVATE'}],secret:'PRIVATE'}});};
- const response=await handleCoachingLink(req('context',{token}),env,transport);assert.equal(response.status,200);const context=await response.json();assert(!JSON.stringify(context).includes('PRIVATE'));assert.equal(calls[0].url,'https://fixture.supabase.co/functions/v1/coaching-native');assert.equal(calls[0].init.headers.apikey,'fixture-secret');assert.equal(calls[0].init.headers['x-region'],'ap-southeast-1');assert.equal(calls[0].init.redirect,'manual');
+ const transport=async(url,init)=>{calls.push({url,init});return Response.json({ok:true,result:{form_version:2,label:'Coaching',today:'2026-10-23',employees:[{id:'employee',full_name:'Nama',position_name:'Unit',employee_no:'PRIVATE'}],secret:'PRIVATE'}});};
+ const response=await handleCoachingLink(req('context',{token}),env,transport);assert.equal(response.status,200);const context=await response.json();assert(!JSON.stringify(context).includes('PRIVATE'));assert.equal(context.form_version,2);assert.equal(calls[0].url,'https://fixture.supabase.co/functions/v1/coaching-native');assert.equal(calls[0].init.headers.apikey,'fixture-secret');assert.equal(calls[0].init.headers['x-region'],'ap-southeast-1');assert.equal(calls[0].init.redirect,'manual');
  assert.equal((await handleCoachingLink(req('context',{token},{Origin:'https://evil.example'}),env,transport)).status,403);assert.equal((await handleCoachingLink(req('context',{token:'bad'}),env,transport)).status,404);assert.equal((await handleCoachingLink(req('read',{token}),env,transport)).status,404);assert.equal(calls.length,1);
 });
 
@@ -103,4 +104,9 @@ test('existing SQLite coaching links upgrade without changing their active token
  const f=fixture(t),path=resolve(f.directory,'upgrade.sqlite');let db=openDb(path);
  try{db.exec('ALTER TABLE coaching_links DROP COLUMN share_token');insert(db,'coaching_links',{token_hash:digest(token),label:'Existing link',is_active:1,created_by:null});}finally{db.close();}
  db=openDb(path);try{const row=one(db,'SELECT token_hash,share_token FROM coaching_links');assert.equal(row.token_hash,digest(token));assert.equal(row.share_token,null);}finally{db.close();}
+});
+
+test('a form page opened before the update is told to reload instead of losing the new fields',t=>{
+ const f=fixture(t),{session_type,coaching_basis,duration_minutes,positive_notes,target_text,next_monitoring_on,...old}=payload(f);
+ assert.throws(()=>submit(f,old),e=>e.status===422&&/Muat ulang halaman/.test(e.message));assert.equal(one(f.db,'SELECT count(*) n FROM files').n,0);
 });

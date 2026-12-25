@@ -1,10 +1,9 @@
-import {createHash as driveCacheHash} from 'node:crypto';
-// test-results/coaching-native/release/supabase/functions/coaching-native/index.ts
+// supabase/functions/coaching-native/index.ts
 import { withSupabase } from "npm:@supabase/server@1";
 import postgres from "npm:postgres@3.4.7";
 import { randomUUID as randomUUID4 } from "node:crypto";
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/db.mjs
+// supabase/functions/_shared/portal/db.mjs
 import { randomUUID } from "node:crypto";
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Makassar" }).format(/* @__PURE__ */ new Date());
@@ -66,10 +65,20 @@ function text(v, label = "Isian", max = 500) {
   assert(typeof v === "string" && v.trim().length > 0 && v.length <= max, `${label} wajib diisi (maksimal ${max} karakter).`);
   return v.trim();
 }
+function date(v, label = "Tanggal") {
+  assert(typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v, `${label} tidak valid.`);
+  return v;
+}
+function integer(v, label, min = 0, max = 1e5) {
+  const n = Number(v);
+  assert(v !== "" && v != null && Number.isInteger(n) && n >= min && n <= max, `${label} harus bilangan bulat ${min}\u2013${max}.`);
+  return n;
+}
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/drive.mjs
+// supabase/functions/_shared/portal/drive.mjs
 import { Buffer } from "node:buffer";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID2, createHash as driveCacheHash } from "node:crypto";
+var driveAccessTokens = /* @__PURE__ */ new Map();
 var knownReasons = /* @__PURE__ */ new Set(["invalid_grant", "invalid_client", "unauthorized_client", "access_denied", "authError", "insufficientPermissions", "insufficientFilePermissions", "appNotAuthorizedToFile", "notFound", "storageQuotaExceeded", "dailyLimitExceeded", "userRateLimitExceeded", "rateLimitExceeded", "accessNotConfigured", "domainPolicy", "badRequest", "backendError"]);
 async function errorReason(response) {
   const reader = response.body?.getReader();
@@ -120,9 +129,11 @@ var driveModuleFolders = Object.freeze({
   informasi: "SPH-Portal-Informasi",
   pengadaan: "SPH-Portal-Pengadaan",
   website: "SPH-Portal-Website",
-  coaching: "SPH-Portal-Coaching"
+  coaching: "SPH-Portal-Coaching",
+  briefing: "SPH-Portal-Briefing",
+  absensi: "SPH-Portal-Absensi",
+  aset: "SPH-Portal-Aset"
 });
-const driveAccessTokens=new Map();
 function createDriveStorage(env, fetchImpl, options = {}) {
   const tokenCache = options.tokenCache || (fetchImpl === void 0 ? driveAccessTokens : void 0);
   fetchImpl = fetchImpl || globalThis.fetch.bind(globalThis);
@@ -246,11 +257,11 @@ function createDriveStorage(env, fetchImpl, options = {}) {
   }
   return {
     async put(data, mime) {
-      const boundary = `sph_${randomUUID()}`;
+      const boundary = `sph_${randomUUID2()}`;
       const module = options.module;
       assert(module == null || knownModule(module), "Modul penyimpanan tidak valid.");
       const parent = module ? await moduleFolder(module) : folder;
-      const meta = { name: randomUUID(), parents: [parent], appProperties: { sph_portal: "v1", ...module ? { sph_module: module } : {} } };
+      const meta = { name: randomUUID2(), parents: [parent], appProperties: { sph_portal: "v1", ...module ? { sph_module: module } : {} } };
       const body = new Blob([`--${boundary}\r
 Content-Type: application/json; charset=UTF-8\r
 \r
@@ -301,6 +312,17 @@ Content-Type: ${mime}\r
       }
       return Buffer.concat(chunks);
     },
+    // Hapus satu berkas milik portal (retensi selfie Absensi). Berkas yang sudah tidak ada
+    // dilaporkan 404 supaya pemanggil bisa menandainya terhapus.
+    async remove(id) {
+      await ownedMetadata(id);
+      try {
+        await request(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`, { method: "DELETE", headers: await headers() }, "cleanup");
+      } catch (error) {
+        if (error instanceof AppError && error.details?.upstream_status === 404) throw new AppError(404, "Berkas tidak tersedia.");
+        throw error;
+      }
+    },
     async rollback() {
       for (const entry of moves.slice().reverse()) {
         if (created.includes(entry.id)) continue;
@@ -321,11 +343,10 @@ Content-Type: ${mime}\r
   };
 }
 
-
-// test-results/coaching-native/release/supabase/functions/_shared/portal/coaching-links.mjs
+// supabase/functions/_shared/portal/coaching-links.mjs
 import { Buffer as Buffer3 } from "node:buffer";
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/auth.mjs
+// supabase/functions/_shared/portal/auth.mjs
 import { createHash } from "node:crypto";
 var digest = (value) => createHash("sha256").update(value).digest("hex");
 var purchasingRoleCodes = {
@@ -336,16 +357,28 @@ var purchasingRoleCodes = {
   PURCHASE_ADMIN: ["Pengelola Pengadaan", ["purchasing.settings.manage", "purchasing.requests.read", "purchasing.vendors.read", "purchasing.vendors.manage", "purchasing.vendors.sensitive", "purchasing.budget.read", "purchasing.budget.manage"]]
 };
 var purchasingRoles = Object.entries(purchasingRoleCodes).map(([code, [name, codes]]) => [code, name, (c) => codes.includes(c)]);
+var merchandiseRoleCodes = {
+  BISNIS_PIMPINAN: ["Pimpinan Bisnis", ["merchandise.catalog.read", "merchandise.catalog.costs", "merchandise.stock.read", "merchandise.sales.read", "merchandise.reports.read", "merchandise.reports.export"]],
+  BISNIS_MANAGER: ["Pengelola Bisnis", ["merchandise.catalog.read", "merchandise.catalog.manage", "merchandise.catalog.costs", "merchandise.stock.read", "merchandise.stock.record", "merchandise.stock.adjust", "merchandise.sales.read", "merchandise.sales.create", "merchandise.sales.void", "merchandise.reports.read", "merchandise.reports.export"]],
+  BISNIS_KOORDINATOR: ["Koordinator Merchandise", ["merchandise.catalog.read", "merchandise.catalog.costs", "merchandise.stock.read", "merchandise.stock.record", "merchandise.stock.adjust", "merchandise.sales.read", "merchandise.sales.create", "merchandise.reports.read", "merchandise.reports.export"]],
+  BISNIS_PETUGAS: ["Petugas Penjualan Merchandise", ["merchandise.catalog.read", "merchandise.stock.read", "merchandise.stock.record", "merchandise.sales.read", "merchandise.sales.create"]]
+};
+var merchandiseRoles = Object.entries(merchandiseRoleCodes).map(([code, [name, codes]]) => [code, name, (c) => codes.includes(c)]);
+var visitRoleCodes = {
+  KUNJUNGAN_PENGELOLA: ["Pengelola Kunjungan", ["visits.dashboard.read", "visits.guides.read", "visits.guides.manage", "visits.records.read", "visits.forms.read", "visits.forms.manage", "visits.reports.read", "visits.reports.export", "visits.settings.manage"]],
+  KUNJUNGAN_PIMPINAN: ["Pimpinan Kunjungan", ["visits.dashboard.read", "visits.guides.read", "visits.records.read", "visits.reports.read", "visits.reports.export"]]
+};
+var visitRoles = Object.entries(visitRoleCodes).map(([code, [name, codes]]) => [code, name, (c) => codes.includes(c)]);
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/files.mjs
+// supabase/functions/_shared/portal/files.mjs
 import { Buffer as Buffer2 } from "node:buffer";
 import { basename } from "node:path";
 import { randomUUID as randomUUID3, createHash as createHash3 } from "node:crypto";
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/purchasing.mjs
+// supabase/functions/_shared/portal/purchasing.mjs
 import { createHash as createHash2, randomBytes } from "node:crypto";
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/purchasing-rules.mjs
+// supabase/functions/_shared/portal/purchasing-rules.mjs
 var DEFAULT_SETTINGS = Object.freeze({
   sekban_max_total: 5e6,
   attachment_min_item_subtotal: 1e6,
@@ -374,7 +407,7 @@ var DEFAULT_SETTINGS = Object.freeze({
   }
 });
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/files.mjs
+// supabase/functions/_shared/portal/files.mjs
 async function storeUpload(db, user, b, dataDir) {
   const name = basename(text(b.name, "Nama berkas", 180)).replace(/[\r\n"]/g, "_");
   assert(typeof b.data === "string" && /^[A-Za-z0-9+/]*={0,2}$/.test(b.data), "Isi berkas tidak valid.");
@@ -412,7 +445,38 @@ async function storeUpload(db, user, b, dataDir) {
   };
 }
 
-// test-results/coaching-native/release/supabase/functions/_shared/portal/coaching-links.mjs
+// supabase/functions/_shared/portal/coaching.mjs
+var coachingFormVersion = 2;
+var coachingSessionTypes = ["BERKALA", "INSIDENTAL"];
+var coachingBasisCodes = ["EVALUASI_KINERJA", "OBSERVASI_LAPANGAN", "MASUKAN_PELANGGAN", "KEBUTUHAN_KOMPETENSI", "LAINNYA"];
+var outdatedCoachingForm = "Formulir coaching sudah diperbarui. Muat ulang halaman ini, lalu isi kembali.";
+function coachingSessionFields(b, held) {
+  assert(b.session_type !== void 0, outdatedCoachingForm);
+  assert(coachingSessionTypes.includes(b.session_type), "Pilih jenis sesi coaching.");
+  const chosen = b.coaching_basis;
+  assert(Array.isArray(chosen) && chosen.length > 0 && chosen.every((code) => coachingBasisCodes.includes(code)) && new Set(chosen).size === chosen.length, "Pilih minimal satu dasar coaching.");
+  const monitoring = date(b.next_monitoring_on, "Tanggal monitoring berikutnya");
+  assert(monitoring >= held, "Tanggal monitoring berikutnya harus pada atau setelah tanggal coaching.");
+  return {
+    session_type: b.session_type,
+    coaching_basis: JSON.stringify(coachingBasisCodes.filter((code) => chosen.includes(code))),
+    coaching_basis_other: chosen.includes("LAINNYA") ? text(b.coaching_basis_other, "Dasar coaching lainnya", 200) : null,
+    duration_minutes: integer(b.duration_minutes, "Durasi sesi (menit)", 1, 480),
+    positive_notes: text(b.positive_notes, "Catatan hal positif", 3e3),
+    next_monitoring_on: monitoring
+  };
+}
+function coachingPlanFields(b, held) {
+  assert(b.target_text !== void 0, outdatedCoachingForm);
+  const due = date(b.due_on, "Tanggal penyelesaian");
+  assert(due >= held, "Tanggal penyelesaian harus pada atau setelah tanggal coaching.");
+  return {
+    target_text: text(b.target_text, "Target perbaikan", 3e3),
+    due_on: due
+  };
+}
+
+// supabase/functions/_shared/portal/coaching-links.mjs
 var invalidLink = "Tautan coaching tidak aktif. Minta tautan terbaru kepada pengelola.";
 var topics = ["Disiplin", "Kinerja", "Pelayanan", "Sikap Kerja", "Lainnya"];
 async function linkFor(db, token) {
@@ -456,10 +520,10 @@ var receipt = (row) => ({
   reference: `CH-${row.coaching_session_id.slice(0, 8).toUpperCase()}`,
   received_at: row.submitted_at
 });
-async function takeCoachingLinkSlot(db, clientIp, action) {
+async function takeCoachingLinkSlot(db, clientIp, action, namespace = "coaching-link") {
   assert(typeof clientIp === "string" && clientIp.length <= 45 && /^[a-f0-9:.]+$/i.test(clientIp), "Permintaan tidak valid.", 400);
   assert(["context", "submit"].includes(action), "Alamat tidak ditemukan.", 404);
-  const stamp = now(), cutoff = new Date(Date.now() - 10 * 6e4).toISOString(), key = digest(`coaching-link\0${action}\0${clientIp}`);
+  const stamp = now(), cutoff = new Date(Date.now() - 10 * 6e4).toISOString(), key = digest(`${namespace}\0${action}\0${clientIp}`);
   await run(db, "DELETE FROM quick_report_rate_limits WHERE window_start<?", new Date(Date.now() - 24 * 36e5).toISOString());
   const slot = await one(db, "SELECT * FROM quick_report_rate_limits WHERE id=?", key);
   if (!slot) await insert(db, "quick_report_rate_limits", {
@@ -479,6 +543,7 @@ async function takeCoachingLinkSlot(db, clientIp, action) {
 async function publicCoachingLink(db, action, b, dataDir, requestId) {
   const link = await linkFor(db, b.token), people = await peopleFor(db);
   if (action === "context") return {
+    form_version: coachingFormVersion,
     label: link.label,
     today: today(),
     employees: people
@@ -489,15 +554,15 @@ async function publicCoachingLink(db, action, b, dataDir, requestId) {
   assert(employee && coach, "Pilih nama karyawan dan coach dari hasil pencarian. Data ganda perlu diperiksa SDM.");
   assert(employee.id !== coach.id, "Coach harus berbeda dari karyawan.");
   assert(typeof b.idempotency_key === "string" && /^[a-f0-9-]{36}$/i.test(b.idempotency_key), "Kunci coaching tidak valid.");
-  const held = day(b.held_on, "Tanggal coaching"), due = day(b.due_on, "Target penyelesaian");
-  assert(due >= held, "Target penyelesaian harus pada atau setelah tanggal coaching.");
+  const held = day(b.held_on, "Tanggal coaching"), fields = coachingSessionFields(b, held), plan = coachingPlanFields(b, held);
   assert(topics.includes(b.topic), "Pilih topik coaching.");
   const payload = {
     employee_id: employee.id,
     coach_employee_id: coach.id,
     held_on: held,
-    due_on: due,
     topic: b.topic,
+    ...fields,
+    ...plan,
     department: text(b.department, "Bidang", 200),
     section: text(b.section, "Urusan", 200),
     constraints_notes: text(b.constraints_notes, "Permasalahan", 1e4),
@@ -541,14 +606,15 @@ async function publicCoachingLink(db, action, b, dataDir, requestId) {
     constraints_notes: payload.constraints_notes,
     guidance_notes: payload.guidance_notes,
     agreement_notes: payload.agreement_notes,
+    ...fields,
     created_by: null
   });
   await insert(db, "coaching_actions", {
     coaching_session_id: session.id,
     responsible_employee_id: employee.id,
     action_text: payload.agreement_notes,
+    ...plan,
     status: "OPEN",
-    due_on: due,
     created_by: null
   });
   await insert(db, "coaching_files", {
@@ -576,7 +642,7 @@ async function publicCoachingLink(db, action, b, dataDir, requestId) {
   return receipt(submission);
 }
 
-// test-results/coaching-native/release/supabase/functions/coaching-native/index.ts
+// supabase/functions/coaching-native/index.ts
 var pool;
 async function readBody(req) {
   assert(req.headers.get("content-type")?.toLowerCase().startsWith("application/json") && req.body, "Gunakan JSON.", 415);

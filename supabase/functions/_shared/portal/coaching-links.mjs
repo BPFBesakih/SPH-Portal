@@ -4,6 +4,7 @@ import {Buffer} from 'node:buffer';
 import {all, one, insert, run, update, assert, text, now, today, audit} from './db.mjs';
 import {digest} from './auth.mjs';
 import {storeUpload} from './files.mjs';
+import {coachingFormVersion, coachingSessionFields, coachingPlanFields} from './coaching.mjs';
 const invalidLink = 'Tautan coaching tidak aktif. Minta tautan terbaru kepada pengelola.';
 const topics = ['Disiplin', 'Kinerja', 'Pelayanan', 'Sikap Kerja', 'Lainnya'];
 async function linkFor(db, token) {
@@ -68,6 +69,7 @@ export async function takeCoachingLinkSlot(db, clientIp, action, namespace = 'co
 export async function publicCoachingLink(db, action, b, dataDir, requestId) {
   const link = await linkFor(db, b.token), people = await peopleFor(db);
   if (action === 'context') return {
+    form_version: coachingFormVersion,
     label: link.label,
     today: today(),
     employees: people
@@ -78,15 +80,15 @@ export async function publicCoachingLink(db, action, b, dataDir, requestId) {
   assert(employee && coach, 'Pilih nama karyawan dan coach dari hasil pencarian. Data ganda perlu diperiksa SDM.');
   assert(employee.id !== coach.id, 'Coach harus berbeda dari karyawan.');
   assert(typeof b.idempotency_key === 'string' && (/^[a-f0-9-]{36}$/i).test(b.idempotency_key), 'Kunci coaching tidak valid.');
-  const held = day(b.held_on, 'Tanggal coaching'), due = day(b.due_on, 'Target penyelesaian');
-  assert(due >= held, 'Target penyelesaian harus pada atau setelah tanggal coaching.');
+  const held = day(b.held_on, 'Tanggal coaching'), fields = coachingSessionFields(b, held), plan = coachingPlanFields(b, held);
   assert(topics.includes(b.topic), 'Pilih topik coaching.');
   const payload = {
     employee_id: employee.id,
     coach_employee_id: coach.id,
     held_on: held,
-    due_on: due,
     topic: b.topic,
+    ...fields,
+    ...plan,
     department: text(b.department, 'Bidang', 200),
     section: text(b.section, 'Urusan', 200),
     constraints_notes: text(b.constraints_notes, 'Permasalahan', 10000),
@@ -130,14 +132,15 @@ export async function publicCoachingLink(db, action, b, dataDir, requestId) {
     constraints_notes: payload.constraints_notes,
     guidance_notes: payload.guidance_notes,
     agreement_notes: payload.agreement_notes,
+    ...fields,
     created_by: null
   });
   await insert(db, 'coaching_actions', {
     coaching_session_id: session.id,
     responsible_employee_id: employee.id,
     action_text: payload.agreement_notes,
+    ...plan,
     status: 'OPEN',
-    due_on: due,
     created_by: null
   });
   await insert(db, 'coaching_files', {

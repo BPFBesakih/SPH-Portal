@@ -23,7 +23,7 @@ export async function handleCoachingLink(request,env,fetchImpl=globalThis.fetch.
     if(data.ok!==true||!data.result||typeof data.result!=='object')throw new Error('Invalid response');
     if(action==='context'){
       if(typeof data.result.label!=='string'||typeof data.result.today!=='string'||!Array.isArray(data.result.employees))throw new Error('Invalid context');
-      return respond({label:data.result.label,today:data.result.today,employees:data.result.employees.map(e=>({id:e.id,full_name:e.full_name,position_name:e.position_name,...(e.disabled?{disabled:true}:{})}))});
+      return respond({form_version:data.result.form_version,label:data.result.label,today:data.result.today,employees:data.result.employees.map(e=>({id:e.id,full_name:e.full_name,position_name:e.position_name,...(e.disabled?{disabled:true}:{})}))});
     }
     if(typeof data.result.reference!=='string'||typeof data.result.received_at!=='string')throw new Error('Invalid receipt');
     return respond({reference:data.result.reference,received_at:data.result.received_at});

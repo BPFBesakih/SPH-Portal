@@ -63,7 +63,7 @@ export async function loadPage(route) {
     state.items=scoped.items;
     return trainingPage();
   }
-  if(route==='coaching'){const data=await api('coaching');state.items=data.items;state.coachingCanShareLink=data.can_share_link===true;return coachingPage();}
+  if(route==='coaching'){const data=await api('coaching');state.items=data.items;state.coachingFormVersion=data.form_version;state.coachingCanShareLink=data.can_share_link===true;return coachingPage();}
   if(route==='roster'){state.periods=(await api('periods')).items;state.periodId=state.periods.some(p=>p.id===state.periodId)?state.periodId:state.periods[0]?.id;return rosterPage();}
   if(route==='roster-settings'){state.lookups=await api('lookups?purpose=roster');state.items=(await api(`config/${state.configKey}`)).items;return configPage();}
   if(route==='logbook'){await fetchLogbookPage();return logbookPage();}

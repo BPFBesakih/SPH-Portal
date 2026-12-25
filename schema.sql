@@ -85,9 +85,10 @@ CREATE TABLE IF NOT EXISTS participant_certificates (
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT REFERENCES users(id), UNIQUE(training_participant_id,file_id));
 CREATE TABLE IF NOT EXISTS coaching_sessions (
  id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id), coach_employee_id TEXT NOT NULL REFERENCES employees(id), org_unit_id TEXT NOT NULL REFERENCES org_units(id), held_at TEXT NOT NULL, topic TEXT NOT NULL, guidance_notes TEXT NOT NULL, constraints_notes TEXT, agreement_notes TEXT,
+ session_type TEXT CHECK(session_type IS NULL OR session_type IN('BERKALA','INSIDENTAL')), coaching_basis TEXT, coaching_basis_other TEXT, duration_minutes INTEGER CHECK(duration_minutes IS NULL OR duration_minutes BETWEEN 1 AND 480), positive_notes TEXT, next_monitoring_on TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT REFERENCES users(id), CHECK(employee_id<>coach_employee_id));
 CREATE TABLE IF NOT EXISTS coaching_actions (
- id TEXT PRIMARY KEY, coaching_session_id TEXT NOT NULL REFERENCES coaching_sessions(id), responsible_employee_id TEXT NOT NULL REFERENCES employees(id), action_text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN('OPEN','IN_PROGRESS','DONE')), due_on TEXT, progress_notes TEXT, completion_notes TEXT, completed_at TEXT,
+ id TEXT PRIMARY KEY, coaching_session_id TEXT NOT NULL REFERENCES coaching_sessions(id), responsible_employee_id TEXT NOT NULL REFERENCES employees(id), action_text TEXT NOT NULL, target_text TEXT, status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN('OPEN','IN_PROGRESS','DONE')), due_on TEXT, progress_notes TEXT, completion_notes TEXT, completed_at TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, row_version INTEGER NOT NULL, created_by TEXT REFERENCES users(id), CHECK((status='DONE' AND completed_at IS NOT NULL AND length(trim(completion_notes))>0) OR (status<>'DONE' AND completed_at IS NULL)));
 CREATE TABLE IF NOT EXISTS briefing_links (
  id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE CHECK(length(token_hash)=64), share_token TEXT NOT NULL CHECK(length(share_token)=64), label TEXT NOT NULL,

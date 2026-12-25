@@ -36,7 +36,7 @@ export const ROUTE_HELP={
   employees:'<strong>Data Pegawai &amp; Organisasi</strong> — cari dan buka profil pegawai; struktur unit dan posisi ada di bagian Organisasi. Nomor pegawai, tanggal mulai kerja, dan status harus mengikuti data resmi kepegawaian.',
   documents:'<strong>Regulasi &amp; SOP</strong> — baca dan unduh dokumen yang berlaku. Pengelola dokumen menambah dokumen, mengunggah versi berkas, lalu menekan <strong>Aktifkan versi</strong> saat tanggal berlakunya tiba; versi lama otomatis diarsipkan.',
   training:'<strong>Kegiatan &amp; Pelatihan</strong> — kalender rencana dan realisasi kegiatan. Buka kegiatan untuk melihat peserta, kehadiran, materi, sertifikat, dan dokumentasi foto.',
-  coaching:'<strong>Evaluasi &amp; Coaching</strong> — catatan pendampingan pegawai beserta tindak lanjutnya. Isinya hanya dapat dibaca pihak yang berhak.',
+  coaching:'<strong>Evaluasi &amp; Coaching</strong> — catatan pendampingan pegawai beserta rencana perbaikan dan tindak lanjutnya. Isinya hanya dapat dibaca pihak yang berhak.',
   // Keamanan
   security:'<strong>Dashboard</strong> — gambaran operasional kawasan hari ini.',
   roster:'<strong>Jadwal &amp; Penugasan</strong> — lihat jadwal jaga yang sudah terbit. Penyusun jadwal: lengkapi dulu <strong>Pengaturan Jadwal</strong> (pos, shift, anggota, dan aturan kerja yang sudah disepakati pengelola), buat periode dan draf, tekan <strong>Susun otomatis</strong>, periksa konflik dan kekurangan, lalu <strong>Terbitkan</strong>.',

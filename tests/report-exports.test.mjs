@@ -55,7 +55,25 @@ test('coaching exports complete notes as text, never as Excel formulas',async()=
   const sheet=(await zipEntries(output.blob)).get('xl/worksheets/sheet1.xml');
   assert.equal(output.count,1);assert(sheet.includes('=HYPERLINK(&quot;https://evil.invalid&quot;)'));
   assert(!sheet.includes('<f>'));assert(sheet.includes('Periksa &amp; laporkan &lt;temuan&gt;'));
-  assert.match(sheet,/<c r="H2"><v>2<\/v><\/c>/);
+  assert.match(sheet,/<c r="R2"><v>2<\/v><\/c>/);
+});
+
+test('coaching export carries the improvement plan and lists every follow-up on its own sheet',async()=>{
+  const action={coaching_session_id:'c1',action_text:'Memakai ID card',target_text:'Setiap hari kerja selama 1 bulan',responsible_name:'Ayu',due_on:'2026-11-30',status:'OPEN'};
+  const output=reportWorkbook('coaching',[
+    {id:'c1',employee_name:'Ayu',coach_name:'Made',held_at:'2026-10-25T09:00:00Z',topic:'Disiplin',department:'SEKRETARIAT',section:'Keuangan',session_type:'INSIDENTAL',coaching_basis:['OBSERVASI_LAPANGAN','LAINNYA'],coaching_basis_other:'Laporan rekan',duration_minutes:45,positive_notes:'Selalu datang tepat waktu',next_monitoring_on:'2026-12-07',open_actions:1,
+      actions:[action,{...action,action_text:'Melapor ke koordinator',status:'DONE',completion_notes:'Sudah dilaporkan',completed_at:'2026-11-01T02:00:00Z'}]},
+    {id:'lama',employee_name:'Wayan',coach_name:'Made',held_at:'2026-10-24T09:00:00Z',topic:'Kinerja',coaching_basis:[],actions:[],open_actions:0},
+    {id:'luar',employee_name:'Luar Rentang',coach_name:'Made',held_at:'2026-09-01T09:00:00Z',topic:'Kinerja',actions:[{...action,action_text:'Di luar rentang'}]}
+  ],{from:'2026-10-01',to:'2026-10-31'});
+  const files=await zipEntries(output.blob),main=files.get('xl/worksheets/sheet1.xml'),actions=files.get('xl/worksheets/sheet2.xml');
+  const serial=day=>(Date.parse(day)-Date.UTC(1899,11,30))/86400000;
+  assert.equal(output.count,2);assert(files.get('xl/workbook.xml').includes('name="Tindak lanjut"'));
+  for(const value of ['Insidental','Observasi lapangan, Lainnya: Laporan rekan','Selalu datang tepat waktu','Setiap hari kerja selama 1 bulan','SEKRETARIAT'])assert(main.includes(value),value);
+  assert(main.includes(`<c r="P2" s="2"><v>${serial('2026-11-30')}</v></c>`));assert(main.includes(`<c r="Q2" s="2"><v>${serial('2026-12-07')}</v></c>`));assert.match(main,/<c r="H2"><v>45<\/v><\/c>/);
+  assert(!main.includes('undefined'));assert(!main.includes('Melapor ke koordinator'));
+  for(const value of ['Memakai ID card','Melapor ke koordinator','Belum mulai','Sudah dilaporkan'])assert(actions.includes(value),value);
+  assert(!actions.includes('Di luar rentang'));
 });
 
 test('wewarah export keeps notes, absent staff, archive state, and dates',async()=>{

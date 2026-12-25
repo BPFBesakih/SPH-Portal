@@ -85,6 +85,16 @@
 .document-target-option span{min-width:0;overflow-wrap:anywhere;line-height:1.5}
 .document-target-option:hover,.document-target-option:focus-within{background:var(--md-sys-color-surface-container-low)}
 .document-target-option:has(input:checked){background:var(--md-sys-color-secondary-container)}
+.coaching-basis{min-width:0;margin:0;padding:16px;border:1px solid var(--md-sys-color-outline-variant);border-radius:var(--md-sys-shape-corner-small)}
+.coaching-basis legend{padding:0 6px;font-size:var(--md-sys-typescale-body-small-size);font-weight:600}
+.coaching-basis .hint{margin:0 0 8px;font-size:var(--md-sys-typescale-body-small-size);color:var(--md-sys-color-on-surface-variant)}
+.coaching-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:4px}
+.coaching-option{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px;border-radius:var(--md-sys-shape-corner-small);cursor:pointer}
+.coaching-option input{flex:0 0 auto;width:17px;height:17px;margin:0;accent-color:var(--md-sys-color-primary)}
+.coaching-option:hover,.coaching-option:focus-within{background:var(--md-sys-color-surface-container-low)}
+.coaching-option:has(input:checked){background:var(--md-sys-color-secondary-container)}
+.coaching-basis .field{margin-top:12px}
+.coaching-basis .field[hidden]{display:none}
 .training-participants{min-width:0;margin:0;padding:16px;border:1px solid var(--md-sys-color-outline-variant);border-radius:var(--md-sys-shape-corner-small)}
 .training-participants legend{padding:0 6px;font-size:var(--md-sys-typescale-body-small-size);font-weight:600}
 .training-participants>p{margin-top:12px;line-height:1.6}
